@@ -464,6 +464,154 @@
   padding-top: 20px;
 }
 
+/* ---------- Windows borderless titlebar integration ---------- */
+
+.win-controls {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 30;
+  width: var(--win-controls-w);
+  height: var(--win-controls-h);
+  display: flex;
+  align-items: stretch;
+  pointer-events: auto;
+}
+
+.win-control {
+  flex: 1 1 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    background-color var(--d-quick) ease,
+    color var(--d-quick) ease;
+}
+
+.win-controls.unfocused .win-control {
+  color: color-mix(in srgb, var(--ink-2) 58%, transparent);
+}
+
+.win-control:hover {
+  background: var(--wash);
+  color: var(--ink);
+}
+
+.win-control:active {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  color: var(--ink);
+}
+
+.win-control.close:hover {
+  background: var(--cinnabar);
+  color: var(--cinnabar-on);
+}
+
+.win-control.close:active {
+  background: color-mix(in srgb, var(--cinnabar) 84%, #000);
+  color: var(--cinnabar-on);
+}
+
+/* Top drag strips across the sidebar and borderless secondary/home stages. */
+:root[data-win-overlay="true"] .sidebar-drag {
+  display: block;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 16px;
+  z-index: 4;
+}
+
+:root[data-win-overlay="true"] .stage-drag {
+  display: block;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: var(--win-controls-w);
+  height: var(--win-controls-h);
+  z-index: 2;
+}
+
+:root[data-win-overlay="true"] .main:has(.main-header) > .stage-drag {
+  display: none;
+}
+
+/* Reserve top-right clearance for the 3 caption buttons across all right-edge layout states:
+   1) Open panel: the rail's top 52px is a cap continuing the panel's bar, and the bar keeps clear of the rest.
+   2) Collapsed strip panel: the same cap, on the header's ground, and the header keeps clear of the rest.
+   3) No right panel (or compact layout with drawer closed): pad .main-header on the right. */
+:root[data-win-overlay="true"] .panel-bar {
+  padding-right: calc(var(--win-controls-w) - var(--side-rail-w) + 8px);
+}
+
+:root[data-win-overlay="true"] .panel-rail {
+  padding-top: 0;
+  border-left: 0;
+  background:
+    linear-gradient(var(--line), var(--line)) left var(--bar) / 1px calc(100% - var(--bar)) no-repeat,
+    var(--bg-side);
+}
+
+:root[data-win-overlay="true"] .panel-rail::before {
+  content: "";
+  flex: none;
+  align-self: stretch;
+  box-sizing: border-box;
+  height: var(--bar);
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+/* The collapsed strip: while open, .panel draws the outer left border; once folded, dissolve it as it meets the rail. */
+:root[data-win-overlay="true"] .panel {
+  transition: border-left-color 60ms ease;
+}
+
+:root[data-win-overlay="true"] .panel.strip {
+  border-left-color: transparent;
+  transition: border-left-color 80ms ease 180ms;
+}
+
+:root[data-win-overlay="true"] .main-header {
+  transition: padding-right 260ms var(--ease-out);
+}
+
+:root[data-win-overlay="true"] .app.with-panel:has(.panel.strip) .main-header {
+  padding-right: calc(var(--win-controls-w) - var(--side-rail-w) + 12px);
+}
+
+:root[data-win-overlay="true"] .app:not(.with-panel) .main-header {
+  padding-right: calc(var(--win-controls-w) + 12px);
+}
+
+@media (max-width: 1100px) {
+  :root[data-win-overlay="true"] .app.with-panel .main-header {
+    padding-right: calc(var(--win-controls-w) + 12px);
+  }
+}
+
+/* Keep secondary pages (Settings / Schedules / MCP / Skills) and top-level banners clear of the drag strip and caption buttons. */
+:root[data-win-overlay="true"] .settings-nav {
+  padding-top: calc(var(--win-controls-h) + 4px);
+}
+
+:root[data-win-overlay="true"] .settings-inner,
+:root[data-win-overlay="true"] .settings-content.no-scroll .settings-inner {
+  padding-top: calc(var(--win-controls-h) + 4px);
+}
+
+:root[data-win-overlay="true"] .main > .error-banner {
+  position: relative;
+  z-index: 5;
+  padding-right: calc(var(--win-controls-w) + 12px);
+}
+
 /* ---------- a part of the page that could not be drawn ---------- */
 
 /* In the part's own place: a note that says so, the ways on from it, and the error for whoever is asked. */

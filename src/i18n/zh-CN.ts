@@ -406,6 +406,11 @@ export const zhCN = {
   "settings.helpPrivacyHint": "本地存储目录与外部网络请求说明",
   "settings.helpIssues": "问题反馈",
   "settings.helpIssuesHint": "前往 GitHub Issues 提交问题或功能建议",
+  "window.controlsAria": "窗口控制",
+  "window.minimize": "最小化",
+  "window.maximize": "最大化",
+  "window.restore": "向下还原",
+  "window.close": "关闭",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

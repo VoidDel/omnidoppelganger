@@ -347,9 +347,9 @@ try {
   check(code.keyword === "fn" && code.buttons === 2 && code.plain, "code blocks are highlighted and have copy buttons");
   check((await page.evaluate(`[...document.querySelectorAll(".prose table th, .prose table td")].map((cell) => cell.textContent).join()`)) === "指标,结果,通过,119", "a table the model writes is shown as a table");
   await page.click("计划 0/2");
-  await page.waitForText("分身的计划");
+  await page.waitFor("the plan tab to show its steps", `document.querySelectorAll(".todos .todo").length === 2`);
   check(await page.evaluate(`[...document.querySelectorAll(".todo")].map((item) => item.className).join()`) === "todo in_progress,todo pending", "the plan tab shows the to-do list");
-  await page.evaluate(`[...document.querySelectorAll(".panel .tabs .tab")].find((b) => b.textContent.includes("改动")).click()`);
+  await page.evaluate(`[...document.querySelectorAll(".panel .panel-rail .tab")].find((b) => b.textContent.includes("改动")).click()`);
 
   await page.waitForText("hello.txt");
   await page.click("撤回这一轮起的改动");
@@ -494,7 +494,10 @@ try {
   check(sandbox.disabled && !sandbox.checked && sandbox.paths, "the sandbox setting is off and cannot be switched on where the system has none");
   // A provider is added to the list of keys in a window of its own, and its key is kept.
   await page.click("心法");
-  await page.waitFor("the list of providers that are set up", `document.querySelectorAll(".key-list li").length === 1 && document.querySelector(".key-list").textContent.includes("环境变量")`);
+  const initialKeyCount = await page.waitFor(
+    "the list of providers that are set up",
+    `document.querySelector(".key-list")?.textContent.includes("环境变量") ? document.querySelectorAll(".key-list li").length : 0`,
+  );
   // The button beside the model field asks the provider for its list again.
   const listed = mock.lists.count;
   await page.click("刷新心法列表");
@@ -509,7 +512,7 @@ try {
   await page.waitFor("the pick", `document.querySelector("#key-provider").value === "DeepSeek" && !document.querySelector("#key-provider-list")`);
   await page.type("#key-value", "e2e-deepseek-key-1234");
   await page.click("保存");
-  await page.waitFor("the provider to join the list", `!document.querySelector("dialog.dialog") && document.querySelectorAll(".key-list li").length === 2`);
+  await page.waitFor("the provider to join the list", `!document.querySelector("dialog.dialog") && document.querySelectorAll(".key-list li").length === ${initialKeyCount + 1}`);
   check(readFileSync(join(home, "credentials.json"), "utf8").includes("e2e-deepseek-key-1234") && !(await page.evaluate(`document.body.innerText`)).includes("e2e-deepseek-key-1234"), "a key added in the window is saved, and the list shows only its ends");
   // The model field's list holds every model, not only those that match what the field already says.
   await page.evaluate(`document.querySelector("#default-model").focus()`);
@@ -698,7 +701,7 @@ try {
       `[...document.querySelectorAll(".panel.strip .strip-tab")].find((b) => b.getAttribute("aria-label") === "文件").click()`,
     );
   } else {
-    const fileTab = `[...document.querySelectorAll(".panel .tabs .tab")].find((b) => b.textContent.includes("文件"))`;
+    const fileTab = `[...document.querySelectorAll(".panel .panel-rail .tab")].find((b) => b.textContent.includes("文件"))`;
     if (!(await page.evaluate(`!!${fileTab}`))) {
       await page.evaluate(`document.querySelector(".panel-add-btn")?.click()`);
       await page.waitFor("the side panel add menu", `!!document.querySelector(".panel-add-menu")`);
@@ -746,7 +749,7 @@ try {
     await page.evaluate(`document.querySelector(".panel-add-strip")?.click()`);
   }
   const hasAsideTab = await page.evaluate(
-    `!![...document.querySelectorAll(".panel .tabs .tab")].find((b) => b.textContent.includes("旁聊"))`,
+    `!![...document.querySelectorAll(".panel .panel-rail .tab")].find((b) => b.textContent.includes("旁聊"))`,
   );
   if (!hasAsideTab) {
     if (!(await page.evaluate(`!!document.querySelector(".panel-add-menu")`))) {
@@ -758,7 +761,7 @@ try {
     );
   } else {
     await page.evaluate(
-      `[...document.querySelectorAll(".panel .tabs .tab")].find((b) => b.textContent.includes("旁聊")).click()`,
+      `[...document.querySelectorAll(".panel .panel-rail .tab")].find((b) => b.textContent.includes("旁聊")).click()`,
     );
   }
   await page.waitFor(
@@ -766,14 +769,14 @@ try {
     `!!document.querySelector(".side-chat-pane") && getComputedStyle(document.querySelector(".side-chat-pane")).display !== "none" && !!document.querySelector(".aside-pane .aside-empty") && !!document.querySelector(".aside-pane textarea")`,
   );
   await page.evaluate(
-    `[...document.querySelectorAll(".panel .tabs .tab")].find((b) => b.textContent.includes("交付物")).click()`,
+    `[...document.querySelectorAll(".panel .panel-rail .tab")].find((b) => b.textContent.includes("交付物")).click()`,
   );
   await page.waitFor(
     "the side panel to switch from 旁聊 to 交付物",
-    `getComputedStyle(document.querySelector(".side-chat-pane")).display === "none" && (document.querySelector(".panel-body")?.textContent ?? "").includes("分身的交付物")`,
+    `getComputedStyle(document.querySelector(".side-chat-pane")).display === "none" && document.querySelector(".panel-bar-name")?.textContent === "交付物"`,
   );
   await page.evaluate(
-    `[...document.querySelectorAll(".panel .tabs .tab")].find((b) => b.textContent.includes("旁聊")).click()`,
+    `[...document.querySelectorAll(".panel .panel-rail .tab")].find((b) => b.textContent.includes("旁聊")).click()`,
   );
   await page.waitFor(
     "the side panel to switch back to 旁聊 with the aside session kept",

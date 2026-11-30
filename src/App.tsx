@@ -8,6 +8,7 @@ import type { PanelTab } from "./components/SidePanel";
 import type { SidebarTab } from "./components/Sidebar";
 import type { SettingsTab } from "./components/Settings";
 import { StatusBanners } from "./components/StatusBanners";
+import { WindowControls } from "./components/WindowControls";
 import { useCompactLayout, useGlobalShortcuts, usePanel, useSidebar, useTheme } from "./hooks/useGlobalShortcuts";
 import { useSessionController } from "./hooks/useSessionController";
 import { reviewTaskPrompt, useSlashCommands } from "./hooks/useSlashCommands";
@@ -90,6 +91,11 @@ export default function App() {
   const panelHidden = compactLayout ? !drawerOpen : strip;
   const showPanel = inChat && !!active && (!compactLayout || drawerOpen);
   const drawerInert = compactLayout && drawerOpen && showPanel;
+  const togglePanel = () => {
+    if (compactLayout) setDrawerOpen((o) => (!o && setPeek(true), !o));
+    else if (strip) (setPeek(true), setPanel({ ...panel, hidden: false }));
+    else setPanel({ ...panel, hidden: true });
+  };
   const showWorkbenchRef = useRef(wb.showWorkbench);
   showWorkbenchRef.current = wb.showWorkbench;
 
@@ -266,6 +272,7 @@ export default function App() {
         className={["app", showPanel && "with-panel", sidebar.hidden && "sidebar-hidden"].filter(Boolean).join(" ")}
         style={{ "--sidebar-width": `${sidebar.width}px`, "--panel-width": `${strip ? PANEL_STRIP_WIDTH : panel.width}px` } as CSSProperties}
       >
+        <WindowControls />
         {!sidebar.hidden && (
           <AppLeftSidebar
             inert={drawerInert}
@@ -361,11 +368,8 @@ export default function App() {
                 sidebarHidden={sidebar.hidden}
                 onShowSidebar={() => setSidebar((cur) => ({ ...cur, hidden: false }))}
                 panelHidden={panelHidden}
-                onTogglePanel={() => {
-                  if (compactLayout) setDrawerOpen((o) => (!o && setPeek(true), !o));
-                  else if (strip) (setPeek(true), setPanel({ ...panel, hidden: false }));
-                  else setPanel({ ...panel, hidden: true });
-                }}
+                onTogglePanel={togglePanel}
+                panelToggleInHeader={compactLayout}
                 banners={banners}
                 drafts={ctl.draftsRef.current}
                 seed={ctl.seed}
@@ -501,6 +505,7 @@ export default function App() {
               onQuoteIntoChat={quoteIntoChat}
               onResize={(width) => setPanel({ ...panel, width })}
               onWiden={() => (setPeek(true), setPanel((cur) => (cur.hidden ? { ...cur, hidden: false } : cur)))}
+              onTogglePanel={togglePanel}
               onCloseDrawer={() => setDrawerOpen(false)}
               onInspectFile={isProjectSession ? (relPath) => wb.openWorkbenchFile(relPath, false) : undefined}
               onOpenFile={ctl.openFile}

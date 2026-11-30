@@ -44,9 +44,24 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            let home = settings::home();
+            let settings = Arc::new(SettingsStore::at_home());
+            let initial_theme = match settings.load().theme.as_str() {
+                "light" => Some(tauri::Theme::Light),
+                "dark" => Some(tauri::Theme::Dark),
+                _ => None,
+            };
+
             for window_config in &app.config().app.windows {
                 #[allow(unused_mut)]
-                let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), window_config)?;
+                let mut builder =
+                    tauri::WebviewWindowBuilder::from_config(app.handle(), window_config)?.theme(initial_theme);
+                // Windows: borderless, keeping the native shadow, rounded corners, snap and resize edges; the
+                // caption buttons are drawn by the frontend (`WindowControls`).
+                #[cfg(windows)]
+                {
+                    builder = builder.decorations(false);
+                }
                 // WebView2 150+ ignores `WEBVIEW2_*` environment variables when the host process runs elevated
                 // (such as `runneradmin` on GitHub Actions `windows-latest`), only honoring options passed
                 // directly through `CoreWebView2EnvironmentOptions` / `CreateCoreWebView2EnvironmentWithOptions`.
@@ -67,7 +82,6 @@ pub fn run() {
                 builder.build()?;
             }
 
-            let home = settings::home();
             let win_state = Arc::new(window_state::WindowStateManager::new(&home));
             app.manage(win_state.clone());
 
@@ -98,7 +112,6 @@ pub fn run() {
                 commands::workbench::prune_stale_pastes_in(&pastes_for_prune, STALE_PASTE_MAX_AGE);
             });
 
-            let settings = Arc::new(SettingsStore::at_home());
             let key_source = settings.clone();
             let anthropic =
                 AnthropicClient::new(anthropic_base_url(), Arc::new(move || key_source.api_key("anthropic")))?;

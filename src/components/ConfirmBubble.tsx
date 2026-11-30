@@ -47,7 +47,7 @@ export function ConfirmBubble({ label, confirm, onConfirm, onCancel, children }:
     };
   }, []);
   return (
-    <div ref={bubble} className={`confirm-bubble ${up ? "up" : ""}`} role="alertdialog" aria-label={label}>
+    <div ref={bubble} className={`confirm-bubble ${up ? "up" : ""}`} role="alertdialog" aria-label={label} data-tauri-drag-region="false">
       {children}
       <div className="confirm-bubble-acts">
         <button ref={keep} type="button" className="button text small" onClick={onCancel}>

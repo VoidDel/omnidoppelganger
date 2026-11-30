@@ -26,6 +26,8 @@ export interface SessionHeaderProps {
   /** Whether the side panel is put away, and the way to bring it back or put it away. */
   panelHidden: boolean;
   onTogglePanel: () => void;
+  /** Whether the panel toggle sits here; when the panel is on screen its own rail holds it instead. */
+  showPanelToggle?: boolean;
   onRename: (title: string) => void;
   onDelete: () => void;
 }
@@ -46,6 +48,7 @@ export function SessionHeader({
   onToggleSidebar,
   panelHidden,
   onTogglePanel,
+  showPanelToggle = true,
   onRename,
   onDelete,
 }: SessionHeaderProps) {
@@ -62,7 +65,7 @@ export function SessionHeader({
   };
   const busy = session.status !== "idle";
   return (
-    <header className="main-header" data-tauri-drag-region>
+    <header className="main-header" data-tauri-drag-region="deep">
       {sidebarHidden && onToggleSidebar && (
         <button type="button" className="icon-button" title="展开左侧栏 (Ctrl/Cmd+B)" onClick={onToggleSidebar}>
           <Icon name="layout-sidebar" size={16} />
@@ -159,10 +162,12 @@ export function SessionHeader({
               </ConfirmBubble>
             )}
           </span>
-          <button type="button" className="icon-button panel-toggle" aria-pressed={!panelHidden} title={panelHidden ? "展开右边的旁聊、改动、终端一栏" : "收起右边的旁聊、改动、终端一栏"} onClick={onTogglePanel}>
-            <Icon name={panelHidden ? "layout-sidebar-reverse" : "layout-sidebar-inset-reverse"} size={16} />
-            <span className="sr-only">{panelHidden ? "展开侧栏" : "收起侧栏"}</span>
-          </button>
+          {showPanelToggle && (
+            <button type="button" className="icon-button panel-toggle" aria-pressed={!panelHidden} title={panelHidden ? "展开右边的旁聊、改动、终端一栏" : "收起右边的旁聊、改动、终端一栏"} onClick={onTogglePanel}>
+              <Icon name={panelHidden ? "layout-sidebar-reverse" : "layout-sidebar-inset-reverse"} size={16} />
+              <span className="sr-only">{panelHidden ? "展开侧栏" : "收起侧栏"}</span>
+            </button>
+          )}
         </>
       )}
     </header>

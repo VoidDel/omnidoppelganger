@@ -47,6 +47,8 @@ export interface ActiveSessionStageProps {
   onShowSidebar: () => void;
   panelHidden: boolean;
   onTogglePanel: () => void;
+  /** Keep the panel toggle in the session header (compact drawer layout); otherwise it lives on the panel's rail. */
+  panelToggleInHeader: boolean;
   banners: ReactNode;
   drafts: ComponentProps<typeof Composer>["drafts"];
   seed: ComposerSeed | null;
@@ -109,6 +111,7 @@ export function ActiveSessionStage(props: ActiveSessionStageProps) {
           onToggleSidebar={props.onShowSidebar}
           panelHidden={props.panelHidden}
           onTogglePanel={props.onTogglePanel}
+          showPanelToggle={props.panelToggleInHeader}
           onRename={(title) => api.renameSession(active.id, title).then(props.onSessionUpdated, props.onError)}
           onDelete={() => api.deleteSession(active.id).then(() => props.onDeleteSession(active.id), props.onError)}
         />
@@ -319,6 +322,8 @@ export interface AppRightPanelProps {
   onQuoteIntoChat: (input: QuotePayload) => void;
   onResize: (width: number) => void;
   onWiden: () => void;
+  /** Fold the open panel to its strip, or open the strip; shown on the panel's own rail (not in compact drawer mode). */
+  onTogglePanel: () => void;
   onCloseDrawer: () => void;
   onInspectFile?: (relPath: string) => void;
   onOpenFile: ComponentProps<typeof SidePanel>["onOpenFile"];
@@ -476,6 +481,7 @@ export function AppRightPanel(props: AppRightPanelProps) {
             onRestoreArtifact={props.onRestoreArtifact}
             onSaveArtifactCopy={props.onSaveArtifactCopy}
             onCloseDrawer={compactLayout ? props.onCloseDrawer : undefined}
+            onTogglePanel={compactLayout ? undefined : props.onTogglePanel}
           />
         </Guard>
       </div>

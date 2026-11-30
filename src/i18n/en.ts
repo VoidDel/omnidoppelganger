@@ -407,4 +407,9 @@ export const en: Messages = {
   "settings.helpPrivacyHint": "Local data files and external network disclosures",
   "settings.helpIssues": "Report an Issue",
   "settings.helpIssuesHint": "Open GitHub Issues for bug reports or feature requests",
+  "window.controlsAria": "Window controls",
+  "window.minimize": "Minimize",
+  "window.maximize": "Maximize",
+  "window.restore": "Restore down",
+  "window.close": "Close",
 };

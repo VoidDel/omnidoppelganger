@@ -1,3 +1,4 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from "react";
 import { SIDEBAR_WIDTH, fitSidebar } from "../components/Sidebar";
 import { PANEL_WIDTH, fitPanel } from "../components/SidePanel";
@@ -68,8 +69,13 @@ export function usePanel() {
 const pressed = { x: 0, y: 0 };
 if (typeof window !== "undefined") {
   window.addEventListener("pointerdown", (event) => Object.assign(pressed, { x: event.clientX, y: event.clientY }), true);
-  if ("__TAURI_INTERNALS__" in window && /Mac/.test(navigator.platform || navigator.userAgent)) {
-    document.documentElement.dataset.macosOverlay = "true";
+  if ("__TAURI_INTERNALS__" in window) {
+    const plat = navigator.platform || navigator.userAgent;
+    if (/Mac/i.test(plat)) {
+      document.documentElement.dataset.macosOverlay = "true";
+    } else if (/Win/i.test(plat)) {
+      document.documentElement.dataset.winOverlay = "true";
+    }
   }
 }
 
@@ -111,6 +117,10 @@ export function useTheme(
         setTheme("dark", darkTheme === "one-dark-pro" ? "one-dark-pro" : null, spread);
       } else {
         setTheme("light", lightTheme === "pure-white" ? "pure-white" : null, spread);
+      }
+      if ("__TAURI_INTERNALS__" in window) {
+        const nativeTheme = theme === "light" || theme === "dark" ? theme : null;
+        void getCurrentWindow().setTheme(nativeTheme).catch(() => undefined);
       }
     };
     apply(read.current);

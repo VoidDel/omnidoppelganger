@@ -11,7 +11,7 @@ import { Sidebar, type SidebarTab } from "./Sidebar";
 const FileTree = lazyWithRetry(() => import("./FileTree").then((m) => ({ default: m.FileTree })));
 const GitPanel = lazyWithRetry(() => import("./GitPanel").then((m) => ({ default: m.GitPanel })));
 
-export const PANEL_STRIP_WIDTH = 56;
+export const PANEL_STRIP_WIDTH = 46;
 
 function isStructuredQuote(input: Exclude<QuotePayload, string>): input is StructuredQuote {
   return "kind" in input && typeof input.kind === "string";

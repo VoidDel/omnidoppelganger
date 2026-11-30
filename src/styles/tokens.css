@@ -70,6 +70,11 @@
   /* The bars across the top of the conversation, the side panel and the settings: one height, so their lower
      borders make one line across the window, whatever each holds. */
   --bar: 52px;
+  --win-controls-w: 138px;
+  --win-controls-h: calc(var(--bar) - 1px);
+  /* The side panel's icon rail (open or folded): as wide as one caption button, so it lines up under `×`. */
+  --side-rail-w: 46px;
+  --panel-content-w: 334px;
   --rail-edge: calc(var(--rail) - 6px);
   --bg: #eff3ef;
   --bg-side: #e3eae5;

@@ -1000,7 +1000,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--bg);
+  background: var(--panel);
 }
 
 .aside-head {
@@ -1061,6 +1061,18 @@
   --rail-edge: calc(var(--rail) - 6px);
   --gutter: 32px;
   padding: 0 14px 16px;
+}
+
+.aside-pane .turn-said {
+  background: var(--panel);
+}
+
+.aside-pane .thinking::before {
+  background: radial-gradient(circle, var(--panel) 0 2.4px, var(--line-strong) 2.9px 3.3px, transparent 3.8px);
+}
+
+.aside-pane .did.live .seal {
+  --seal-ground: var(--panel);
 }
 
 .aside-pane .original {

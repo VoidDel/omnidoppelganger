@@ -1,5 +1,5 @@
 import "../styles/panel.css";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
 import { type ChangedFile, type Product, type ProductVersion, type ToolItem, fileSize } from "../lib/fold";
 import { useMenuFocus } from "../lib/menuFocus";
 import type { RestoredArtifact, Todo } from "../lib/types";
@@ -10,8 +10,8 @@ import { Diff } from "./Markdown";
 /** The seal on a step of the plan: nothing yet for one to come, 办 for the one in hand, 毕 for one done. */
 const TODO_SEALS: Record<Todo["status"], string> = { pending: "", in_progress: "办", done: "毕" };
 
-/** The panel's width while there is nothing in it: a strip that holds its tabs. */
-export const PANEL_STRIP = 56;
+/** The panel's width while there is nothing in it: a strip that holds its tabs (`--side-rail-w`, one caption button wide). */
+export const PANEL_STRIP = 46;
 
 export type PanelTab = "products" | "workspace_files" | "git" | "jobs" | "terminal" | "files" | "plan" | "chat";
 
@@ -403,6 +403,8 @@ export interface SidePanelProps {
   onSaveArtifactCopy?: (path: string, snapshot: string, version: number) => Promise<string>;
   /** Optional close callback when rendered as a narrow-window overlay drawer. */
   onCloseDrawer?: () => void;
+  /** Fold the open panel to its strip, or open the strip: the first button on the rail. */
+  onTogglePanel?: () => void;
 }
 
 export function SidePanel({
@@ -430,6 +432,7 @@ export function SidePanel({
   onRestoreArtifact,
   onSaveArtifactCopy,
   onCloseDrawer,
+  onTogglePanel,
 }: SidePanelProps) {
   const hasAside = !!renderAside;
   const hasWorkspaceFiles = !!workspaceFilesPane;
@@ -584,36 +587,6 @@ export function SidePanel({
   const visibleTabs = openTabs.filter(isTabAvailable).map((id) => TAB_DEFS[id]);
   const addableTabs = ADDABLE_ORDER.filter((id) => isTabAvailable(id) && !openTabs.includes(id)).map((id) => TAB_DEFS[id]);
 
-  const tabsScrollRef = useRef<HTMLDivElement>(null);
-  const [tabScroll, setTabScroll] = useState({ left: false, right: false });
-  const syncTabScroll = useCallback(() => {
-    const el = tabsScrollRef.current;
-    if (!el) return;
-    const left = el.scrollLeft > 2;
-    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
-    setTabScroll((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
-  }, []);
-
-  useEffect(() => {
-    if (narrow) return;
-    syncTabScroll();
-    const el = tabsScrollRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(syncTabScroll);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [narrow, width, visibleTabs.length, gitCount, done, todos.length, products.length, syncTabScroll]);
-
-  useEffect(() => {
-    if (narrow) return;
-    const activeEl = tabsScrollRef.current?.querySelector<HTMLElement>(".tab-item.active");
-    activeEl?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
-  }, [narrow, tab]);
-
-  const scrollTabsBy = (delta: number) => {
-    tabsScrollRef.current?.scrollBy({ left: delta, behavior: "smooth" });
-  };
-
   const badgeFor = (id: PanelTab): string | null => {
     if (id === "plan" && todos.length > 0) return `${done}/${todos.length}`;
     if (id === "products" && products.length > 0) return `${products.length}`;
@@ -622,167 +595,162 @@ export function SidePanel({
     if (id === "jobs" && runs.length > 0) return `${runs.length}`;
     return null;
   };
+  const activeDef = visibleTabs.find((each) => each.id === tab) ?? null;
+  const activeBadge = activeDef ? badgeFor(activeDef.id) : null;
+  const railToggle = onTogglePanel && (
+    <>
+      <button
+        type="button"
+        className="tab rail-tab panel-toggle"
+        aria-pressed={!narrow}
+        title={narrow ? "展开右边的旁聊、改动、终端一栏" : "收起右边的旁聊、改动、终端一栏"}
+        onClick={onTogglePanel}
+      >
+        <Icon name={narrow ? "layout-sidebar-reverse" : "layout-sidebar-inset-reverse"} size={15} />
+        <span className="sr-only">{narrow ? "展开侧栏" : "收起侧栏"}</span>
+      </button>
+      <span className="rail-sep" aria-hidden="true" />
+    </>
+  );
 
-  // After every hook: the strip and the panel must call the same ones, in the same order.
-  if (narrow) {
-    return (
-      <aside className="panel strip" aria-label="交付物与扩展面板">
-        <div className="strip-tabs" data-tauri-drag-region>
-          {visibleTabs.map((each) => {
-            const count = counts[each.id];
-            const tip = each.id === "chat" || each.id === "terminal" ? each.title : `${each.name}${count > 0 ? ` (${count})` : ""} · ${each.title}`;
-            return (
-              <button
-                type="button"
-                key={each.id}
-                className="tab strip-tab"
-                title={tip}
-                aria-label={each.name}
-                onClick={() => {
-                  setTab(each.id);
-                  onWiden();
-                }}
-              >
-                {each.icon}
-                <span className="sr-only">{each.name}</span>
-              </button>
-            );
-          })}
-          {addableTabs.length > 0 && (
-            <button
-              type="button"
-              className="tab strip-tab panel-add-strip"
-              title="添加更多面板（分身任务、用户终端、改动、计划等）"
-              aria-label="添加面板"
-              onClick={() => {
-                onWiden();
-                setAddMenuOpen(true);
-              }}
-            >
-              <Icon name="plus-lg" size={14} />
-            </button>
-          )}
-        </div>
-      </aside>
-    );
-  }
-  return (
-    <aside className={`panel ${tab === "chat" && hasAside ? "with-chat" : ""}`} aria-label="交付物与扩展面板">
-      {/* The edge to drag: the panel is as wide as the pointer is far from the window's right side. */}
-      <div
-        className={`panel-edge ${dragging ? "dragging" : ""}`}
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="拖动调整侧栏宽度，双击恢复"
-        aria-valuenow={width}
-        tabIndex={0}
-        onPointerDown={(event) => {
-          event.currentTarget.setPointerCapture(event.pointerId);
-          hold(true);
-        }}
-        onPointerMove={(event) => held.current && onResize(fitPanel(window.innerWidth - event.clientX, sidebarWidth))}
-        onPointerUp={() => hold(false)}
-        onPointerCancel={() => hold(false)}
-        onDoubleClick={() => onResize(fitPanel(PANEL_WIDTH.initial, sidebarWidth))}
-        onKeyDown={(event) => {
-          // Left widens the panel, right narrows it: the edge moves the way the arrow points.
-          if (event.key === "ArrowLeft") onResize(fitPanel(width + 24, sidebarWidth));
-          if (event.key === "ArrowRight") onResize(fitPanel(width - 24, sidebarWidth));
-        }}
-      />
-      <div className="tabs" data-tauri-drag-region>
-        {tabScroll.left && (
+  const rail = (
+    <nav className="panel-rail" aria-label="面板导航" data-tauri-drag-region>
+      {railToggle}
+      {visibleTabs.map((each) => {
+        const count = counts[each.id];
+        const badge = badgeFor(each.id);
+        const activeTab = !narrow && tab === each.id;
+        const tip = narrow
+          ? each.id === "chat" || each.id === "terminal"
+            ? each.title
+            : `${each.name}${count > 0 ? ` (${count})` : ""} · ${each.title}`
+          : each.id === "products"
+            ? each.title
+            : `${each.title}\n中键点击可关闭此页面`;
+        return (
           <button
             type="button"
-            className="tabs-scroll-btn"
-            title="向左滚动标签"
-            aria-label="向左滚动标签"
-            onClick={() => scrollTabsBy(-140)}
+            key={each.id}
+            className={["tab", "rail-tab", narrow && "strip-tab", activeTab && "active"].filter(Boolean).join(" ")}
+            aria-pressed={narrow ? undefined : activeTab}
+            aria-label={narrow ? each.name : undefined}
+            title={tip}
+            onClick={() => {
+              setTab(each.id);
+              if (narrow) onWiden();
+            }}
+            onAuxClick={(event) => {
+              if (!narrow && event.button === 1 && each.id !== "products") {
+                event.preventDefault();
+                closeTab(each.id);
+              }
+            }}
           >
-            <Icon name="chevron-left" size={14} />
+            {each.icon}
+            <span className="sr-only">{each.name}</span>
+            {badge && (
+              <>
+                <span className="sr-only"> {badge}</span>
+                {each.id === "plan" ? (
+                  <span className="rail-progress" aria-hidden="true">
+                    <span style={{ width: `${todos.length ? (done / todos.length) * 100 : 0}%` }} />
+                  </span>
+                ) : (
+                  <span className="rail-badge" aria-hidden="true">
+                    {count > 99 ? "99+" : count}
+                  </span>
+                )}
+              </>
+            )}
           </button>
-        )}
-        <div
-          ref={tabsScrollRef}
-          className="tabs-scroll"
-          data-tauri-drag-region
-          onScroll={syncTabScroll}
-          onWheel={(event) => {
-            const el = tabsScrollRef.current;
-            if (!el || el.scrollWidth <= el.clientWidth) return;
-            if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
-              el.scrollLeft += event.deltaY;
-              syncTabScroll();
+        );
+      })}
+      {addableTabs.length > 0 && (
+        <button
+          ref={addBtnRef}
+          type="button"
+          className={["tab", "rail-tab", "panel-add-btn", narrow && "strip-tab panel-add-strip", addMenuOpen && "open"]
+            .filter(Boolean)
+            .join(" ")}
+          title={narrow ? "添加更多面板（分身任务、用户终端、改动、计划等）" : "添加面板页面"}
+          aria-label={narrow ? "添加面板" : "添加面板页面"}
+          aria-expanded={narrow ? undefined : addMenuOpen}
+          aria-haspopup={narrow ? undefined : "menu"}
+          onClick={() => {
+            if (narrow) {
+              onWiden();
+              setAddMenuOpen(true);
+            } else {
+              setAddMenuOpen((open) => !open);
             }
           }}
         >
-          {visibleTabs.map((each) => {
-            const badge = badgeFor(each.id);
-            const activeTab = tab === each.id;
-            const closable = each.id !== "products";
-            return (
-              <div key={each.id} className={`tab-item ${activeTab ? "active" : ""}`}>
-                <button type="button" className="tab" aria-pressed={activeTab} title={each.title} onClick={() => setTab(each.id)}>
-                  {each.icon}
-                  <span className="tab-word">{each.name}</span>
-                  {badge && (
-                    <>
-                      <span className="sr-only"> </span>
-                      <span className="count">{badge}</span>
-                    </>
-                  )}
-                </button>
-                {closable && (
-                  <button
-                    type="button"
-                    className="tab-close"
-                    title={`关闭「${each.name}」标签`}
-                    aria-label={`关闭 ${each.name}`}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      closeTab(each.id);
-                    }}
-                  >
-                    ×
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-        {tabScroll.right && (
-          <button
-            type="button"
-            className="tabs-scroll-btn"
-            title="向右滚动标签"
-            aria-label="向右滚动标签"
-            onClick={() => scrollTabsBy(140)}
-          >
-            <Icon name="chevron-right" size={14} />
-          </button>
-        )}
-        {addableTabs.length > 0 && (
-          <div className="panel-add-wrap">
+          <Icon name="plus-lg" size={14} />
+        </button>
+      )}
+    </nav>
+  );
+
+  return (
+    <aside
+      className={["panel", "with-rail", narrow && "strip", !narrow && tab === "chat" && hasAside && "with-chat"]
+        .filter(Boolean)
+        .join(" ")}
+      style={{ "--panel-content-w": `${Math.max(0, width - PANEL_STRIP)}px` } as CSSProperties}
+      aria-label="交付物与扩展面板"
+    >
+      {/* The edge to drag: the panel is as wide as the pointer is far from the window's right side. */}
+      {!narrow && (
+        <div
+          className={`panel-edge ${dragging ? "dragging" : ""}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖动调整侧栏宽度，双击恢复"
+          aria-valuenow={width}
+          tabIndex={0}
+          onPointerDown={(event) => {
+            event.currentTarget.setPointerCapture(event.pointerId);
+            hold(true);
+          }}
+          onPointerMove={(event) => held.current && onResize(fitPanel(window.innerWidth - event.clientX, sidebarWidth))}
+          onPointerUp={() => hold(false)}
+          onPointerCancel={() => hold(false)}
+          onDoubleClick={() => onResize(fitPanel(PANEL_WIDTH.initial, sidebarWidth))}
+          onKeyDown={(event) => {
+            // Left widens the panel, right narrows it: the edge moves the way the arrow points.
+            if (event.key === "ArrowLeft") onResize(fitPanel(width + 24, sidebarWidth));
+            if (event.key === "ArrowRight") onResize(fitPanel(width - 24, sidebarWidth));
+          }}
+        />
+      )}
+      <div className="panel-clip" inert={narrow || undefined} aria-hidden={narrow || undefined}>
+      <div className="panel-main">
+        <div className="panel-bar" data-tauri-drag-region>
+          {activeDef && (
+            <span className="panel-bar-title" data-tauri-drag-region>
+              {activeDef.icon}
+              <span className="panel-bar-name">{activeDef.name}</span>
+              {activeBadge && <span className="count">{activeBadge}</span>}
+            </span>
+          )}
+          <span className="spacer" data-tauri-drag-region />
+          {activeDef && activeDef.id !== "products" && (
             <button
-              ref={addBtnRef}
               type="button"
-              className={`panel-add-btn ${addMenuOpen ? "open" : ""}`}
-              title="添加面板页面"
-              aria-label="添加面板页面"
-              aria-expanded={addMenuOpen}
-              aria-haspopup="menu"
-              onClick={() => setAddMenuOpen((open) => !open)}
+              className="icon-button small"
+              title={`关闭「${activeDef.name}」页面（中键点右侧图标也可关闭）`}
+              aria-label={`关闭 ${activeDef.name}`}
+              onClick={() => closeTab(activeDef.id)}
             >
-              <Icon name="plus-lg" size={13} />
+              <Icon name="x-lg" size={12} />
             </button>
-          </div>
-        )}
-        {onCloseDrawer && (
-          <button type="button" className="icon-button small" title="收起右侧抽屉 (Esc)" aria-label="收起右侧抽屉" onClick={onCloseDrawer}>
-            <Icon name="x-lg" size={13} />
-          </button>
-        )}
-      </div>
+          )}
+          {onCloseDrawer && (
+            <button type="button" className="icon-button small" title="收起右侧抽屉 (Esc)" aria-label="收起右侧抽屉" onClick={onCloseDrawer}>
+              <Icon name="x-lg" size={13} />
+            </button>
+          )}
+        </div>
       {addMenuOpen && addableTabs.length > 0 && (
         <div className="panel-add-menu" ref={addMenuRef} role="menu" aria-label="可添加的面板">
           {addableTabs.map((each) => {
@@ -820,7 +788,7 @@ export function SidePanel({
       )}
       {hasAside && openTabs.includes("chat") && (
         <div className="side-chat-pane" style={{ display: tab === "chat" ? "flex" : "none" }}>
-          {renderAside(tab === "chat")}
+          {renderAside(!narrow && tab === "chat")}
         </div>
       )}
       {terminalPane && openTabs.includes("terminal") && (
@@ -833,14 +801,6 @@ export function SidePanel({
       (tab === "chat" && hasAside) ||
       (tab === "terminal" && terminalPane) ? null : tab === "plan" ? (
         <div className="panel-body">
-          <div className="panel-head">
-            <h2>分身的计划</h2>
-            {todos.length > 0 && (
-              <span className="panel-meta">
-                {done} / {todos.length} 已毕
-              </span>
-            )}
-          </div>
           {todos.length === 0 && <p className="muted">分身还没有列计划。事情分好几步时，它会在这里记下每一步，做完一步勾一步。</p>}
           {todos.length > 0 && (
             <div className="plan-progress" aria-hidden="true">
@@ -866,10 +826,6 @@ export function SidePanel({
         </div>
       ) : tab === "products" ? (
         <div className="panel-body">
-          <div className="panel-head">
-            <h2>分身的交付物</h2>
-            {products.length > 0 && <span className="panel-meta">{products.length} 个</span>}
-          </div>
           {products.length === 0 && <p className="muted">分身还没有做出文件。它交付的文档、图片，和每一轮结束时在洞府里找到的新文件，都会列在这里。</p>}
           <div className="file-list">
             {products.map((product) => (
@@ -888,14 +844,13 @@ export function SidePanel({
         </div>
       ) : tab === "files" ? (
         <div className="panel-body">
-          <div className="panel-head">
-            <h2>本分身累计改动</h2>
-            {files.length > 0 && (
+          {files.length > 0 && (
+            <div className="panel-head">
               <span className="panel-meta">
                 {files.length} 个，<span className="in">+{files.reduce((sum, file) => sum + file.added, 0)}</span> <span className="out">−{files.reduce((sum, file) => sum + file.removed, 0)}</span>
               </span>
-            )}
-          </div>
+            </div>
+          )}
           {files.length === 0 ? (
             <p className="muted">这个分身还没有改过文件。此处统计本会话各轮累计编辑；查看与提交 Git 工作区变更请切到「Git」标签页。</p>
           ) : (
@@ -911,9 +866,6 @@ export function SidePanel({
         jobsPane
       ) : (
         <div className="panel-body">
-          <div className="panel-head">
-            <h2>{tab === "terminal" ? "用户终端" : "分身命令记录"}</h2>
-          </div>
           {tab === "terminal" ? (
             <p className="muted">当前模式不可打开交互式终端。</p>
           ) : (
@@ -937,6 +889,10 @@ export function SidePanel({
           )}
         </div>
       )}
+      </div>
+      </div>
+      {/* The panel's own navigation stays on its right edge, open or folded: one icon per page, the active one lit. */}
+      {rail}
     </aside>
   );
 }

@@ -154,15 +154,11 @@ export function AsidePane({ main, visible, sessions, renderComposer, onAsideId, 
     );
   };
 
-  const mainBusy = main.status !== "idle";
   return (
     <div className="aside-pane">
-      <div className="aside-head">
-        <div className="aside-title">
-          <strong>旁聊</strong>
-          <span className="aside-note">{mainBusy ? "主分身在运功，这里说话不打断它" : "只读：能看洞府、看主分身的进展，不改文件"}</span>
-        </div>
-        {aside && rows.length > 0 && (
+      {aside && rows.length > 0 && (
+        <div className="aside-head">
+          <span className="spacer" />
           <span className="bubble-anchor">
             <button
               type="button"
@@ -180,8 +176,8 @@ export function AsidePane({ main, visible, sessions, renderComposer, onAsideId, 
               </ConfirmBubble>
             )}
           </span>
-        )}
-      </div>
+        </div>
+      )}
       {!aside ? (
         <div className="viewer-placeholder muted">{opening ? "正在打开旁聊…" : ""}</div>
       ) : rows.length === 0 && live.queued.length === 0 ? (

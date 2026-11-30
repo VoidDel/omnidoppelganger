@@ -14,6 +14,7 @@
   z-index: 5;
   height: var(--bar);
   padding: 0 24px;
+  background: var(--bg-side);
   border-bottom: 1px solid var(--line);
   display: flex;
   align-items: center;

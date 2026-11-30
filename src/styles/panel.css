@@ -173,6 +173,216 @@
   overflow: hidden;
 }
 
+/* ---------- open panel: content on the left, its navigation rail kept on the right edge ---------- */
+
+.panel.with-rail {
+  flex-direction: row;
+  align-items: stretch;
+}
+
+.panel-clip {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.panel-main {
+  position: relative;
+  flex: 0 0 var(--panel-content-w);
+  width: var(--panel-content-w);
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  opacity: 1;
+  transform: translateX(0);
+  transition:
+    opacity 200ms var(--ease-out) 30ms,
+    transform 260ms var(--ease-out);
+}
+
+.panel.strip .panel-main {
+  opacity: 0;
+  transform: translateX(8px);
+  pointer-events: none;
+  transition:
+    opacity 150ms ease-out,
+    transform 240ms var(--ease-out);
+}
+
+@media (max-width: 1100px) {
+  .panel-main {
+    flex: 1 1 0;
+    width: auto;
+  }
+}
+
+/* The page's name over its content, on the same 52px bar the conversation's header stands on. */
+.panel-bar {
+  flex: none;
+  height: var(--bar);
+  padding: 0 8px 0 16px;
+  background: var(--bg-side);
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.panel-bar-title {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--brush);
+  font-size: var(--t-body);
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.panel-bar-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel-bar-title .count {
+  font-family: var(--text);
+  font-size: var(--t-micro);
+  font-weight: 400;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.panel-rail {
+  flex: none;
+  width: var(--side-rail-w);
+  padding: 14px 0 var(--s-3);
+  background: var(--bg-side);
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.rail-tab {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0;
+  border-radius: var(--r-control);
+}
+
+.rail-tab:hover {
+  background: var(--wash);
+}
+
+.rail-tab.active,
+.rail-tab[aria-pressed="true"] {
+  background: var(--jade-tint);
+  color: var(--jade-tint-ink);
+}
+
+/* The active page's mark: a short jade stroke on the rail's inner edge. */
+.rail-tab.active::before {
+  content: "";
+  position: absolute;
+  left: -6px;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--jade);
+}
+
+/* A count, small and quiet, tucked into the icon's lower right corner and kept inside the rail. */
+.rail-badge {
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  box-sizing: border-box;
+  border-radius: 7px;
+  background: var(--ink-2);
+  color: var(--panel);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.rail-tab.active .rail-badge {
+  background: var(--jade);
+  color: var(--jade-ink);
+}
+
+/* The plan's progress: a gold hairline along the icon's foot, filling as steps are done. */
+.rail-progress {
+  position: absolute;
+  left: 7px;
+  right: 7px;
+  bottom: 4px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--line);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.rail-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--gold);
+  transition: width var(--d-arrive) var(--ease-out);
+}
+
+.rail-tab.panel-add-btn {
+  border: 1px dashed var(--line-strong);
+  color: var(--ink-2);
+}
+
+.rail-tab.panel-add-btn:hover,
+.rail-tab.panel-add-btn.open {
+  border-color: var(--jade);
+  color: var(--ink);
+}
+
+/* The fold/unfold button heads the rail, set off from the pages by a short rule. */
+.rail-tab.panel-toggle,
+.rail-tab.panel-toggle[aria-pressed="true"] {
+  background: transparent;
+  color: var(--ink-2);
+}
+
+.rail-tab.panel-toggle:hover {
+  background: var(--wash);
+  color: var(--ink);
+}
+
+.rail-sep {
+  flex: none;
+  width: 18px;
+  height: 1px;
+  background: var(--line);
+}
+
+/* The add menu opens from the top right of the content, beside the rail. */
+.panel.with-rail .panel-add-menu {
+  left: auto;
+  right: 8px;
+  width: min(280px, calc(100% - 16px));
+}
+
 .tabs-scroll {
   flex: 1 1 0;
   min-width: 0;
@@ -924,7 +1134,6 @@
 /* ---------- the panel as a strip, while it holds nothing ---------- */
 
 .panel.strip {
-  align-items: center;
   overflow: hidden;
 }
 
@@ -937,10 +1146,11 @@
 }
 
 .strip-tabs .tab {
-  width: 36px;
-  height: 36px;
-  min-width: 36px;
-  min-height: 36px;
+  position: relative;
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
   padding: 0;
   border-radius: var(--r-control);
   justify-content: center;
@@ -977,17 +1187,22 @@
   animation: ink-in var(--d-arrive) var(--ease-out) 200ms backwards;
 }
 
-/* The panel opens and closes by its width, slowly, unless its edge is being dragged. */
+/* The panel opens and closes by its width while the right icon rail stays stationary; dragging disables transition. */
 .app.with-panel {
-  transition: grid-template-columns var(--d-arrive) var(--ease-out);
+  transition: grid-template-columns 260ms var(--ease-out);
 }
 
 .app.with-panel:has(.panel-edge.dragging) {
   transition: none;
 }
 
+.panel:has(.panel-edge.dragging) .panel-main {
+  transition: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .app.with-panel,
+  .panel-main,
   .plan-progress span {
     transition: none;
   }

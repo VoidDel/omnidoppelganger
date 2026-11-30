@@ -99,7 +99,6 @@ export function AgentJobsPane({ sessionId, runs, onSendToChat, onError }: AgentJ
   return (
     <div className="panel-body agent-jobs-pane">
       <div className="panel-head">
-        <h2>分身任务与后台</h2>
         <div className="agent-jobs-switch" role="tablist" aria-label="分身任务视图">
           <button
             type="button"
