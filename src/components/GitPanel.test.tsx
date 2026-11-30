@@ -98,6 +98,21 @@ describe("GitPanel & DiffViewer multi-repo / merge / UTF-8 guards (P1-15 & P2-3)
     await waitFor(() => {
       expect(commitSpy).toHaveBeenCalledWith("sess-git", "Merge branch feature", false, undefined);
     });
+
+    // Clean working tree with no merge in progress -> commit box is hidden automatically.
+    rerender(
+      <GitPanel
+        {...props}
+        status={makeMockGitStatus({
+          merge_head: false,
+          conflicts: [],
+          staged: [],
+          unstaged: [],
+          untracked: [],
+        })}
+      />,
+    );
+    expect(screen.queryByPlaceholderText(/写一句提交说明/)).toBeNull();
   });
 
   it("disables branch switcher only on root worktree repo and enables it on child sub-repos", async () => {

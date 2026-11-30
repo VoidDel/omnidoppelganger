@@ -406,7 +406,9 @@
     bottom: 0;
     z-index: 25;
     width: min(var(--panel-width, 380px), calc(100vw - 56px));
-    box-shadow: -16px 0 40px -12px rgb(0 0 0 / 0.28);
+    box-shadow:
+      inset 1px 0 0 var(--line),
+      -16px 0 40px -12px rgb(0 0 0 / 0.28);
     animation: drawer-in var(--d-move) var(--ease-out);
   }
 }
@@ -476,6 +478,18 @@
   display: flex;
   align-items: stretch;
   pointer-events: auto;
+}
+
+.win-controls::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 1px;
+  height: 18px;
+  transform: translateY(-50%);
+  background: var(--line);
+  pointer-events: none;
 }
 
 .win-control {
@@ -552,7 +566,7 @@
 
 :root[data-win-overlay="true"] .panel-rail {
   padding-top: 0;
-  border-left: 0;
+  box-shadow: none;
   background:
     linear-gradient(var(--line), var(--line)) left var(--bar) / 1px calc(100% - var(--bar)) no-repeat,
     var(--bg-side);
@@ -570,12 +584,12 @@
 
 /* The collapsed strip: while open, .panel draws the outer left border; once folded, dissolve it as it meets the rail. */
 :root[data-win-overlay="true"] .panel {
-  transition: border-left-color 60ms ease;
+  transition: box-shadow 80ms ease;
 }
 
 :root[data-win-overlay="true"] .panel.strip {
-  border-left-color: transparent;
-  transition: border-left-color 80ms ease 180ms;
+  box-shadow: inset 1px 0 0 transparent;
+  transition: box-shadow 80ms ease 180ms;
 }
 
 :root[data-win-overlay="true"] .main-header {
@@ -606,7 +620,7 @@
   padding-top: calc(var(--win-controls-h) + 4px);
 }
 
-:root[data-win-overlay="true"] .main > .error-banner {
+:root[data-win-overlay="true"] .main:not(:has(.main-header)) > .error-banner {
   position: relative;
   z-index: 5;
   padding-right: calc(var(--win-controls-w) + 12px);

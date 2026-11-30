@@ -1,5 +1,6 @@
 import "../styles/workbench.css";
 import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api } from "../lib/api";
 import { useMenuFocus } from "../lib/menuFocus";
 import { sameEntries } from "../lib/refresh";
@@ -747,14 +748,15 @@ export function FileTree({
           </>
         )}
       </div>
-      {contextMenu && (
-        <div
-          ref={contextMenuRef}
-          className="tree-context-menu"
-          style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
-          role="menu"
-          aria-label="文件操作菜单"
-        >
+      {contextMenu &&
+        createPortal(
+          <div
+            ref={contextMenuRef}
+            className="tree-context-menu"
+            style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+            role="menu"
+            aria-label="文件操作菜单"
+          >
           {contextMenu.target.kind === "root" ? (
             <>
               <button
@@ -941,8 +943,9 @@ export function FileTree({
               </>
             );
           })()}
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

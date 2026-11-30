@@ -1114,39 +1114,102 @@
   gap: 8px;
 }
 
-.git-repo-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.git-repo-wrap {
+  position: relative;
+  flex: none;
 }
 
-.git-repo-select {
-  flex: 1;
-  min-width: 0;
+.git-repo-btn {
   height: 28px;
-  padding: 0 24px 0 8px;
+  padding: 0 8px;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-control);
   background: var(--sheet);
   color: var(--ink);
-  font: inherit;
   font-size: var(--t-micro);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   cursor: pointer;
 }
 
-.git-repo-select:hover {
-  border-color: var(--jade);
+.git-repo-btn:hover,
+.git-repo-btn.open {
+  background: var(--wash);
 }
 
-.git-repo-select:focus-visible {
-  outline: 2px solid var(--jade);
-  outline-offset: 1px;
+.git-repo-btn:focus,
+.git-repo-btn:focus-visible {
+  outline: none;
 }
 
-.git-repo-count {
+.git-repo-icon {
   flex: none;
-  font-size: 11px;
   color: var(--ink-2);
+}
+
+.git-repo-name {
+  white-space: nowrap;
+}
+
+.git-repo-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 40;
+  min-width: 156px;
+  max-width: 240px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--sheet);
+  box-shadow: 0 10px 28px rgb(16 27 29 / 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: bubble-in var(--d-quick) var(--ease-out);
+}
+
+.git-repo-item {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--t-micro);
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  transition: background var(--d-quick) ease, color var(--d-quick) ease;
+}
+
+.git-repo-item:hover {
+  background: var(--wash);
+}
+
+.git-repo-item:focus,
+.git-repo-item:focus-visible {
+  outline: none;
+  background: var(--wash);
+}
+
+.git-repo-item.current {
+  background: var(--jade-tint);
+  color: var(--jade-tint-ink);
+  font-weight: 700;
+}
+
+.git-repo-item-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -1162,12 +1225,13 @@
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 6px;
 }
 
 .git-branch-btn {
+  flex: 0 1 auto;
   min-width: 0;
+  margin-right: auto;
   min-height: 28px;
   padding: 2px 8px;
   border: 1px solid var(--line-strong);
@@ -1188,6 +1252,22 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.git-head.compact .git-repo-btn,
+.git-head.compact .git-branch-btn {
+  width: 28px;
+  min-width: 28px;
+  padding: 0;
+  gap: 0;
+  justify-content: center;
+}
+
+.git-head.compact .git-repo-name,
+.git-head.compact .git-branch-name {
+  max-width: 0;
+  overflow: hidden;
+  opacity: 0;
 }
 
 .git-sync-tools {

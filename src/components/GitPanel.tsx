@@ -1,5 +1,6 @@
 import "../styles/workbench.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api } from "../lib/api";
 import { layoutGitGraph, type GraphRow } from "../lib/gitGraph";
 import { useMenuFocus } from "../lib/menuFocus";
@@ -138,6 +139,34 @@ export function GitPanel({
   const [commitMsg, setCommitMsg] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
 
+  // Repo switcher dropdown & adaptive compact header
+  const [repoMenuOpen, setRepoMenuOpen] = useState(false);
+  const [compactHead, setCompactHead] = useState(false);
+  const repoWrapRef = useRef<HTMLDivElement>(null);
+  const repoMenuRef = useRef<HTMLDivElement>(null);
+  const headRef = useRef<HTMLDivElement>(null);
+  const repoBtnRef = useRef<HTMLButtonElement>(null);
+  const repoFullWRef = useRef(0);
+  const syncToolsRef = useRef<HTMLDivElement>(null);
+  useMenuFocus(repoMenuOpen, repoMenuRef, () => setRepoMenuOpen(false));
+
+  useEffect(() => {
+    if (!repoMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (repoWrapRef.current?.contains(event.target as Node)) return;
+      setRepoMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setRepoMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [repoMenuOpen]);
+
   // Branch popover / drawer
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const [branches, setBranches] = useState<GitBranch[]>([]);
@@ -222,6 +251,7 @@ export function GitPanel({
   const wsPath = (rel: string) => (activeRepo ? `${activeRepo}/${rel}` : rel);
 
   useEffect(() => {
+    setRepoMenuOpen(false);
     setBranchMenuOpen(false);
     setPrOpen(false);
     setDiscardTarget(null);
@@ -271,6 +301,10 @@ export function GitPanel({
   const openBranches = () => {
     const next = !branchMenuOpen;
     setBranchMenuOpen(next);
+    if (next) {
+      setRepoMenuOpen(false);
+      setPrOpen(false);
+    }
     setCreatingBranch(false);
     setNewBranchName("");
     if (next) {
@@ -316,6 +350,7 @@ export function GitPanel({
     const next = !prOpen;
     setPrOpen(next);
     if (next) {
+      setRepoMenuOpen(false);
       setBranchMenuOpen(false);
       api.gitPrDefaults(sessionId, activeRepo).then(
         (d) => {
@@ -368,6 +403,50 @@ export function GitPanel({
       setBusy(null);
     }
   };
+
+  const hasDirtyFiles =
+    !!status && status.conflicts.length + status.staged.length + status.unstaged.length + status.untracked.length > 0;
+  const hasRepos = (status?.repos.length ?? 0) > 0;
+  const activeRepoName =
+    status && status.repos.length > 0
+      ? (status.repos.find((r) => r.path === (activeRepo ?? status.repos[0]?.path)) ?? status.repos[0])?.name ?? ""
+      : "";
+
+  // Reset cached natural width when the displayed repo name changes.
+  useEffect(() => {
+    repoFullWRef.current = 0;
+  }, [activeRepoName, hasRepos]);
+
+  // Collapse repo & branch buttons to icon-only as soon as the branch button would squeeze down to icon-only.
+  useEffect(() => {
+    const head = headRef.current;
+    if (!head) return;
+    const measure = () => {
+      const headW = head.clientWidth;
+      if (headW <= 0) return;
+      const syncW = syncToolsRef.current?.offsetWidth ?? 0;
+      if (hasRepos) {
+        if (!compactHead && repoBtnRef.current) {
+          repoFullWRef.current = repoBtnRef.current.offsetWidth;
+        }
+        if (repoFullWRef.current <= 0) {
+          repoFullWRef.current = Math.ceil(activeRepoName.length * 7.5) + 34;
+        }
+      } else {
+        repoFullWRef.current = 0;
+      }
+      const branchMinW = 72;
+      const gaps = hasRepos ? 12 : 6;
+      const neededW = repoFullWRef.current + branchMinW + syncW + gaps;
+      setCompactHead((prev) => (prev ? headW < neededW + 8 : headW < neededW));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(head);
+    if (syncToolsRef.current) ro.observe(syncToolsRef.current);
+    return () => ro.disconnect();
+  }, [compactHead, hasRepos, activeRepoName, hasDirtyFiles, status?.ahead, status?.behind, status?.is_repo]);
 
   if (!status) {
     return <p className="muted explorer-empty">正在读取 Git 状态…</p>;
@@ -520,32 +599,68 @@ export function GitPanel({
 
   return (
     <div className="git-panel">
-      {status.repos.length > 0 && (
-        <div className="git-repo-bar">
-          <select
-            className="git-repo-select mono"
-            aria-label="选择子仓库"
-            value={activeRepo ?? status.repos[0]?.path ?? ""}
-            onChange={(e) => onSelectRepo?.(e.target.value)}
-          >
-            {status.repos.map((r) => (
-              <option key={r.path} value={r.path}>
-                {r.name}
-                {r.branch ? ` (${r.branch})` : ""}
-                {r.dirty > 0 ? ` · ${r.dirty}` : ""}
-              </option>
-            ))}
-          </select>
-          <span className="git-repo-count">{status.repos.length} 仓库</span>
-        </div>
-      )}
-      {/* Branch & Remote Sync Header */}
-      <div className="git-head">
+      {/* Repo Switcher, Branch & Remote Sync Header */}
+      <div ref={headRef} className={`git-head${compactHead ? " compact" : ""}`}>
+        {status.repos.length > 0 &&
+          (() => {
+            const activePath = activeRepo ?? status.repos[0]?.path ?? "";
+            const currentRepo = status.repos.find((r) => r.path === activePath) ?? status.repos[0];
+            return (
+              <div className="git-repo-wrap" ref={repoWrapRef}>
+                <button
+                  ref={repoBtnRef}
+                  type="button"
+                  className={`git-repo-btn mono${repoMenuOpen ? " open" : ""}`}
+                  aria-label={currentRepo ? `选择子仓库：${currentRepo.name}` : "选择子仓库"}
+                  aria-haspopup="menu"
+                  aria-expanded={repoMenuOpen}
+                  title={currentRepo ? `当前子仓库：${currentRepo.name}（点击切换）` : "选择子仓库"}
+                  onClick={() => {
+                    const next = !repoMenuOpen;
+                    setRepoMenuOpen(next);
+                    if (next) {
+                      setBranchMenuOpen(false);
+                      setPrOpen(false);
+                    }
+                  }}
+                >
+                  <Icon name="folder2" size={13} className="git-repo-icon" />
+                  <span className="git-repo-name">{currentRepo?.name}</span>
+                </button>
+                {repoMenuOpen && (
+                  <div className="git-repo-menu" ref={repoMenuRef} role="menu" aria-label="选择子仓库">
+                    {status.repos.map((r) => {
+                      const selected = r.path === activePath;
+                      return (
+                        <button
+                          key={r.path}
+                          type="button"
+                          role="menuitem"
+                          aria-current={selected ? "true" : undefined}
+                          className={`git-repo-item mono${selected ? " current" : ""}`}
+                          onClick={() => {
+                            setRepoMenuOpen(false);
+                            if (!selected) onSelectRepo?.(r.path);
+                          }}
+                        >
+                          <span className="git-repo-item-name">{r.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         <button
           type="button"
           className="git-branch-btn"
           disabled={isRootWorktreeRepo}
-          title={isRootWorktreeRepo ? "独立工作树分身固定在其专属分支上" : "点击切换或新建 Git 分支"}
+          title={
+            isRootWorktreeRepo
+              ? `${status.branch ?? "尚无提交"} · 独立工作树分身固定在其专属分支上`
+              : `${status.branch ?? "尚无提交"}${status.detached ? " (游离)" : ""} · 点击切换或新建 Git 分支`
+          }
           onClick={openBranches}
         >
           <Icon name="diagram-2" size={13} />
@@ -554,7 +669,7 @@ export function GitPanel({
             {status.detached ? " (游离)" : ""}
           </span>
         </button>
-        <div className="git-sync-tools">
+        <div ref={syncToolsRef} className="git-sync-tools">
           {totalDirty > 0 && (
             <button
               type="button"
@@ -707,51 +822,8 @@ export function GitPanel({
         </div>
       )}
 
-      {/* Commit Box */}
-      <div className="git-commit-box">
-        <textarea
-          className="input git-commit-input"
-          rows={1}
-          placeholder="写一句提交说明 (Ctrl/Cmd+Enter 提交)…"
-          value={commitMsg}
-          onChange={(e) => setCommitMsg(e.target.value)}
-          onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && commitMsg.trim()) {
-              e.preventDefault();
-              if (canCommitStaged) void doCommit(false);
-              else if (canCommitAll) void doCommit(true);
-            }
-          }}
-        />
-        <div className="git-commit-acts">
-          <button
-            type="button"
-            className="button primary small git-commit-submit"
-            disabled={!commitMsg.trim() || (!canCommitStaged && !canCommitAll) || !!busy}
-            onClick={() => void doCommit(!canCommitStaged && canCommitAll)}
-          >
-            {busy === "commit"
-              ? "正在提交…"
-              : canCommitStaged
-                ? status.staged.length > 0
-                  ? `提交暂存 (${status.staged.length})`
-                  : "提交合并"
-                : canCommitAll
-                  ? `全部暂存并提交 (${status.unstaged.length + status.untracked.length})`
-                  : "提交"}
-          </button>
-          {totalDirty > 0 && (
-            <button
-              type="button"
-              className="button outline small"
-              disabled={working}
-              title={working ? "分身正在运功" : "让分身审查当前尚未提交的改动"}
-              onClick={onAskReview}
-            >
-              请分身审查
-            </button>
-          )}
-        </div>
+      {/* Scrollable Change Groups, Commit Box & History */}
+      <div className="explorer-scroll git-scroll">
         {discardTarget === "**" && totalDirty > 0 && (
           <div className="tree-confirm" role="alertdialog">
             <span>放弃并还原全部 {totalDirty} 项未提交更改（含已暂存、未暂存与未跟踪文件）？不可撤销。</span>
@@ -776,10 +848,6 @@ export function GitPanel({
             </span>
           </div>
         )}
-      </div>
-
-      {/* Scrollable Change Groups & History */}
-      <div className="explorer-scroll git-scroll">
         {totalDirty === 0 && <p className="muted explorer-empty">工作区干干净净，没有未提交改动。</p>}
 
         {status.conflicts.length > 0 && (
@@ -931,6 +999,54 @@ export function GitPanel({
           </div>
         )}
 
+        {(totalDirty > 0 || status.merge_head) && (
+          <div className="git-commit-box">
+            <textarea
+              className="input git-commit-input"
+              rows={1}
+              placeholder="写一句提交说明 (Ctrl/Cmd+Enter 提交)…"
+              value={commitMsg}
+              onChange={(e) => setCommitMsg(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && commitMsg.trim()) {
+                  e.preventDefault();
+                  if (canCommitStaged) void doCommit(false);
+                  else if (canCommitAll) void doCommit(true);
+                }
+              }}
+            />
+            <div className="git-commit-acts">
+              <button
+                type="button"
+                className="button primary small git-commit-submit"
+                disabled={!commitMsg.trim() || (!canCommitStaged && !canCommitAll) || !!busy}
+                onClick={() => void doCommit(!canCommitStaged && canCommitAll)}
+              >
+                {busy === "commit"
+                  ? "正在提交…"
+                  : canCommitStaged
+                    ? status.staged.length > 0
+                      ? `提交暂存 (${status.staged.length})`
+                      : "提交合并"
+                    : canCommitAll
+                      ? `全部暂存并提交 (${status.unstaged.length + status.untracked.length})`
+                      : "提交"}
+              </button>
+              {totalDirty > 0 && (
+                <button
+                  type="button"
+                  className="button outline small"
+                  disabled={working}
+                  title={working ? "分身正在运功" : "让分身审查当前尚未提交的改动"}
+                  onClick={onAskReview}
+                >
+                  请分身审查
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {commits.length > 0 && (
           <div className={`git-group git-history ${folded.history ? "folded" : ""}`}>
             <div className="git-group-head">
@@ -1040,14 +1156,15 @@ export function GitPanel({
           </div>
         )}
       </div>
-      {contextMenu && (
-        <div
-          ref={contextMenuRef}
-          className="tree-context-menu"
-          style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
-          role="menu"
-          aria-label="Git 操作菜单"
-        >
+      {contextMenu &&
+        createPortal(
+          <div
+            ref={contextMenuRef}
+            className="tree-context-menu"
+            style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+            role="menu"
+            aria-label="Git 操作菜单"
+          >
           {(() => {
             const target = contextMenu.target;
             if (target.kind === "commit") {
@@ -1283,8 +1400,9 @@ export function GitPanel({
               </>
             );
           })()}
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }
