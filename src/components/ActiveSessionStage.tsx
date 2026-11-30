@@ -325,6 +325,7 @@ export interface AppRightPanelProps {
   /** Fold the open panel to its strip, or open the strip; shown on the panel's own rail (not in compact drawer mode). */
   onTogglePanel: () => void;
   onCloseDrawer: () => void;
+  onTabActivated?: (tab: PanelTab) => void;
   onInspectFile?: (relPath: string) => void;
   onOpenFile: ComponentProps<typeof SidePanel>["onOpenFile"];
   onRestoreArtifact: ComponentProps<typeof SidePanel>["onRestoreArtifact"];
@@ -482,6 +483,7 @@ export function AppRightPanel(props: AppRightPanelProps) {
             onSaveArtifactCopy={props.onSaveArtifactCopy}
             onCloseDrawer={compactLayout ? props.onCloseDrawer : undefined}
             onTogglePanel={compactLayout ? undefined : props.onTogglePanel}
+            onTabActivated={props.onTabActivated}
           />
         </Guard>
       </div>

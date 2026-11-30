@@ -405,6 +405,8 @@ export interface SidePanelProps {
   onCloseDrawer?: () => void;
   /** Fold the open panel to its strip, or open the strip: the first button on the rail. */
   onTogglePanel?: () => void;
+  /** Fires when a tab becomes visible (either switched to while open, or revealed when unfolding from the strip). */
+  onTabActivated?: (tab: PanelTab) => void;
 }
 
 export function SidePanel({
@@ -433,6 +435,7 @@ export function SidePanel({
   onSaveArtifactCopy,
   onCloseDrawer,
   onTogglePanel,
+  onTabActivated,
 }: SidePanelProps) {
   const hasAside = !!renderAside;
   const hasWorkspaceFiles = !!workspaceFilesPane;
@@ -548,6 +551,20 @@ export function SidePanel({
     setAddMenuOpen(false);
     if (narrow) onWiden();
   }, [summonTab, hasAside, hasWorkspaceFiles, hasGit, narrow, onWiden]);
+
+  const onTabActivatedRef = useRef(onTabActivated);
+  onTabActivatedRef.current = onTabActivated;
+  const lastVisibleTabRef = useRef<PanelTab | null>(null);
+  useEffect(() => {
+    if (narrow) {
+      lastVisibleTabRef.current = null;
+      return;
+    }
+    if (lastVisibleTabRef.current !== tab) {
+      lastVisibleTabRef.current = tab;
+      onTabActivatedRef.current?.(tab);
+    }
+  }, [narrow, tab]);
 
   const counts: Record<PanelTab, number> = {
     products: products.length,

@@ -507,6 +507,9 @@ export default function App() {
               onWiden={() => (setPeek(true), setPanel((cur) => (cur.hidden ? { ...cur, hidden: false } : cur)))}
               onTogglePanel={togglePanel}
               onCloseDrawer={() => setDrawerOpen(false)}
+              onTabActivated={(tab) => {
+                if (tab === "workspace_files" || tab === "git") git.bumpRefresh();
+              }}
               onInspectFile={isProjectSession ? (relPath) => wb.openWorkbenchFile(relPath, false) : undefined}
               onOpenFile={ctl.openFile}
               onRestoreArtifact={ctl.restoreArtifact}
