@@ -180,6 +180,11 @@ fn job_arg<'a>(input: &'a Value, context: &'a ToolContext) -> Result<(&'a str, &
 
 /// What a background command printed, cut like a foreground command's output, with how it stands.
 fn job_report(id: &str, report: Report) -> ToolOutput {
+    let (program, _, _) = shell();
+    job_report_for(id, report, program, cfg!(windows))
+}
+
+fn job_report_for(id: &str, report: Report, program: &str, is_windows: bool) -> ToolOutput {
     let mut output = report.output.trim_end().to_string();
     let total = output.chars().count();
     if total > COMMAND_OUTPUT_CHARS {
@@ -196,7 +201,7 @@ fn job_report(id: &str, report: Report) -> ToolOutput {
         Some(Ended::Exited(Some(code))) => format!("exited with code {code}"),
         Some(Ended::Exited(None)) => "ended without an exit code".to_string(),
     };
-    let content = format!(
+    let mut content = format!(
         "{}\n[job {id}: {state}]",
         if output.is_empty() {
             "(nothing new)"
@@ -208,6 +213,14 @@ fn job_report(id: &str, report: Report) -> ToolOutput {
         Some(Ended::Exited(code)) => code,
         _ => None,
     };
+    if is_windows
+        && !report.ever_printed
+        && let Some(duration_ms) = report.duration_ms
+        && let Some(hint) = fast_killed_shell_hint(exit_code, &output, None, duration_ms, program)
+    {
+        content.push('\n');
+        content.push_str(&hint);
+    }
     let failed = matches!(report.ended, Some(Ended::Exited(code)) if code != Some(0));
     ToolOutput {
         content,
@@ -426,8 +439,11 @@ pub(super) async fn run_command(input: &Value, context: &ToolContext) -> Result<
     })
 }
 
-/// Detect the Windows AV/EDR instant-kill signature: the shell process terminates in under 150ms
-/// with exit code `-1` (`0xFFFFFFFF`) and zero stdout/stderr before PowerShell can even initialize.
+/// Threshold below which a silent Windows `exit code -1` is diagnosed as an AV/EDR instant-kill.
+const FAST_KILLED_SHELL_MS: u64 = 500;
+
+/// Detect the Windows AV/EDR instant-kill signature: the shell process terminates rapidly
+/// with exit code `-1` (`0xFFFFFFFF`) and zero stdout/stderr before PowerShell can produce output.
 fn fast_killed_shell_hint(
     exit_code: Option<i32>,
     output: &str,
@@ -435,7 +451,7 @@ fn fast_killed_shell_hint(
     duration_ms: u64,
     program: &str,
 ) -> Option<String> {
-    if stopped.is_none() && exit_code == Some(-1) && output.is_empty() && duration_ms < 150 {
+    if stopped.is_none() && exit_code == Some(-1) && output.is_empty() && duration_ms < FAST_KILLED_SHELL_MS {
         Some(format!(
             "[The shell process `{program}` exited immediately ({duration_ms}ms) with code -1 and no output. On Windows this usually means local antivirus/EDR security software terminated `{program}` spawned by this app. Do not keep retrying shell commands blindly; tell the user to allow `{program}` for OmniDoppelganger in their security software or run the command directly in their own terminal.]"
         ))
@@ -558,9 +574,58 @@ mod tests {
         assert!(hint.is_some());
         assert!(hint.unwrap().contains("antivirus/EDR"));
 
+        // Real-world AV/EDR kills observed up to ~162ms must still trigger the hint.
+        assert!(fast_killed_shell_hint(Some(-1), "", None, 162, "powershell.exe").is_some());
+
         assert!(fast_killed_shell_hint(Some(-1), "some stderr", None, 12, "powershell.exe").is_none());
-        assert!(fast_killed_shell_hint(Some(-1), "", None, 400, "powershell.exe").is_none());
+        assert!(fast_killed_shell_hint(Some(-1), "", None, 600, "powershell.exe").is_none());
         assert!(fast_killed_shell_hint(Some(1), "", None, 12, "powershell.exe").is_none());
         assert!(fast_killed_shell_hint(Some(-1), "", Some("cancelled"), 12, "powershell.exe").is_none());
+    }
+
+    #[test]
+    fn background_job_report_appends_windows_av_hint_for_silent_fast_neg1() {
+        let silent_fast = Report {
+            command: "python app.py".into(),
+            output: String::new(),
+            ended: Some(Ended::Exited(Some(-1))),
+            ever_printed: false,
+            duration_ms: Some(85),
+        };
+        let win = job_report_for("b1", silent_fast.clone(), "powershell.exe", true);
+        assert!(win.is_error);
+        assert!(win.content.contains("[job b1: exited with code -1]"), "{}", win.content);
+        assert!(win.content.contains("antivirus/EDR"), "{}", win.content);
+
+        // Non-Windows does not attach the Windows AV hint.
+        let unix = job_report_for("b1", silent_fast, "sh", false);
+        assert!(!unix.content.contains("antivirus/EDR"));
+
+        // A job that already produced output earlier, or ran longer than threshold, does not trigger it.
+        let printed_before = Report {
+            command: "python app.py".into(),
+            output: String::new(),
+            ended: Some(Ended::Exited(Some(-1))),
+            ever_printed: true,
+            duration_ms: Some(85),
+        };
+        assert!(
+            !job_report_for("b2", printed_before, "powershell.exe", true)
+                .content
+                .contains("antivirus/EDR")
+        );
+
+        let slow = Report {
+            command: "python app.py".into(),
+            output: String::new(),
+            ended: Some(Ended::Exited(Some(-1))),
+            ever_printed: false,
+            duration_ms: Some(1200),
+        };
+        assert!(
+            !job_report_for("b3", slow, "powershell.exe", true)
+                .content
+                .contains("antivirus/EDR")
+        );
     }
 }

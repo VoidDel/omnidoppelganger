@@ -3406,3 +3406,186 @@ async fn auto_title_uses_configured_route_model_instead_of_stripped_served_model
     );
     assert_eq!(requests[1].effort, "low");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parallel_reads_behind_multiple_approvals_run_once_without_duplicate_tool_results() {
+    let llm = ScriptedLlm::new(
+        vec![
+            calls(&[
+                ("c1", "run_command", json!({ "command": "echo one" })),
+                ("c2", "run_command", json!({ "command": "echo two" })),
+                ("r1", "read_file", json!({ "path": "a.txt" })),
+                ("r2", "read_file", json!({ "path": "b.txt" })),
+            ]),
+            says("all handled cleanly"),
+        ],
+        None,
+    );
+    let mut fixture = fixture(llm);
+    std::fs::write(fixture.workspace.path().join("a.txt"), "alpha\n").unwrap();
+    std::fs::write(fixture.workspace.path().join("b.txt"), "beta\n").unwrap();
+    // Manual mode requires approval for both `run_command` calls while `read_file` runs early.
+    fixture.session.set_mode(Mode::Manual);
+
+    fixture.session.send("run and read".into());
+    let first = fixture.approval().await;
+    assert_eq!(first, "c1");
+    assert!(fixture.session.resolve_approval(&first, Decision::Deny));
+    let second = fixture.approval().await;
+    assert_eq!(second, "c2");
+    assert!(fixture.session.resolve_approval(&second, Decision::Deny));
+    fixture.idle().await;
+
+    let results = fixture.results();
+    let ids: Vec<&str> = results.iter().map(|(id, _, _)| id.as_str()).collect();
+    assert_eq!(
+        ids.iter().filter(|&&id| id == "r1").count(),
+        1,
+        "r1 must execute and log only once, got {ids:?}"
+    );
+    assert_eq!(
+        ids.iter().filter(|&&id| id == "r2").count(),
+        1,
+        "r2 must execute and log only once, got {ids:?}"
+    );
+    assert_eq!(ids.len(), 4, "expected exactly 4 tool results, got {ids:?}");
+
+    // Verify the second LLM request received unique tool_result ids with zero duplicates.
+    let requests = fixture.llm.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let tool_result_ids: Vec<&str> = requests[1]
+        .messages
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .flat_map(|m| m["content"].as_array().into_iter().flatten())
+        .filter(|b| b["type"] == "tool_result")
+        .filter_map(|b| b["tool_use_id"].as_str())
+        .collect();
+    let unique: std::collections::HashSet<&str> = tool_result_ids.iter().copied().collect();
+    assert_eq!(
+        tool_result_ids.len(),
+        unique.len(),
+        "duplicate tool_result ids sent to model: {tool_result_ids:?}"
+    );
+    assert_eq!(unique.len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zhipu_search_quota_1113_falls_back_to_provider_search() {
+    let quota_body = r#"{"error":{"code":"1113","message":"余额不足或无可用资源包,请充值。"}}"#;
+    let busy_body = r#"{"error":{"code":"1701","message":"too many searches at once"}}"#;
+    let (address, _requests) = crate::testing::serve(vec![
+        format!(
+            "HTTP/1.1 429 Too Many\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{quota_body}",
+            quota_body.len()
+        ),
+        format!(
+            "HTTP/1.1 429 Too Many\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{busy_body}",
+            busy_body.len()
+        ),
+    ])
+    .await;
+
+    let provider_search_turn = Ok(AssistantTurn {
+        content: vec![
+            json!({
+                "type": "web_search_tool_result",
+                "content": [{ "title": "Rust Docs", "url": "https://doc.rust-lang.org", "page_age": "1d" }]
+            }),
+            json!({ "type": "text", "text": "Rust Docs covers standard library types." }),
+        ],
+        stop_reason: Some("end_turn".into()),
+        model: "scripted".into(),
+        ..Default::default()
+    });
+
+    let llm = ScriptedLlm::new(
+        vec![
+            calls(&[("s1", "web_search", json!({ "query": "rust std" }))]),
+            provider_search_turn,
+            calls(&[("s2", "web_search", json!({ "query": "rate limited" }))]),
+            says("done"),
+        ],
+        None,
+    );
+    let workspace = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let log = SessionStore::new(home.path())
+        .create(workspace.path(), "anthropic", "scripted")
+        .unwrap();
+    let (sender, events) = unbounded_channel();
+    let tuning = Arc::new(|_: &str, _: &str| Tuning {
+        effort: "high".to_string(),
+        context_limit: u64::MAX,
+        context_window: u64::MAX,
+        guardian: None,
+        approval_wait: None,
+    });
+    let search_url = format!("{address}/paas/v4/web_search");
+    let search: crate::web::SearchSource = Arc::new(move || {
+        crate::web::SearchMode::Zhipu(crate::web::SearchConfig {
+            url: search_url.clone(),
+            key: "glm-key".into(),
+            engine: "search_std".into(),
+        })
+    });
+    let services = Services {
+        grants: Arc::new(GrantStore::new(home.path().join("grants.json"))),
+        mcp: None,
+        skills: None,
+        search: Some(search),
+        sandbox: None,
+        chat: None,
+        runtime: None,
+        painter: None,
+        lsp: None,
+    };
+    let session = Session::new(
+        log,
+        llm.clone(),
+        tuning,
+        services,
+        sender,
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    session.set_mode(Mode::Bypass);
+    let mut fixture = Fixture {
+        _home: home,
+        limits: Arc::default(),
+        guard: Arc::default(),
+        workspace,
+        session,
+        llm,
+        events,
+    };
+
+    fixture.session.send("search the web".into());
+    fixture.idle().await;
+
+    let tool_events: Vec<(String, bool, String, Value)> = fixture
+        .session
+        .snapshot()
+        .into_iter()
+        .filter_map(|env| match env.event {
+            Event::ToolResult {
+                tool_use_id,
+                is_error,
+                content,
+                meta,
+                ..
+            } => Some((tool_use_id, is_error, content, meta)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tool_events.len(), 2);
+    // First search hit Zhipu 1113 and seamlessly fell back to Anthropic provider search.
+    assert_eq!(tool_events[0].0, "s1");
+    assert!(!tool_events[0].1, "expected fallback to succeed: {}", tool_events[0].2);
+    assert!(tool_events[0].2.contains("Rust Docs"), "{}", tool_events[0].2);
+    assert_eq!(tool_events[0].3["fallback_from"], "zhipu");
+    // Second search hit transient 1701 and did NOT trigger provider fallback.
+    assert_eq!(tool_events[1].0, "s2");
+    assert!(tool_events[1].1);
+    assert!(tool_events[1].2.contains("1701"), "{}", tool_events[1].2);
+}

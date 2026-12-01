@@ -91,6 +91,7 @@ fn shell_command_strips_provider_api_keys_from_child_env() {
         painter: None,
         vision: None,
         lsp: None,
+        can_install_lsp: false,
         memory_root: None,
     };
 

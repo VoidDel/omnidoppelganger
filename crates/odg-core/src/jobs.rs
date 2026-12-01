@@ -35,7 +35,11 @@ struct Output {
     text: String,
     /// How many bytes of `text` have been handed out by [`Jobs::read`].
     read: usize,
+    /// Total bytes ever received from stdout/stderr across the job's lifetime.
+    total_bytes: usize,
     ended: Option<Ended>,
+    /// Elapsed milliseconds from spawn until the process exited, once ended.
+    duration_ms: Option<u64>,
 }
 
 struct Job {
@@ -69,6 +73,10 @@ pub struct Report {
     pub output: String,
     /// `None` while it is still running.
     pub ended: Option<Ended>,
+    /// Whether the job has ever printed any output across its lifetime.
+    pub ever_printed: bool,
+    /// Elapsed milliseconds from spawn to exit, once ended.
+    pub duration_ms: Option<u64>,
 }
 
 /// One session's background commands.
@@ -83,6 +91,7 @@ impl Jobs {
     /// working directory, and return the job's id. `line` is the command
     /// line as the model wrote it, for reports.
     pub fn start(&self, line: &str, mut command: tokio::process::Command) -> std::io::Result<String> {
+        let started = std::time::Instant::now();
         let mut child = command.spawn()?;
         let input = Arc::new(tokio::sync::Mutex::new(child.stdin.take()));
         let id = format!("b{}", self.next.fetch_add(1, Ordering::SeqCst) + 1);
@@ -113,6 +122,7 @@ impl Jobs {
                         crate::tools::strip_ansi(&String::from_utf8_lossy(&pending[..whole]).replace("\r\n", "\n"));
                     pending.drain(..whole);
                     let mut output = output.lock_unpoisoned();
+                    output.total_bytes = output.total_bytes.saturating_add(text.len());
                     output.text.push_str(&text);
                     if output.text.len() > KEPT_BYTES {
                         let mut cut = output.text.len() - KEPT_BYTES;
@@ -149,12 +159,15 @@ impl Jobs {
                     Ended::Stopped
                 }
             };
+            let duration_ms = started.elapsed().as_millis() as u64;
             // What the job printed last is read before it is reported as ended. A
             // grandchild can hold the pipes open, so the wait has a limit.
             for stream in streams {
                 let _ = tokio::time::timeout(Duration::from_secs(2), stream).await;
             }
-            watched.lock_unpoisoned().ended = Some(ended);
+            let mut out = watched.lock_unpoisoned();
+            out.ended = Some(ended);
+            out.duration_ms = Some(duration_ms);
         });
 
         let started_at = std::time::SystemTime::now()
@@ -269,6 +282,8 @@ impl Jobs {
             command: job.command.clone(),
             output: fresh,
             ended: output.ended,
+            ever_printed: output.total_bytes > 0,
+            duration_ms: output.duration_ms,
         }
     }
 

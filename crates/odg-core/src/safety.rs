@@ -803,7 +803,7 @@ impl Scanner<'_> {
         };
         let string_arg = self.string_args.last() == Some(&self.parens) && !verbatim_or_drive;
         if !pattern && !string_arg {
-            check_paths(&word, self.dialect, self.workspace)?;
+            check_word_paths(&self.segment, &word, self.dialect, self.workspace, verbatim_or_drive)?;
         }
         self.segment.push(word);
         Ok(())
@@ -1149,8 +1149,8 @@ fn check_single_path_part(part: &str, dialect: Dialect, workspace: &Path) -> Res
     Ok(())
 }
 
-/// Fail when the word, or any part of it after `=`, names a path outside the workspace.
-fn check_paths(word: &Word, dialect: Dialect, workspace: &Path) -> Result<(), String> {
+/// Reject environment variables that point outside the workspace and unverified Posix variable paths.
+fn check_word_variables(word: &Word, dialect: Dialect) -> Result<(), String> {
     let lower = word.expands.to_lowercase();
     if let Some(variable) = OUTSIDE_VARIABLES.iter().find(|variable| lower.contains(*variable)) {
         return Err(format!("{variable} points outside the workspace"));
@@ -1161,6 +1161,111 @@ fn check_paths(word: &Word, dialect: Dialect, workspace: &Path) -> Result<(), St
     {
         return Err("variable expansion in a path cannot be verified statically".into());
     }
+    Ok(())
+}
+
+/// Read-only `git` subcommand currently being assembled in `segment`, when only whitelisted global flags precede it.
+fn git_read_only_subcommand(segment: &[Word], dialect: Dialect) -> Option<String> {
+    let (name, args) = command_of(segment, dialect).ok()??;
+    if name != "git" {
+        return None;
+    }
+    let mut at = 0;
+    while let Some(arg) = args.get(at).filter(|arg| arg.starts_with('-')) {
+        match arg.as_str() {
+            "--no-pager" | "-P" | "--no-optional-locks" => at += 1,
+            "-C" => {
+                // If `-C` has no directory argument yet, the current word is that directory path.
+                args.get(at + 1)?;
+                at += 2;
+            }
+            _ => return None,
+        }
+    }
+    let sub = args.get(at)?.as_str();
+    matches!(
+        sub,
+        "show" | "diff" | "cat-file" | "ls-tree" | "rev-parse" | "grep" | "log" | "blame"
+    )
+    .then(|| sub.to_string())
+}
+
+/// Whether `rev` before `:` in a `git <rev>:<path>` spec looks like a Git revision rather than a
+/// Windows single-letter drive (`C:`) or a PowerShell provider drive (`env:`, `HKLM:`, etc.).
+fn is_git_revision_prefix(rev: &str) -> bool {
+    if rev.len() < 2
+        || rev.starts_with(['/', '\\', '~', '.'])
+        || rev.contains("..")
+        || !rev
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '~' | '^' | '@' | '{' | '}'))
+    {
+        return false;
+    }
+    !matches!(
+        rev.to_ascii_lowercase().as_str(),
+        "env" | "hklm" | "hkcu" | "hkcr" | "hku" | "hkcc" | "alias" | "function" | "variable" | "cert" | "wsman"
+    )
+}
+
+/// Whether `arg` is a safe non-path switch for Windows `findstr` (excluding `/f:`, `/g:`, `/d:` which read paths).
+fn is_findstr_safe_flag(arg: &str) -> bool {
+    let Some(rest) = arg.strip_prefix('/').or_else(|| arg.strip_prefix('-')) else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    let lower = rest.to_ascii_lowercase();
+    if matches!(lower.as_str(), "off" | "offline") {
+        return true;
+    }
+    if let Some(after_a) = lower.strip_prefix("a:") {
+        return !after_a.is_empty() && after_a.chars().all(|c| c.is_ascii_hexdigit());
+    }
+    if lower.starts_with("c:") {
+        return true;
+    }
+    lower
+        .chars()
+        .all(|c| matches!(c, 'b' | 'e' | 'l' | 'r' | 's' | 'i' | 'x' | 'v' | 'n' | 'm' | 'o' | 'p'))
+}
+
+/// Fail when `word`, in the context of `segment`, names a path outside the workspace.
+fn check_word_paths(
+    segment: &[Word],
+    word: &Word,
+    dialect: Dialect,
+    workspace: &Path,
+    verbatim_or_drive: bool,
+) -> Result<(), String> {
+    check_word_variables(word, dialect)?;
+    if !verbatim_or_drive {
+        if git_read_only_subcommand(segment, dialect).is_some() {
+            if word.text.starts_with("--format=") || word.text.starts_with("--pretty=") {
+                return Ok(());
+            }
+            if !word.text.starts_with('-')
+                && !word.text.contains('=')
+                && let Some((rev, path_part)) = word.text.split_once(':')
+                && is_git_revision_prefix(rev)
+            {
+                return check_single_path_part(path_part, dialect, workspace);
+            }
+        }
+        if dialect == Dialect::PowerShell
+            && matches!(command_of(segment, dialect), Ok(Some((ref name, _))) if name == "findstr")
+            && is_findstr_safe_flag(&word.text)
+        {
+            return Ok(());
+        }
+    }
+    check_paths(word, dialect, workspace)
+}
+
+/// Fail when the word, or any part of it after `=`, names a path outside the workspace.
+fn check_paths(word: &Word, dialect: Dialect, workspace: &Path) -> Result<(), String> {
+    check_word_variables(word, dialect)?;
     for part in word.text.split('=') {
         check_single_path_part(part, dialect, workspace)?;
         if part.starts_with('-') && !part.starts_with("--") {
@@ -1450,6 +1555,7 @@ fn check_program(name: &str, args: &[&str], dialect: Dialect) -> Result<(), Stri
         "date" => Ok(()),
         "rg" if has(&["--pre"]) => refuse("--pre runs a command on each file"),
         "rg" => Ok(()),
+        "findstr" if dialect == Dialect::PowerShell => check_findstr(args),
         "jq" => check_jq(args),
         "git" => check_git(args),
         "cargo" => check_cargo(args),
@@ -1516,6 +1622,7 @@ fn check_read_only_program(name: &str, args: &[&str], dialect: Dialect) -> Resul
         "date" => Ok(()),
         "rg" if has(&["--pre"]) => refuse("--pre runs a command on each file"),
         "rg" => Ok(()),
+        "findstr" if dialect == Dialect::PowerShell => check_findstr(args),
         "jq" => check_jq(args),
         "git" => check_git(args),
         "cargo" => {
@@ -1591,6 +1698,25 @@ fn check_read_only_program(name: &str, args: &[&str], dialect: Dialect) -> Resul
         _ if dialect == Dialect::PowerShell && POWERSHELL_READERS.contains(&name) => Ok(()),
         _ => refuse("is not a read-only inspection command"),
     }
+}
+
+fn check_findstr(args: &[&str]) -> Result<(), String> {
+    for arg in args {
+        let Some(rest) = arg.strip_prefix('/').or_else(|| arg.strip_prefix('-')) else {
+            continue;
+        };
+        let lower = rest.to_ascii_lowercase();
+        if matches!(lower.as_str(), "off" | "offline") || lower.starts_with("c:") || lower.starts_with("a:") {
+            continue;
+        }
+        let head = lower.split(':').next().unwrap_or(&lower);
+        if head.chars().any(|c| matches!(c, 'f' | 'g' | 'd')) {
+            return Err(format!(
+                "findstr {arg} reads file lists or search directories that cannot be verified statically"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn check_git(args: &[&str]) -> Result<(), String> {
@@ -2311,5 +2437,83 @@ mod tests {
         }
         assert!(check_read_only("git --version status", Dialect::Posix, workspace).is_err());
         assert!(check_read_only("git -c core.pager=sh --version", Dialect::Posix, workspace).is_err());
+    }
+
+    #[test]
+    fn allows_git_revision_paths_and_safe_findstr_flags_while_blocking_escapes() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path();
+
+        for git_ok in [
+            "git show HEAD:modules/mes/upload_guard.py",
+            "git show HEAD~1:src/lib.rs",
+            "git diff origin/main:src/a.rs HEAD:src/a.rs",
+            "git cat-file -p main:Cargo.toml",
+            "git log -n 5 --format=format:%H:%s",
+            "git show --pretty=format:%h --stat HEAD",
+            "$out = git show HEAD:modules/mes/upload_guard.py",
+        ] {
+            assert!(
+                check(git_ok, Dialect::PowerShell, workspace).is_ok(),
+                "{git_ok} failed PowerShell check: {:?}",
+                check(git_ok, Dialect::PowerShell, workspace)
+            );
+            assert!(
+                check_read_only(git_ok, Dialect::PowerShell, workspace).is_ok(),
+                "{git_ok} failed PowerShell check_read_only: {:?}",
+                check_read_only(git_ok, Dialect::PowerShell, workspace)
+            );
+        }
+
+        for ps_findstr_ok in [
+            r#"findstr /i /n "1813d0f3" "sub/log.asc""#,
+            r#"findstr /n /i /c:" 341 " /c:" 344 " "sub/log.asc""#,
+            r#"findstr /s /i /r /c:"err" src\app.py"#,
+            r#"findstr /off /n "needle" data.txt"#,
+            r#"findstr.exe /in "needle" data.txt"#,
+        ] {
+            assert!(
+                check(ps_findstr_ok, Dialect::PowerShell, workspace).is_ok(),
+                "{ps_findstr_ok} failed PowerShell check: {:?}",
+                check(ps_findstr_ok, Dialect::PowerShell, workspace)
+            );
+            assert!(
+                check_read_only(ps_findstr_ok, Dialect::PowerShell, workspace).is_ok(),
+                "{ps_findstr_ok} failed PowerShell check_read_only: {:?}",
+                check_read_only(ps_findstr_ok, Dialect::PowerShell, workspace)
+            );
+        }
+
+        for ps_bad in [
+            "git show HEAD:../secret.py",
+            "git show HEAD:/etc/passwd",
+            r"git show HEAD:\Windows\win.ini",
+            r"git show HEAD:C:\Windows\win.ini",
+            "git show C:secret.py",
+            "git show env:PATH",
+            "git show $env:OPENAI_API_KEY",
+            "git -C /outside show HEAD:a.rs",
+            "Get-Content HEAD:modules/mes/upload_guard.py",
+            r#"findstr /i "needle" C:\Windows\win.ini"#,
+            r#"findstr /i "needle" ../secret.txt"#,
+            r#"findstr /f:list.txt "needle""#,
+            r#"findstr /g:patterns.txt a.txt"#,
+            r#"findstr /d:C:\Windows "needle""#,
+            r#"findstr -f:list.txt "needle""#,
+            r#"findstr /c:"$env:OPENAI_API_KEY" a.txt"#,
+            "cmd /c git status --short",
+        ] {
+            assert!(
+                check(ps_bad, Dialect::PowerShell, workspace).is_err(),
+                "{ps_bad} unexpectedly passed PowerShell check"
+            );
+            assert!(
+                check_read_only(ps_bad, Dialect::PowerShell, workspace).is_err(),
+                "{ps_bad} unexpectedly passed PowerShell check_read_only"
+            );
+        }
+
+        // `findstr` is Windows/PowerShell-only, not a Posix reader.
+        assert!(check_read_only(r#"findstr /i "needle" a.txt"#, Dialect::Posix, workspace).is_err());
     }
 }

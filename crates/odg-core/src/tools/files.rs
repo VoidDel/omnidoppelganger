@@ -1,14 +1,20 @@
 //! File reading, editing, moving, deleting, listing, and searching tools.
 
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use crate::events::Image;
 
-use super::{READ_FILE_BYTES, READ_OUTPUT_CHARS, ToolContext, ToolOutput, clip, display, resolve, string_arg};
+use super::{
+    LINE_CHARS, READ_FILE_BYTES, READ_OUTPUT_CHARS, ToolContext, ToolOutput, clip, display, resolve, string_arg,
+};
 
 const READ_LINE_LIMIT: usize = 2000;
+/// Maximum bytes scanned when streaming a large text file (`> READ_FILE_BYTES`) to reach `offset`.
+const MAX_STREAM_SCAN_BYTES: u64 = 128 * 1024 * 1024;
 const SEARCH_RESULTS: usize = 200;
 const FIND_RESULTS: usize = 500;
 const SEARCH_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -40,46 +46,62 @@ pub(super) async fn read_file(input: &Value, context: &ToolContext) -> Result<To
             crate::events::IMAGE_FILE_BYTES as f64 / 1_000_000.0
         )));
     }
+    let has_slice = input.get("offset").is_some() || input.get("limit").is_some();
     // Enforce the 50 MB ceiling BEFORE `kind_of_file` so oversized `.zip` / datasets never open `ZipArchive`.
-    if metadata.len() > crate::documents::DOCUMENT_BYTES {
+    if metadata.len() > crate::documents::DOCUMENT_BYTES && !has_slice {
         return Err(ToolOutput::error(format!(
             "{shown} is {} bytes, over the {}-byte limit.",
             metadata.len(),
             crate::documents::DOCUMENT_BYTES
         )));
     }
-    // Sniff archive/document headers and extract words off the async runtime thread with `catch_unwind` protection.
-    let probe_path = path.clone();
-    let doc_probe = tokio::task::spawn_blocking(move || {
-        std::panic::catch_unwind(|| match crate::documents::kind_of_file(&probe_path) {
-            Some(Ok(kind)) => Some(Ok(crate::documents::file_text(&probe_path, kind))),
-            Some(Err(why)) => Some(Err(why)),
-            None => None,
+    if metadata.len() <= crate::documents::DOCUMENT_BYTES {
+        // Sniff archive/document headers and extract words off the async runtime thread with `catch_unwind` protection.
+        let probe_path = path.clone();
+        let doc_probe = tokio::task::spawn_blocking(move || {
+            std::panic::catch_unwind(|| match crate::documents::kind_of_file(&probe_path) {
+                Some(Ok(kind)) => Some(Ok(crate::documents::file_text(&probe_path, kind))),
+                Some(Err(why)) => Some(Err(why)),
+                None => None,
+            })
+            .unwrap_or(Some(Err(crate::documents::DocError::Unreadable)))
         })
-        .unwrap_or(Some(Err(crate::documents::DocError::Unreadable)))
-    })
-    .await
-    .map_err(|error| ToolOutput::error(format!("Cannot read {shown}: {error}")))?;
+        .await
+        .map_err(|error| ToolOutput::error(format!("Cannot read {shown}: {error}")))?;
 
-    if let Some(found) = doc_probe {
-        let taken = found.map_err(|why| ToolOutput::error(format!("{shown} {}.", why.describe())))?;
-        let read = match taken {
-            Ok(Ok(read)) => read,
-            Ok(Err(why)) => return Err(ToolOutput::error(format!("{shown} {}.", why.describe()))),
-            Err(error) => return Err(ToolOutput::error(format!("Cannot read {shown}: {error}"))),
-        };
-        let (content, lines, selected) = numbered(&read.text, input, &shown);
-        let content = format!("[{shown} is {}]\n{content}", read.describe());
-        return Ok(ToolOutput::ok(
-            content,
-            json!({ "path": shown, "lines": lines, "shown": selected, "document": read.kind, "parts": read.parts }),
-        ));
+        if let Some(found) = doc_probe {
+            let taken = found.map_err(|why| ToolOutput::error(format!("{shown} {}.", why.describe())))?;
+            let read = match taken {
+                Ok(Ok(read)) => read,
+                Ok(Err(why)) => return Err(ToolOutput::error(format!("{shown} {}.", why.describe()))),
+                Err(error) => return Err(ToolOutput::error(format!("Cannot read {shown}: {error}"))),
+            };
+            let (content, lines, selected) = numbered(&read.text, input, &shown);
+            let content = format!("[{shown} is {}]\n{content}", read.describe());
+            return Ok(ToolOutput::ok(
+                content,
+                json!({ "path": shown, "lines": lines, "shown": selected, "document": read.kind, "parts": read.parts }),
+            ));
+        }
     }
     if metadata.len() > READ_FILE_BYTES {
-        return Err(ToolOutput::error(format!(
-            "{shown} is {} bytes, over the {READ_FILE_BYTES}-byte limit.",
-            metadata.len()
-        )));
+        let stream_path = path.clone();
+        let stream_shown = shown.clone();
+        let stream_input = input.clone();
+        let stream_cancel = context.cancel.clone();
+        let file_bytes = metadata.len();
+        return tokio::task::spawn_blocking(move || {
+            read_large_text_slice(
+                &stream_path,
+                &stream_shown,
+                file_bytes,
+                named_picture,
+                &stream_input,
+                &stream_cancel,
+            )
+        })
+        .await
+        .map_err(|error| ToolOutput::error(format!("Cannot read {shown}: {error}")))?;
     }
     let read_path = path.clone();
     let bytes = tokio::task::spawn_blocking(move || std::fs::read(&read_path))
@@ -90,14 +112,301 @@ pub(super) async fn read_file(input: &Value, context: &ToolContext) -> Result<To
     if named_picture || picture(&bytes).is_some_and(|(_, size)| size.is_some()) {
         return read_picture(&path, &shown, bytes, context);
     }
-    if bytes.iter().take(8192).any(|byte| *byte == 0) {
-        return Err(ToolOutput::error(format!("{shown} is a binary file.")));
-    }
-    let (content, lines, selected) = numbered(&String::from_utf8_lossy(&bytes), input, &shown);
+    let encoding = sniff_text_encoding(&bytes[..bytes.len().min(8192)])
+        .map_err(|()| ToolOutput::error(format!("{shown} is a binary file.")))?;
+    let text = decode_text(&bytes, encoding);
+    let (content, lines, selected) = numbered(&text, input, &shown);
     Ok(ToolOutput::ok(
         content,
         json!({ "path": shown, "lines": lines, "shown": selected }),
     ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextEncoding {
+    Utf8,
+    Utf16Le,
+    Utf16Be,
+}
+
+/// Detect whether `sample` is valid text (UTF-8, UTF-16LE with BOM, or UTF-16BE with BOM) or binary.
+fn sniff_text_encoding(sample: &[u8]) -> Result<TextEncoding, ()> {
+    if sample.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) || sample.starts_with(&[0x00, 0x00, 0xFE, 0xFF]) {
+        return Err(());
+    }
+    if sample.starts_with(&[0xFF, 0xFE]) {
+        let body = &sample[2..];
+        let pairs = body.len() / 2;
+        let has_nul = (0..pairs).any(|i| body[2 * i] == 0 && body[2 * i + 1] == 0);
+        return if has_nul { Err(()) } else { Ok(TextEncoding::Utf16Le) };
+    }
+    if sample.starts_with(&[0xFE, 0xFF]) {
+        let body = &sample[2..];
+        let pairs = body.len() / 2;
+        let has_nul = (0..pairs).any(|i| body[2 * i] == 0 && body[2 * i + 1] == 0);
+        return if has_nul { Err(()) } else { Ok(TextEncoding::Utf16Be) };
+    }
+    if sample.contains(&0) {
+        return Err(());
+    }
+    Ok(TextEncoding::Utf8)
+}
+
+fn decode_text(bytes: &[u8], encoding: TextEncoding) -> String {
+    match encoding {
+        TextEncoding::Utf8 => {
+            let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+            String::from_utf8_lossy(body).into_owned()
+        }
+        TextEncoding::Utf16Le => {
+            let body = bytes.strip_prefix(&[0xFF, 0xFE]).unwrap_or(bytes);
+            let units: Vec<u16> = body
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&chunk| u16::from_le_bytes(chunk))
+                .collect();
+            String::from_utf16_lossy(&units)
+        }
+        TextEncoding::Utf16Be => {
+            let body = bytes.strip_prefix(&[0xFE, 0xFF]).unwrap_or(bytes);
+            let units: Vec<u16> = body
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&chunk| u16::from_be_bytes(chunk))
+                .collect();
+            String::from_utf16_lossy(&units)
+        }
+    }
+}
+
+fn next_u16<R: BufRead>(reader: &mut R, encoding: TextEncoding, scanned: &mut u64) -> std::io::Result<Option<u16>> {
+    let mut pair = [0u8; 2];
+    let mut got = 0usize;
+    while got < 2 {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            break;
+        }
+        let take = (2 - got).min(buf.len());
+        pair[got..got + take].copy_from_slice(&buf[..take]);
+        reader.consume(take);
+        got += take;
+        *scanned += take as u64;
+    }
+    if got < 2 {
+        return Ok(None);
+    }
+    Ok(Some(match encoding {
+        TextEncoding::Utf16Le => u16::from_le_bytes(pair),
+        TextEncoding::Utf16Be => u16::from_be_bytes(pair),
+        TextEncoding::Utf8 => unreachable!(),
+    }))
+}
+
+fn read_stream_line<R: BufRead>(
+    reader: &mut R,
+    encoding: TextEncoding,
+    skip: bool,
+    scanned: &mut u64,
+    shown: &str,
+    cancel: &CancellationToken,
+) -> Result<Option<String>, ToolOutput> {
+    if cancel.is_cancelled() {
+        return Err(ToolOutput::error("Cancelled."));
+    }
+    let io_err = |error: std::io::Error| ToolOutput::error(format!("Cannot read {shown}: {error}"));
+    match encoding {
+        TextEncoding::Utf8 => {
+            let max_bytes = LINE_CHARS * 4 + 64;
+            let mut raw = Vec::new();
+            let mut got_any = false;
+            let mut overflow = false;
+            loop {
+                if *scanned > MAX_STREAM_SCAN_BYTES {
+                    return Err(ToolOutput::error(format!(
+                        "Reached the {MAX_STREAM_SCAN_BYTES}-byte scan limit while streaming {shown}. Narrow with `search` or `run_command`."
+                    )));
+                }
+                let buf = reader.fill_buf().map_err(io_err)?;
+                if buf.is_empty() {
+                    break;
+                }
+                got_any = true;
+                let (consume, found_nl) = match buf.iter().position(|&b| b == b'\n') {
+                    Some(pos) => (pos + 1, true),
+                    None => (buf.len(), false),
+                };
+                if !skip {
+                    let slice = if found_nl { &buf[..consume - 1] } else { &buf[..consume] };
+                    let room = max_bytes.saturating_sub(raw.len());
+                    if slice.len() <= room {
+                        raw.extend_from_slice(slice);
+                    } else {
+                        raw.extend_from_slice(&slice[..room]);
+                        overflow = true;
+                    }
+                }
+                reader.consume(consume);
+                *scanned += consume as u64;
+                if found_nl {
+                    break;
+                }
+            }
+            if !got_any {
+                return Ok(None);
+            }
+            if skip {
+                return Ok(Some(String::new()));
+            }
+            if !overflow && raw.last() == Some(&b'\r') {
+                raw.pop();
+            }
+            Ok(Some(String::from_utf8_lossy(&raw).into_owned()))
+        }
+        TextEncoding::Utf16Le | TextEncoding::Utf16Be => {
+            let max_units = LINE_CHARS * 2 + 64;
+            let mut units = Vec::new();
+            let mut got_any = false;
+            let mut overflow = false;
+            loop {
+                if *scanned > MAX_STREAM_SCAN_BYTES {
+                    return Err(ToolOutput::error(format!(
+                        "Reached the {MAX_STREAM_SCAN_BYTES}-byte scan limit while streaming {shown}. Narrow with `search` or `run_command`."
+                    )));
+                }
+                let Some(unit) = next_u16(reader, encoding, scanned).map_err(io_err)? else {
+                    break;
+                };
+                got_any = true;
+                if unit == 0x000A {
+                    break;
+                }
+                if !skip {
+                    if units.len() < max_units {
+                        units.push(unit);
+                    } else {
+                        overflow = true;
+                    }
+                }
+            }
+            if !got_any {
+                return Ok(None);
+            }
+            if skip {
+                return Ok(Some(String::new()));
+            }
+            if !overflow && units.last() == Some(&0x000D) {
+                units.pop();
+            }
+            Ok(Some(String::from_utf16_lossy(&units)))
+        }
+    }
+}
+
+/// Stream a bounded line window from a text file larger than [`READ_FILE_BYTES`] without loading it whole into memory.
+fn read_large_text_slice(
+    path: &Path,
+    shown: &str,
+    file_bytes: u64,
+    named_picture: bool,
+    input: &Value,
+    cancel: &CancellationToken,
+) -> Result<ToolOutput, ToolOutput> {
+    let mut file =
+        std::fs::File::open(path).map_err(|error| ToolOutput::error(format!("Cannot read {shown}: {error}")))?;
+    let mut head = vec![0u8; 8192];
+    let mut head_len = 0usize;
+    while head_len < head.len() {
+        let n = file
+            .read(&mut head[head_len..])
+            .map_err(|error| ToolOutput::error(format!("Cannot read {shown}: {error}")))?;
+        if n == 0 {
+            break;
+        }
+        head_len += n;
+    }
+    head.truncate(head_len);
+    if named_picture || picture(&head).is_some_and(|(_, size)| size.is_some()) {
+        let megabytes = file_bytes as f64 / 1_000_000.0;
+        return Err(ToolOutput::error(format!(
+            "{shown} is a picture of {megabytes:.1} MB, too large to be shown (at most {:.1} MB). Make a smaller copy first, for example with Pillow in the document runtime, and read that.",
+            crate::events::IMAGE_FILE_BYTES as f64 / 1_000_000.0
+        )));
+    }
+    let encoding = sniff_text_encoding(&head).map_err(|()| ToolOutput::error(format!("{shown} is a binary file.")))?;
+    let start_offset = match encoding {
+        TextEncoding::Utf8 if head.starts_with(&[0xEF, 0xBB, 0xBF]) => 3,
+        TextEncoding::Utf8 => 0,
+        TextEncoding::Utf16Le | TextEncoding::Utf16Be => 2,
+    };
+    file.seek(SeekFrom::Start(start_offset))
+        .map_err(|error| ToolOutput::error(format!("Cannot read {shown}: {error}")))?;
+
+    let offset = input["offset"].as_u64().unwrap_or(1).max(1) as usize;
+    let limit = input["limit"]
+        .as_u64()
+        .map(|limit| limit as usize)
+        .unwrap_or(READ_LINE_LIMIT)
+        .clamp(1, READ_LINE_LIMIT);
+
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut scanned = start_offset;
+    let mut line_no = 0usize;
+    let mut selected: Vec<String> = Vec::new();
+    let mut chars = 0usize;
+    let mut capped = false;
+    let mut has_more = false;
+
+    while let Some(line) = read_stream_line(&mut reader, encoding, line_no + 1 < offset, &mut scanned, shown, cancel)? {
+        line_no += 1;
+        if line_no < offset {
+            continue;
+        }
+        let numbered_line = format!("{:>6}\t{}", line_no, clip(&line));
+        let size = numbered_line.chars().count() + 1;
+        if !selected.is_empty() && chars + size > READ_OUTPUT_CHARS {
+            capped = true;
+            has_more = true;
+            break;
+        }
+        chars += size;
+        selected.push(numbered_line);
+        if selected.len() == limit {
+            has_more = match encoding {
+                TextEncoding::Utf8 => !reader.fill_buf().unwrap_or(&[]).is_empty(),
+                TextEncoding::Utf16Le | TextEncoding::Utf16Be => {
+                    let mut dummy = 0u64;
+                    next_u16(&mut reader, encoding, &mut dummy).ok().flatten().is_some()
+                }
+            };
+            break;
+        }
+    }
+
+    let mut content = selected.join("\n");
+    let last = offset - 1 + selected.len();
+    if selected.is_empty() {
+        content = format!("{shown} has {line_no} lines; nothing at line {offset}.");
+        has_more = false;
+    } else if capped {
+        content.push_str(&format!(
+            "\n[showing lines {offset}-{last} of large file ({file_bytes} bytes): output stops at {READ_OUTPUT_CHARS} characters; pass offset {} to read on]",
+            last + 1
+        ));
+    } else if has_more {
+        content.push_str(&format!(
+            "\n[showing lines {offset}-{last} of large file ({file_bytes} bytes); pass offset {} to read more]",
+            last + 1
+        ));
+    }
+    let meta = if has_more {
+        json!({ "path": shown, "shown": selected.len(), "bytes": file_bytes, "truncated": true })
+    } else {
+        json!({ "path": shown, "lines": line_no, "shown": selected.len(), "bytes": file_bytes })
+    };
+    Ok(ToolOutput::ok(content, meta))
 }
 
 /// The lines of `text` that `read_file`'s offset and limit ask for, each with
@@ -1184,6 +1493,7 @@ mod size_gate_tests {
             painter: None,
             vision: Some(true),
             lsp: None,
+            can_install_lsp: true,
             memory_root: None,
         };
         let t0 = std::time::Instant::now();
@@ -1196,5 +1506,153 @@ mod size_gate_tests {
             "{}",
             err.content
         );
+    }
+
+    fn test_ctx(workspace: &Path) -> ToolContext {
+        ToolContext {
+            workspace: workspace.to_path_buf(),
+            cancel: CancellationToken::new(),
+            snapshots: None,
+            jobs: None,
+            mcp: None,
+            skills: Vec::new(),
+            search: None,
+            sandbox: None,
+            runtime: None,
+            painter: None,
+            vision: Some(true),
+            lsp: None,
+            can_install_lsp: true,
+            memory_root: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn read_file_decodes_utf16_bom_and_rejects_true_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(dir.path());
+
+        // UTF-16LE with BOM (typical Windows MES/industrial export).
+        let text = "你好\r\nMES=123\r\n行三";
+        let mut utf16le = vec![0xFFu8, 0xFE];
+        for unit in text.encode_utf16() {
+            utf16le.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(dir.path().join("mes_le.txt"), &utf16le).unwrap();
+        let out_le = read_file(&json!({ "path": "mes_le.txt" }), &ctx).await.unwrap();
+        assert!(!out_le.is_error);
+        assert!(out_le.content.contains("1\t你好"), "{}", out_le.content);
+        assert!(out_le.content.contains("2\tMES=123"), "{}", out_le.content);
+        assert!(out_le.content.contains("3\t行三"), "{}", out_le.content);
+        assert_eq!(out_le.meta["lines"], 3);
+
+        // UTF-16BE with BOM.
+        let mut utf16be = vec![0xFEu8, 0xFF];
+        for unit in text.encode_utf16() {
+            utf16be.extend_from_slice(&unit.to_be_bytes());
+        }
+        std::fs::write(dir.path().join("mes_be.txt"), &utf16be).unwrap();
+        let out_be = read_file(&json!({ "path": "mes_be.txt" }), &ctx).await.unwrap();
+        assert!(out_be.content.contains("2\tMES=123"), "{}", out_be.content);
+
+        // UTF-8 with BOM strips the BOM cleanly.
+        let mut utf8_bom = vec![0xEFu8, 0xBB, 0xBF];
+        utf8_bom.extend_from_slice("首行\n次行\n".as_bytes());
+        std::fs::write(dir.path().join("bom.txt"), &utf8_bom).unwrap();
+        let out_u8 = read_file(&json!({ "path": "bom.txt" }), &ctx).await.unwrap();
+        assert!(out_u8.content.starts_with("     1\t首行\n"), "{:?}", out_u8.content);
+
+        // Binary starting with FF FE 00 00 (UTF-32 / binary NUL pair) stays rejected.
+        std::fs::write(dir.path().join("fake.bin"), [0xFFu8, 0xFE, 0x00, 0x00, 0x41, 0x00]).unwrap();
+        let err = read_file(&json!({ "path": "fake.bin" }), &ctx).await.unwrap_err();
+        assert!(err.content.contains("binary file"), "{}", err.content);
+    }
+
+    #[tokio::test]
+    async fn read_file_streams_slices_from_large_utf8_and_utf16_files_without_rejecting() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(dir.path());
+
+        // > 10 MB UTF-8 text file (like a 29.7 MB .arxml).
+        let big_utf8 = dir.path().join("ecu.arxml");
+        let total_lines = 110_000usize;
+        {
+            let mut w = std::io::BufWriter::new(std::fs::File::create(&big_utf8).unwrap());
+            for i in 1..=total_lines {
+                writeln!(w, "<LINE id=\"{i:06}\">xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx</LINE>").unwrap();
+            }
+            w.flush().unwrap();
+        }
+        assert!(std::fs::metadata(&big_utf8).unwrap().len() > READ_FILE_BYTES);
+
+        let slice = read_file(&json!({ "path": "ecu.arxml", "offset": 10, "limit": 5 }), &ctx)
+            .await
+            .unwrap();
+        assert!(!slice.is_error);
+        assert!(slice.content.contains("10\t<LINE id=\"000010\">"), "{}", slice.content);
+        assert!(slice.content.contains("14\t<LINE id=\"000014\">"), "{}", slice.content);
+        assert!(!slice.content.contains("000015"), "{}", slice.content);
+        assert!(
+            slice.content.contains("pass offset 15 to read more"),
+            "{}",
+            slice.content
+        );
+        assert_eq!(slice.meta["shown"], 5);
+        assert_eq!(slice.meta["truncated"], true);
+
+        // Reading right up to EOF reports exact total line count without a "read more" footer.
+        let tail = read_file(
+            &json!({ "path": "ecu.arxml", "offset": total_lines - 1, "limit": 10 }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert!(
+            tail.content
+                .contains(&format!("{total_lines}\t<LINE id=\"{total_lines:06}\">"))
+        );
+        assert!(!tail.content.contains("pass offset"));
+        assert_eq!(tail.meta["lines"], total_lines);
+        assert_eq!(tail.meta["shown"], 2);
+
+        // > 10 MB UTF-16LE text file.
+        let big_u16 = dir.path().join("mes_big.txt");
+        {
+            let mut w = std::io::BufWriter::new(std::fs::File::create(&big_u16).unwrap());
+            w.write_all(&[0xFF, 0xFE]).unwrap();
+            for i in 1..=60_000usize {
+                let line = format!("行{i:05}=");
+                for unit in line.encode_utf16() {
+                    w.write_all(&unit.to_le_bytes()).unwrap();
+                }
+                for _ in 0..80 {
+                    w.write_all(&(b'A' as u16).to_le_bytes()).unwrap();
+                }
+                w.write_all(&0x000Du16.to_le_bytes()).unwrap();
+                w.write_all(&0x000Au16.to_le_bytes()).unwrap();
+            }
+            w.flush().unwrap();
+        }
+        assert!(std::fs::metadata(&big_u16).unwrap().len() > READ_FILE_BYTES);
+        let u16_slice = read_file(&json!({ "path": "mes_big.txt", "offset": 5, "limit": 3 }), &ctx)
+            .await
+            .unwrap();
+        assert!(u16_slice.content.contains("5\t行00005=AAAA"), "{}", u16_slice.content);
+        assert!(u16_slice.content.contains("7\t行00007=AAAA"), "{}", u16_slice.content);
+        assert_eq!(u16_slice.meta["shown"], 3);
+
+        // > 10 MB binary file with `limit` is still rejected immediately as binary.
+        let big_bin = dir.path().join("blob.bin");
+        {
+            let mut f = std::fs::File::create(&big_bin).unwrap();
+            f.write_all(b"\x7fELF\x00\x01\x02\x03").unwrap();
+            f.set_len(READ_FILE_BYTES + 4096).unwrap();
+        }
+        let bin_err = read_file(&json!({ "path": "blob.bin", "limit": 10 }), &ctx)
+            .await
+            .unwrap_err();
+        assert!(bin_err.content.contains("binary file"), "{}", bin_err.content);
     }
 }

@@ -647,7 +647,11 @@ pub async fn search(config: &SearchConfig, query: &str, input: &Value, cancel: &
             .or_else(|| error["code"].as_i64().map(|code| code.to_string()))
             .unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
         let message = error["message"].as_str().unwrap_or("the search service gave no reason");
-        return failed(format!("The search failed ({code}): {message}"));
+        return Fetched {
+            content: format!("The search failed ({code}): {message}"),
+            is_error: true,
+            meta: json!({ "error_code": code }),
+        };
     }
     let results = answer["search_result"]
         .as_array()
@@ -698,6 +702,18 @@ pub async fn search(config: &SearchConfig, query: &str, input: &Value, cancel: &
     }
 }
 
+/// Whether a failed Zhipu `web_search` result indicates account/quota exhaustion
+/// (such as code `1113`: insufficient balance / no active resource pack) where
+/// automatically falling back to the session's own provider search is appropriate.
+pub fn should_fallback_to_provider(output: &crate::tools::ToolOutput) -> bool {
+    output.is_error
+        && output
+            .meta
+            .get("error_code")
+            .and_then(Value::as_str)
+            .is_some_and(|code| matches!(code, "1113" | "1112" | "HTTP 402"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -742,12 +758,21 @@ mod tests {
             (none.content.as_str(), none.is_error),
             ("No results for `nothing`. Try other words.", false)
         );
-        assert_eq!(
-            search(&config("search_pro_sogou"), "q", &json!({ "count": 12 }), &cancel)
-                .await
-                .content,
-            "The search failed (1701): too many searches at once"
-        );
+        let busy_res = search(&config("search_pro_sogou"), "q", &json!({ "count": 12 }), &cancel).await;
+        assert_eq!(busy_res.content, "The search failed (1701): too many searches at once");
+        assert_eq!(busy_res.meta["error_code"], "1701");
+        assert!(!should_fallback_to_provider(&crate::tools::ToolOutput {
+            content: busy_res.content,
+            is_error: busy_res.is_error,
+            meta: busy_res.meta,
+            images: Vec::new(),
+        }));
+        assert!(should_fallback_to_provider(&crate::tools::ToolOutput {
+            content: "The search failed (1113): 余额不足".into(),
+            is_error: true,
+            meta: json!({ "error_code": "1113" }),
+            images: Vec::new(),
+        }));
         assert_eq!(
             search(&config("search_std"), "q", &json!({}), &cancel).await.content,
             "The search failed (1702): no engine"

@@ -33,7 +33,7 @@ pub use specs::{
 };
 
 pub(crate) const READ_FILE_BYTES: u64 = 10 * 1024 * 1024;
-const LINE_CHARS: usize = 2000;
+pub(super) const LINE_CHARS: usize = 2000;
 /// Every result is replayed in every later request of the session, so one
 /// read must stay far below the context window.
 pub(super) const READ_OUTPUT_CHARS: usize = 100_000;
@@ -63,6 +63,8 @@ pub struct ToolContext {
     pub vision: Option<bool>,
     /// The language servers `code_nav` asks. `None` means code is not navigated.
     pub lsp: Option<Arc<crate::lsp::LspHub>>,
+    /// Whether this session is allowed to call `language_server` to install missing language servers.
+    pub can_install_lsp: bool,
     /// Root directory for cross-session layered Markdown memory (`~/.odg/memory`). `None` when memory is off.
     pub memory_root: Option<PathBuf>,
 }
@@ -283,6 +285,7 @@ fn blocking_context(context: &ToolContext) -> ToolContext {
         painter: None,
         vision: context.vision,
         lsp: None,
+        can_install_lsp: false,
         memory_root: context.memory_root.clone(),
     }
 }
@@ -313,9 +316,15 @@ pub async fn execute(name: &str, input: &Value, context: &ToolContext) -> ToolOu
             None => Err(ToolOutput::error("Language servers are not available here.")),
         },
         "code_nav" => match &context.lsp {
-            Some(hub) => crate::lsp::navigate(hub, &context.workspace, input, &context.cancel)
-                .await
-                .map_err(ToolOutput::error),
+            Some(hub) => crate::lsp::navigate_with_install(
+                hub,
+                &context.workspace,
+                input,
+                context.can_install_lsp,
+                &context.cancel,
+            )
+            .await
+            .map_err(ToolOutput::error),
             None => Err(ToolOutput::error(
                 "Code navigation is not available here. Use `search` instead.",
             )),

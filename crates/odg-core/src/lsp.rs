@@ -37,7 +37,9 @@ use client::{CONTENT_MODIFIED, ProcessGroupGuard, SERVER_CANCELLED};
 pub use client::{Client, RpcError};
 #[cfg(test)]
 use client::{Writer, receive, receive_checked, send};
+#[cfg(test)]
 use servers::missing;
+use servers::missing_for;
 pub use servers::{
     Download, LANGUAGES, Language, Located, downloaded, install, installed, language_by_key, language_for, locate,
     remove, server_tool,
@@ -189,6 +191,16 @@ impl LspHub {
 
     /// The server for `language` in `root`: the one running, or a new one, started now in its own singleflight slot.
     pub async fn client(&self, root: &Path, language: &'static Language) -> Result<Arc<Client>, String> {
+        self.client_with_install(root, language, true).await
+    }
+
+    /// Like [`LspHub::client`], tailoring missing-server guidance to whether the calling session can install servers.
+    pub async fn client_with_install(
+        &self,
+        root: &Path,
+        language: &'static Language,
+        can_install: bool,
+    ) -> Result<Arc<Client>, String> {
         let key = (root.to_path_buf(), language.key);
         let cell = {
             let mut clients = self.clients.lock_unpoisoned();
@@ -228,7 +240,9 @@ impl LspHub {
                     let (path, name, args) = match (located, language.download) {
                         (Located::System(path), _) => (path, language.program, language.args),
                         (Located::Downloaded(path), Some(download)) => (path, download.program, download.args),
-                        (Located::Downloaded(_) | Located::Missing, _) => return Err(missing(language)),
+                        (Located::Downloaded(_) | Located::Missing, _) => {
+                            return Err(missing_for(language, can_install));
+                        }
                     };
                     if startup_cancel.is_cancelled() {
                         return Err("Language server startup cancelled.".to_string());
@@ -305,7 +319,7 @@ impl LspHub {
                             } else {
                                 format!(" It said: {said}")
                             };
-                            Err(format!("{error}.{said} {}", missing(language)))
+                            Err(format!("{error}.{said} {}", missing_for(language, can_install)))
                         }
                     }
                 }
@@ -660,6 +674,17 @@ pub async fn navigate(
     input: &Value,
     cancel: &CancellationToken,
 ) -> Result<crate::tools::ToolOutput, String> {
+    navigate_with_install(hub, workspace, input, true, cancel).await
+}
+
+/// Like [`navigate`], tailoring missing-server guidance to whether the calling session can call `language_server`.
+pub async fn navigate_with_install(
+    hub: &LspHub,
+    workspace: &Path,
+    input: &Value,
+    can_install: bool,
+    cancel: &CancellationToken,
+) -> Result<crate::tools::ToolOutput, String> {
     // Paths come back from the server as it writes them, which is plainly: the workspace is compared with them so.
     let workspace = &plain(workspace);
     let raw_op = input["operation"].as_str().unwrap_or_default();
@@ -695,7 +720,7 @@ pub async fn navigate(
     if !asked.path.is_file() {
         return Err(format!("{} is not a file.", asked.shown));
     }
-    let client = hub.client(workspace, language).await?;
+    let client = hub.client_with_install(workspace, language, can_install).await?;
     // The first question waits for the project to be indexed; `settled` is set only once indexing truly completes without cancellation.
     let first = !client.settled.load(Ordering::Acquire);
     let ready = client

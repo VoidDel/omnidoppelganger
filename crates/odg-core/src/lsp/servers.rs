@@ -492,6 +492,18 @@ pub fn remove(root: &Path, language: &Language) -> Result<(), String> {
 
 /// What the agent is told when a language's server is nowhere: how it can be had.
 pub(super) fn missing(language: &Language) -> String {
+    missing_for(language, true)
+}
+
+/// Like [`missing`], omitting the `language_server(install: true)` prompt when the
+/// calling session (e.g. a subagent or read-only session) cannot install language servers.
+pub(super) fn missing_for(language: &Language, can_install: bool) -> String {
+    if !can_install {
+        return format!(
+            "{} is not installed, so {} code cannot be navigated here, and this session cannot install language servers. Do not retry `code_nav` for {} files; use `search` and `read_file` instead.",
+            language.program, language.name, language.name
+        );
+    }
     match language
         .download
         .and_then(|download| download.megabytes().map(|megabytes| (download, megabytes)))

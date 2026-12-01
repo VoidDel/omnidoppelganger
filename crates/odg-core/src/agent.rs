@@ -1199,6 +1199,7 @@ impl<L: Llm> Inner<L> {
             painter: self.painter_config(),
             vision: providers::vision(&self.provider(), &self.model()),
             lsp: self.lsp.clone(),
+            can_install_lsp: self.parent.is_none() && self.aside.is_none() && !self.read_only && !self.chatting,
             memory_root: self.memory_root(),
         }
     }
@@ -1934,8 +1935,11 @@ impl<L: Llm> Inner<L> {
                     // while the user decides. They stop at an edit: a read after one may
                     // be there to read what the edit wrote.
                     for (later_id, later_name, later_input) in &calls[index + 1..] {
-                        if tools::edits_files(later_name) {
+                        if cancel.is_cancelled() || tools::edits_files(later_name) {
                             break;
+                        }
+                        if ran_early.contains(later_id) {
+                            continue;
                         }
                         let reads = matches!(
                             later_name.as_str(),
@@ -2036,7 +2040,21 @@ impl<L: Llm> Inner<L> {
                             }
                         }
                         crate::web::SearchMode::Zhipu(_) => {
-                            tools::execute(&name, &input, &self.tool_context(cancel)).await
+                            let zhipu_out = tools::execute(&name, &input, &self.tool_context(cancel)).await;
+                            if crate::web::should_fallback_to_provider(&zhipu_out)
+                                && crate::provider_search::can_search(&self.provider())
+                            {
+                                match self.search_with_provider(&input, cancel).await {
+                                    Some(mut fallback) if !fallback.is_error => {
+                                        fallback.meta["fallback_from"] = json!("zhipu");
+                                        fallback
+                                    }
+                                    Some(_) => zhipu_out,
+                                    None => return Ok("cancelled"),
+                                }
+                            } else {
+                                zhipu_out
+                            }
                         }
                     },
                     _ => {

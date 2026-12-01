@@ -398,4 +398,25 @@ describe("Transcript component (P1-15 & P1-13)", () => {
       }
     }
   });
+
+  it("shows streamed `shown` line count when large `read_file` omits total `lines`", () => {
+    const row = makeRow({
+      items: [
+        {
+          kind: "tool",
+          id: "r_big",
+          name: "read_file",
+          input: { path: "ecu.arxml", offset: 1, limit: 100 },
+          turn: 1,
+          result: {
+            content: "     1\t<AUTOSAR>",
+            isError: false,
+            meta: { path: "ecu.arxml", shown: 100, truncated: true },
+          },
+        },
+      ],
+    });
+    renderTranscript({ rows: [row] });
+    expect(screen.getByText("100 行")).toBeTruthy();
+  });
 });

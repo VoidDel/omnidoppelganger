@@ -384,8 +384,12 @@ function describe(tool: ToolItem): { verb: string; target: string; outcome: stri
       // A picture is looked at, not read: its kind and size instead of a count of lines.
       const kind = meta?.picture?.replace("image/", "").toUpperCase();
       const looked = kind && [kind, meta?.width && meta?.height ? `${meta.width}×${meta.height}` : ""].filter(Boolean).join("，");
-      const lines = meta?.lines ?? 0;
-      const countText = lines > 0 || meta?.shown !== undefined ? `${lines} 行` : "已读";
+      const countText =
+        typeof meta?.lines === "number"
+          ? `${meta.lines} 行`
+          : typeof meta?.shown === "number"
+            ? `${meta.shown} 行`
+            : "已读";
       return { verb: kind ? "看图" : "读取", target: compactCliPaths(text("path")), outcome: waiting || (result!.isError ? "没读到" : looked || countText) };
     }
     case "search":

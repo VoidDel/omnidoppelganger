@@ -1249,3 +1249,20 @@ async fn concurrent_large_server_requests_and_client_sync_never_deadlock_and_bou
     let frame_err = receive_checked(&mut bomb_reader).await.unwrap_err();
     assert!(frame_err.contains("exceeds"), "{frame_err}");
 }
+
+#[test]
+fn missing_server_message_omits_install_hint_when_session_cannot_install() {
+    let python = language_by_key("python").unwrap();
+    let main_msg = missing_for(python, true);
+    assert!(main_msg.contains("`language_server`"), "{main_msg}");
+    assert!(main_msg.contains("`install` true"), "{main_msg}");
+
+    let subagent_msg = missing_for(python, false);
+    assert!(!subagent_msg.contains("`language_server`"), "{subagent_msg}");
+    assert!(!subagent_msg.contains("`install` true"), "{subagent_msg}");
+    assert!(subagent_msg.contains("Do not retry `code_nav`"), "{subagent_msg}");
+    assert!(
+        subagent_msg.contains("`search`") && subagent_msg.contains("`read_file`"),
+        "{subagent_msg}"
+    );
+}
