@@ -54,30 +54,18 @@ pub fn shell() -> (&'static str, &'static [&'static str], &'static str) {
         let has_pwsh = std::env::var_os("PATH")
             .map(|path| std::env::split_paths(&path).any(|directory| directory.join("pwsh.exe").is_file()))
             .unwrap_or(false);
+        // `CREATE_NO_WINDOW` (0x0800_0000) in `shell_command` already suppresses the console window;
+        // omit `-WindowStyle Hidden`, which many Windows AV/EDR engines treat as a high-risk PowerShell signature.
         if has_pwsh {
             (
                 "pwsh.exe",
-                &[
-                    "-NoLogo",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-Command",
-                ],
+                &["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"],
                 "PowerShell 7",
             )
         } else {
             (
                 "powershell.exe",
-                &[
-                    "-NoLogo",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-Command",
-                ],
+                &["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"],
                 "Windows PowerShell 5.1 (chain commands with `;`, not `&&`)",
             )
         }
@@ -386,6 +374,7 @@ pub(super) async fn run_command(input: &Value, context: &ToolContext) -> Result<
             total - COMMAND_OUTPUT_CHARS
         );
     }
+    let duration_ms = started.elapsed().as_millis() as u64;
     let exit_code = status.and_then(|status| status.code());
     let mut content = if output.is_empty() {
         "(no output)".to_string()
@@ -400,6 +389,12 @@ pub(super) async fn run_command(input: &Value, context: &ToolContext) -> Result<
         (None, Some(0)) => {}
         (None, Some(code)) => content.push_str(&format!("\n[exit code {code}]")),
         (None, None) => content.push_str("\n[ended without an exit code]"),
+    }
+    if cfg!(windows)
+        && let Some(hint) = fast_killed_shell_hint(exit_code, &output, stopped, duration_ms, program)
+    {
+        content.push('\n');
+        content.push_str(&hint);
     }
     // A confined command that was refused a write is told why, and the way out.
     if let Some(sandbox) = sandbox
@@ -416,7 +411,7 @@ pub(super) async fn run_command(input: &Value, context: &ToolContext) -> Result<
         "command": command_line,
         "exit_code": exit_code,
         "stopped": stopped,
-        "duration_ms": started.elapsed().as_millis() as u64,
+        "duration_ms": duration_ms,
         "output": output,
         "sandboxed": sandbox.is_some(),
     });
@@ -429,6 +424,24 @@ pub(super) async fn run_command(input: &Value, context: &ToolContext) -> Result<
         meta,
         images: Vec::new(),
     })
+}
+
+/// Detect the Windows AV/EDR instant-kill signature: the shell process terminates in under 150ms
+/// with exit code `-1` (`0xFFFFFFFF`) and zero stdout/stderr before PowerShell can even initialize.
+fn fast_killed_shell_hint(
+    exit_code: Option<i32>,
+    output: &str,
+    stopped: Option<&str>,
+    duration_ms: u64,
+    program: &str,
+) -> Option<String> {
+    if stopped.is_none() && exit_code == Some(-1) && output.is_empty() && duration_ms < 150 {
+        Some(format!(
+            "[The shell process `{program}` exited immediately ({duration_ms}ms) with code -1 and no output. On Windows this usually means local antivirus/EDR security software terminated `{program}` spawned by this app. Do not keep retrying shell commands blindly; tell the user to allow `{program}` for OmniDoppelganger in their security software or run the command directly in their own terminal.]"
+        ))
+    } else {
+        None
+    }
 }
 
 /// Output captured from a user-initiated `!command` inline execution in the composer.
@@ -530,5 +543,24 @@ mod tests {
         assert!(out.output.contains("ok-line"));
         assert!(!out.output.contains('\u{1b}'));
         assert!(out.output.contains("[stderr]\nerr-line"));
+    }
+
+    #[test]
+    fn windows_shell_omits_windowstyle_hidden_flag() {
+        let (_, args, _) = shell();
+        assert!(!args.iter().any(|arg| arg.eq_ignore_ascii_case("-WindowStyle")));
+        assert!(!args.iter().any(|arg| arg.eq_ignore_ascii_case("Hidden")));
+    }
+
+    #[test]
+    fn fast_killed_shell_hint_matches_only_instant_silent_neg1() {
+        let hint = fast_killed_shell_hint(Some(-1), "", None, 12, "powershell.exe");
+        assert!(hint.is_some());
+        assert!(hint.unwrap().contains("antivirus/EDR"));
+
+        assert!(fast_killed_shell_hint(Some(-1), "some stderr", None, 12, "powershell.exe").is_none());
+        assert!(fast_killed_shell_hint(Some(-1), "", None, 400, "powershell.exe").is_none());
+        assert!(fast_killed_shell_hint(Some(1), "", None, 12, "powershell.exe").is_none());
+        assert!(fast_killed_shell_hint(Some(-1), "", Some("cancelled"), 12, "powershell.exe").is_none());
     }
 }

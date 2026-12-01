@@ -1599,6 +1599,7 @@ fn check_git(args: &[&str]) -> Result<(), String> {
         match *arg {
             "--no-pager" | "-P" | "--no-optional-locks" => at += 1,
             "-C" => at += 2,
+            "--version" | "-v" if at + 1 == args.len() => return Ok(()),
             // -c and the rest can point Git at programs to run.
             other => return Err(format!("git {other} changes how Git runs")),
         }
@@ -2293,6 +2294,9 @@ mod tests {
             "jq '.environment' config.json",
             r"rg '\.unwrap\(\)' src",
             r"grep -e '\(foo|bar\)' src",
+            "git --version",
+            "git -v",
+            "git --no-pager --version",
         ] {
             assert!(
                 check(posix_good, Dialect::Posix, workspace).is_ok(),
@@ -2305,5 +2309,7 @@ mod tests {
                 check_read_only(posix_good, Dialect::Posix, workspace)
             );
         }
+        assert!(check_read_only("git --version status", Dialect::Posix, workspace).is_err());
+        assert!(check_read_only("git -c core.pager=sh --version", Dialect::Posix, workspace).is_err());
     }
 }
