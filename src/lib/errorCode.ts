@@ -143,5 +143,17 @@ export function localizeBackendError(raw: unknown, locale: Locale = getCurrentLo
   if (parsed.code === "ERR_WORKTREE_BUSY") {
     return formatMessage(locale, "err.worktreeBusy");
   }
+  if (parsed.code === "ERR_UPDATE_NO_MANIFEST") {
+    return formatMessage(locale, "err.updateNoManifest");
+  }
+  if (parsed.code === "ERR_UPDATE_UNSUPPORTED") {
+    return formatMessage(locale, "err.updateUnsupported");
+  }
+  if (parsed.code === "ERR_UPDATE_SIGNATURE") {
+    return formatMessage(locale, "err.updateSignature");
+  }
+  if (parsed.code === "ERR_UPDATE_FAILED") {
+    return formatMessage(locale, "err.updateFailed", { detail: parsed.params.detail || parsed.message });
+  }
   return localizeSkillError(raw, locale).text;
 }

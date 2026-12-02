@@ -369,6 +369,10 @@ export const zhCN = {
   "err.gitCloneFailed": "下载失败：{detail}",
   "err.gitTimeout": "下载超过三分钟还没完，停下了。",
   "err.worktreeBusy": "共享此独立工作树的分身尚在运功中，请先收回或等它收功后再合入。",
+  "err.updateNoManifest": "该版本未附带在线自动更新清单（latest.json），请点右侧「前往 GitHub 下载」手动安装。",
+  "err.updateUnsupported": "当前安装方式暂不支持应用内一键覆盖更新，请通过 GitHub 安装包或系统包管理器升级。",
+  "err.updateSignature": "更新包签名与当前旧版内置公钥不匹配，请点右侧按钮手动下载安装一次即可恢复后续一键更新。",
+  "err.updateFailed": "一键更新失败：{detail}",
 
   // Status Banners, Aside Notes & App Updates
   "banner.dismissTitle": "阅过了，收起这一条",

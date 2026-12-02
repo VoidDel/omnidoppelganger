@@ -19,6 +19,10 @@ pub const ERR_SESSION_BUSY: &str = "ERR_SESSION_BUSY";
 pub const ERR_NO_WORKTREE: &str = "ERR_NO_WORKTREE";
 pub const ERR_EMPTY_MESSAGE: &str = "ERR_EMPTY_MESSAGE";
 pub const ERR_INVALID_WORKSPACE: &str = "ERR_INVALID_WORKSPACE";
+pub const ERR_UPDATE_NO_MANIFEST: &str = "ERR_UPDATE_NO_MANIFEST";
+pub const ERR_UPDATE_UNSUPPORTED: &str = "ERR_UPDATE_UNSUPPORTED";
+pub const ERR_UPDATE_SIGNATURE: &str = "ERR_UPDATE_SIGNATURE";
+pub const ERR_UPDATE_FAILED: &str = "ERR_UPDATE_FAILED";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IpcError {

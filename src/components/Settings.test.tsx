@@ -61,6 +61,42 @@ describe("SettingsPage component (P1-15 & P2-14)", () => {
     expect(screen.getByText(`v${__APP_VERSION__}`)).toBeTruthy();
   });
 
+  it("localizes structured updater errors on a standalone block line instead of colliding inside .who", async () => {
+    vi.spyOn(api, "checkAppUpdate").mockResolvedValue({
+      current_version: "0.8.7",
+      latest_version: "0.8.8",
+      has_update: true,
+      html_url: "https://github.com/VoidDel/omnidoppelganger/releases/tag/v0.8.8",
+      notes: "**Full Changelog**: ...",
+      published_at: "2026-12-02T06:00:00Z",
+    });
+    vi.spyOn(api, "installAppUpdate").mockRejectedValue("[ERR_UPDATE_NO_MANIFEST] missing latest.json");
+
+    render(
+      <I18nProvider locale="zh-CN">
+        <SettingsPage
+          view={makeMockSettingsView({ version: "0.8.7" })}
+          listModels={vi.fn().mockResolvedValue([])}
+          onRefresh={vi.fn()}
+          onRevoke={vi.fn()}
+          onSave={vi.fn()}
+          onSaveKey={vi.fn()}
+          onAddProvider={vi.fn()}
+          onRemoveProvider={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "关于" }));
+    fireEvent.click(screen.getByRole("button", { name: "检查更新" }));
+    await waitFor(() => expect(screen.getByText(/一键安装并重启/)).toBeTruthy());
+
+    fireEvent.click(screen.getByText(/一键安装并重启/));
+    const errEl = await screen.findByText(/该版本未附带在线自动更新清单/);
+    expect(errEl.tagName).toBe("P");
+    expect(errEl.closest(".who")).toBeNull();
+  });
+
   it("renders provider key status, queries provider models, and saves model/grant changes", async () => {
     const listModels = vi.fn().mockResolvedValue([
       ["claude-sonnet-4-6", "Claude Sonnet 4.6"],

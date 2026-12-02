@@ -155,17 +155,42 @@ pub async fn check_app_update() -> Result<odg_core::update::UpdateStatus, String
     odg_core::update::check_latest(env!("CARGO_PKG_VERSION")).await
 }
 
+fn map_updater_error(err: tauri_plugin_updater::Error) -> String {
+    use tauri_plugin_updater::Error;
+    match &err {
+        Error::ReleaseNotFound | Error::TargetsNotFound(_) => crate::error::coded(
+            crate::error::ERR_UPDATE_NO_MANIFEST,
+            "当前版本未找到在线自动更新清单，请点击右侧按钮前往 GitHub 下载安装包。",
+        ),
+        Error::UnsupportedOs | Error::UnsupportedArch => crate::error::coded(
+            crate::error::ERR_UPDATE_UNSUPPORTED,
+            "当前安装形态暂不支持应用内一键覆盖安装，请前往 GitHub 或系统包管理器更新。",
+        ),
+        Error::Minisign(_) | Error::Base64(_) | Error::SignatureUtf8(_) | Error::InsecureTransportProtocol => {
+            crate::error::coded(
+                crate::error::ERR_UPDATE_SIGNATURE,
+                "安装包签名校验未通过（可能跨越了签名密钥升级），请手动下载安装包覆盖安装一次。",
+            )
+        }
+        _ => crate::error::coded_with_params(
+            crate::error::ERR_UPDATE_FAILED,
+            [("detail", err.to_string().as_str())],
+            format!("自动更新失败：{err}"),
+        ),
+    }
+}
+
 #[tauri::command]
 pub async fn install_app_update(handle: tauri::AppHandle) -> Result<bool, String> {
     use tauri_plugin_updater::UpdaterExt;
-    let updater = handle.updater().map_err(|e| e.to_string())?;
-    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+    let updater = handle.updater().map_err(map_updater_error)?;
+    let Some(update) = updater.check().await.map_err(map_updater_error)? else {
         return Ok(false);
     };
     update
         .download_and_install(|_, _| {}, || {})
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(map_updater_error)?;
     handle.restart()
 }
 

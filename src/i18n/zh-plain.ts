@@ -269,6 +269,10 @@ export const zhPlain: Messages = {
   "err.gitCloneFailed": "克隆仓库失败：{detail}",
   "err.gitTimeout": "克隆仓库超过 3 分钟超时，已中止。",
   "err.worktreeBusy": "共享该独立工作树的会话仍在运行中，请先停止或等待其完成后再合并。",
+  "err.updateNoManifest": "该版本未附带在线自动更新清单（latest.json），请点击右侧按钮前往 GitHub 下载安装。",
+  "err.updateUnsupported": "当前安装方式暂不支持应用内一键更新，请通过 GitHub 安装包或系统包管理器升级。",
+  "err.updateSignature": "更新包签名与当前旧版内置公钥不匹配，请点击右侧按钮手动下载覆盖安装一次即可恢复后续一键更新。",
+  "err.updateFailed": "一键更新失败：{detail}",
 
   // Status Banners, Aside Notes & App Updates
   "banner.dismissTitle": "关闭此提示",

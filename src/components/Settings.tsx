@@ -3,6 +3,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { LOCALE_OPTIONS, resolveLocale, useI18n } from "../i18n";
 import { api } from "../lib/api";
 import { effortName, effortNote } from "../lib/efforts";
+import { localizeBackendError } from "../lib/errorCode";
 import { mcpTool, shortCount } from "../lib/fold";
 import { modesFor } from "../lib/modes";
 import { formatResetIn, quotaWindowLabel, useAntigravityQuota, useKimiQuota } from "../lib/modelUsage";
@@ -1011,7 +1012,7 @@ function UpdateSection({ version }: { version?: string }) {
       .checkAppUpdate()
       .then(
         (res) => setStatus(res),
-        (err) => setError(String(err)),
+        (err) => setError(localizeBackendError(err, locale)),
       )
       .finally(() => setChecking(false));
   };
@@ -1027,7 +1028,7 @@ function UpdateSection({ version }: { version?: string }) {
             void api.openExternal(status.html_url);
           }
         },
-        (err) => setError(String(err)),
+        (err) => setError(localizeBackendError(err, locale)),
       )
       .finally(() => setInstalling(false));
   };
@@ -1050,7 +1051,6 @@ function UpdateSection({ version }: { version?: string }) {
           <span>
             {t("settings.updateCurrent")} <strong className="mono">v{shownVersion}</strong>
           </span>
-          {error && <span className="hint failed">{error}</span>}
           {status && !status.has_update && (
             <span className="muted">{t("settings.updateUpToDate", { version: status.latest_version })}</span>
           )}
@@ -1063,6 +1063,11 @@ function UpdateSection({ version }: { version?: string }) {
             </span>
           )}
         </div>
+        {error && (
+          <p className="hint failed" style={{ marginTop: "8px" }}>
+            {error}
+          </p>
+        )}
         {status?.has_update && (
           <>
             {status.notes && (

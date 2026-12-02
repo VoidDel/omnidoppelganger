@@ -370,6 +370,10 @@ export const en: Messages = {
   "err.gitCloneFailed": "Clone failed: {detail}",
   "err.gitTimeout": "Cloning took longer than three minutes and was stopped.",
   "err.worktreeBusy": "Another session sharing this worktree is still running. Stop it or wait until it finishes before landing.",
+  "err.updateNoManifest": "No online auto-update manifest (latest.json) was found for this release. Use “Download on GitHub” beside this button.",
+  "err.updateUnsupported": "In-app auto-update is not supported for this package format. Update via GitHub Releases or your system package manager.",
+  "err.updateSignature": "Update signature does not match this older build's embedded public key. Download and install once from GitHub to enable future one-click updates.",
+  "err.updateFailed": "Auto-update failed: {detail}",
 
   // Status Banners, Aside Notes & App Updates
   "banner.dismissTitle": "Dismiss notice",

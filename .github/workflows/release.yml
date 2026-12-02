@@ -191,7 +191,10 @@ jobs:
           if [ "${APPLE_SIGNING_IDENTITY:-}" = "" ] || [ "${APPLE_SIGNING_IDENTITY:-}" = "-" ]; then
             unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
           fi
-          EXTRA_CONFIG="$(node -e '
+          UPDATER_CONF="src-tauri/.updater-override.json"
+          rm -f "$UPDATER_CONF"
+          node -e '
+            const fs = require("node:fs");
             const cfg = {};
             if (process.env.TAURI_SIGNING_PRIVATE_KEY) {
               cfg.bundle = { createUpdaterArtifacts: true };
@@ -200,11 +203,12 @@ jobs:
               cfg.plugins = { updater: { pubkey: process.env.TAURI_UPDATER_PUBKEY } };
             }
             if (Object.keys(cfg).length > 0) {
-              process.stdout.write(JSON.stringify(cfg));
+              fs.writeFileSync("src-tauri/.updater-override.json", JSON.stringify(cfg, null, 2));
             }
-          ')"
-          if [ -n "$EXTRA_CONFIG" ]; then
-            pnpm tauri build ${{ matrix.tauri_args }} --config "$EXTRA_CONFIG"
+          '
+          if [ -f "$UPDATER_CONF" ]; then
+            pnpm tauri build ${{ matrix.tauri_args }} --config "$UPDATER_CONF"
+            rm -f "$UPDATER_CONF"
           else
             pnpm tauri build ${{ matrix.tauri_args }}
           fi
@@ -339,6 +343,8 @@ jobs:
           path: artifacts
           merge-multiple: true
       - name: Validate platform packages, build latest.json, and generate SHA256SUMS.txt
+        env:
+          HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && '1' || '0' }}
         run: |
           set -euo pipefail
           require_non_empty() {
@@ -399,12 +405,21 @@ jobs:
               const mac = findSigned((f) => f.endsWith(".app.tar.gz"));
               if (mac) {
                 platforms["darwin-aarch64"] = mac;
+                platforms["darwin-aarch64-app"] = mac;
                 platforms["darwin-x86_64"] = mac;
+                platforms["darwin-x86_64-app"] = mac;
               }
               const linux = findSigned((f) => f.endsWith(".AppImage"));
-              if (linux) platforms["linux-x86_64"] = linux;
-              const win = findSigned((f) => f.endsWith(".exe")) ?? findSigned((f) => f.endsWith(".msi"));
+              if (linux) {
+                platforms["linux-x86_64"] = linux;
+                platforms["linux-x86_64-appimage"] = linux;
+              }
+              const winExe = findSigned((f) => f.endsWith(".exe"));
+              const winMsi = findSigned((f) => f.endsWith(".msi"));
+              const win = winExe ?? winMsi;
               if (win) platforms["windows-x86_64"] = win;
+              if (winExe) platforms["windows-x86_64-nsis"] = winExe;
+              if (winMsi) platforms["windows-x86_64-msi"] = winMsi;
               if (Object.keys(platforms).length > 0) {
                 const manifest = {
                   version: tag.replace(/^[vV]/, ""),
@@ -413,7 +428,21 @@ jobs:
                   platforms,
                 };
                 fs.writeFileSync(path.join(dir, "latest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-                console.log("Generated Tauri Updater manifest release-assets/latest.json");
+                console.log("Generated Tauri Updater manifest release-assets/latest.json:", Object.keys(platforms));
+              }
+            }
+            if (process.env.HAS_UPDATER_KEY === "1") {
+              const latestPath = path.join(dir, "latest.json");
+              if (!fs.existsSync(latestPath)) {
+                console.error("ERROR: TAURI_SIGNING_PRIVATE_KEY is configured, but release-assets/latest.json was not generated");
+                process.exit(1);
+              }
+              const parsed = JSON.parse(fs.readFileSync(latestPath, "utf8"));
+              for (const reqKey of ["darwin-aarch64", "linux-x86_64", "windows-x86_64"]) {
+                if (!parsed.platforms?.[reqKey]?.url || !parsed.platforms?.[reqKey]?.signature) {
+                  console.error(`ERROR: latest.json is missing signed entry for ${reqKey}`);
+                  process.exit(1);
+                }
               }
             }
           '
