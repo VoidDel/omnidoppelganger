@@ -40,7 +40,7 @@ export interface ToolItem {
   /** The user undid this edit. */
   undone?: boolean;
   /** The 子分身 a `delegate` call has set off so far, each a session of its own. */
-  agents?: { session: string; name: string }[];
+  agents?: { session: string; name: string; agent?: string }[];
 }
 
 export type Item =
@@ -232,7 +232,16 @@ export function foldStep(state: FoldState, event: Envelope): void {
       break;
     case "subagent/started": {
       const tool = ensureMutableTool(state, event.data.tool_use_id);
-      if (tool) tool.agents = [...(tool.agents ?? []), { session: event.data.session, name: event.data.name }];
+      if (tool) {
+        tool.agents = [
+          ...(tool.agents ?? []),
+          {
+            session: event.data.session,
+            name: event.data.name,
+            ...(event.data.agent ? { agent: event.data.agent } : {}),
+          },
+        ];
+      }
       break;
     }
     case "approval/requested": {

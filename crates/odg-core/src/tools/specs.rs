@@ -272,6 +272,20 @@ pub fn specs() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "install_plugin",
+            "description": "Install an Antigravity-compatible plugin bundle (a folder holding `plugin.json` plus optional `mcp_config.json`, `skills/`, `rules/`, `agents/`, and `prompts/`) from a folder on this computer or a Git repository URL. Always asks the user for approval first, showing the plugin's bundled MCP servers, skills, rules, and subagent personas. With `scope` `user` (default), installs into `~/.odg/plugins` for every session; with `project`, installs into `.odg/plugins` for this workspace.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "source": { "type": "string", "description": "A local folder path (absolute or relative to the workspace) or a Git repository URL." },
+                    "path": { "type": "string", "description": "Subfolder within `source` holding `plugin.json` when the repository contains multiple plugins." },
+                    "scope": { "type": "string", "enum": ["user", "project"], "description": "Where to install the plugin. Default `user`." },
+                    "replace": { "type": "boolean", "description": "Overwrite an existing installed plugin with the same name. Default false." }
+                },
+                "required": ["source"]
+            }
+        }),
+        json!({
             "name": "document_runtime",
             "description": "The Python to make and read Word, Excel, PowerPoint and PDF files, and to draw charts and pictures, with: OmniDoppelganger's own, apart from the system's, with python-docx, openpyxl, XlsxWriter, python-pptx, reportlab, pypdf, pandas, Pillow, matplotlib, qrcode and resvg_py (SVG to PNG). Returns the interpreter's absolute path, to run your scripts with through run_command, and where LibreOffice is if it is installed. Not installed yet, it says so: then call it with `install` true, which asks the user first and downloads about 90 MB once. Never install these libraries into another Python, and never run pip on this one.",
             "input_schema": {
@@ -407,6 +421,7 @@ pub fn delegate_spec() -> Value {
                         "properties": {
                             "name": { "type": "string", "description": "A few words to tell this subagent from the others, shown to the user." },
                             "task": { "type": "string", "description": "Everything the subagent needs to do the part on its own." },
+                            "agent": { "type": "string", "description": "Optional specialized subagent persona name from `<subagents>` (for example `cad-engineer`). Omit for a general-purpose subagent." },
                             "read_only": { "type": "boolean", "description": "Restrict this subagent to read-only inspection: it cannot edit, write, delete, or move files, paint pictures, or run commands that change files. Set true for analysis, review, and search tasks. Default false." }
                         },
                         "required": ["name", "task"]

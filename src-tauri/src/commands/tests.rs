@@ -432,9 +432,14 @@ fn invoke_handler_registers_all_102_frontend_api_commands() {
 
     assert_eq!(
         frontend_cmds.len(),
-        121,
-        "expected 121 invoke commands in api.ts, got: {frontend_cmds:?}"
+        126,
+        "expected 126 invoke commands in api.ts, got: {frontend_cmds:?}"
     );
+    assert!(frontend_cmds.contains("list_plugins"));
+    assert!(frontend_cmds.contains("switch_plugin"));
+    assert!(frontend_cmds.contains("save_plugin_env"));
+    assert!(frontend_cmds.contains("install_plugin"));
+    assert!(frontend_cmds.contains("remove_plugin"));
     assert!(frontend_cmds.contains("daemon_status"));
     assert!(frontend_cmds.contains("install_daemon"));
     assert!(frontend_cmds.contains("uninstall_daemon"));
@@ -1155,12 +1160,12 @@ async fn prompt_templates_withhold_project_prompts_until_workspace_is_trusted() 
     let session = core.start(ws, false, None).unwrap();
     let id = session.id().to_string();
 
-    let (u1, p1) = core.prompt_roots_for_session(Some(&id));
+    let (u1, p1, _) = core.prompt_roots_for_session(Some(&id));
     assert!(p1.is_none(), "untrusted workspace must withhold .odg/prompts");
     assert_eq!(odg_core::templates::listing(&u1, p1.as_deref()).len(), 1);
 
     session.set_project_trust(true).unwrap();
-    let (u2, p2) = core.prompt_roots_for_session(Some(&id));
+    let (u2, p2, _) = core.prompt_roots_for_session(Some(&id));
     assert!(p2.is_some());
     assert_eq!(odg_core::templates::listing(&u2, p2.as_deref()).len(), 2);
     assert_eq!(
@@ -1562,4 +1567,113 @@ fn link_cli_binary_into_creates_and_refreshes_symlink_without_clobbering_regular
     std::fs::remove_file(&relinked).unwrap();
     std::fs::write(&relinked, "standalone binary").unwrap();
     assert!(crate::commands::settings_ext::link_cli_binary_into(&updated_cli, &bin_dir).is_err());
+}
+
+#[tokio::test]
+async fn app_core_plugins_view_gates_project_plugins_on_trust_and_merges_mcp_env_overrides() {
+    let (temp, ws, _llm, core, _rx) = setup_core();
+
+    // 1. Create a user-scoped plugin and a project-scoped plugin.
+    let src_user = temp.path().join("src-user-plugin");
+    std::fs::create_dir_all(src_user.join("scripts")).unwrap();
+    std::fs::create_dir_all(src_user.join("prompts")).unwrap();
+    std::fs::write(
+        src_user.join("plugin.json"),
+        r#"{"name":"cad-suite","displayName":"CAD Suite","version":"1.3.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(src_user.join("scripts/srv.py"), "print('ok')\n").unwrap();
+    std::fs::write(
+        src_user.join("mcp_config.json"),
+        r#"{"mcpServers":{"cad-mcp":{"command":"python","args":["${PLUGIN_DIR}/scripts/srv.py"],"env":{"CAD_URL":"http://default:5080"},"timeoutSecs":2400}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        src_user.join("prompts/draw.md"),
+        "---\ndescription: Export drawings\n---\nConvert $ARGUMENTS",
+    )
+    .unwrap();
+    odg_core::plugins::install(&src_user, &core.plugins_dir(), false).unwrap();
+
+    let proj_plugin = ws.join(".odg/plugins/proj-only");
+    std::fs::create_dir_all(&proj_plugin).unwrap();
+    std::fs::write(proj_plugin.join("plugin.json"), r#"{"name":"proj-only"}"#).unwrap();
+    std::fs::write(
+        proj_plugin.join("mcp_config.json"),
+        r#"{"mcpServers":{"proj-mcp":{"url":"http://127.0.0.1:9999/mcp","headers":{"X-Workspace":"${WORKSPACE_DIR}"}}}}"#,
+    )
+    .unwrap();
+
+    // Also create a historical trusted workspace `stale_ws` that has NO open session:
+    // its project plugin must NOT leak into `McpHub` or unrelated sessions.
+    let stale_ws = temp.path().join("stale-ws");
+    std::fs::create_dir_all(stale_ws.join(".odg/plugins/stale-plugin")).unwrap();
+    std::fs::write(
+        stale_ws.join(".odg/plugins/stale-plugin/plugin.json"),
+        r#"{"name":"stale-plugin"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        stale_ws.join(".odg/plugins/stale-plugin/mcp_config.json"),
+        r#"{"mcpServers":{"stale-mcp":{"url":"http://127.0.0.1:9998/mcp"}}}"#,
+    )
+    .unwrap();
+    core.grants
+        .add(&stale_ws, odg_core::grants::PROJECT_TRUST_GRANT)
+        .unwrap();
+
+    // 2. Create session in untrusted workspace: `proj-only` must NOT be visible yet, while `cad-suite` IS active.
+    let session = core.start(ws.clone(), false, None).unwrap();
+    let sid = session.id().to_string();
+
+    let view_untrusted = core.plugins_view(Some(&sid));
+    assert_eq!(view_untrusted.plugins.len(), 1);
+    assert_eq!(view_untrusted.plugins[0].name, "cad-suite");
+    assert_eq!(view_untrusted.plugins[0].prompts, vec!["draw".to_string()]);
+    assert_eq!(core.prompt_roots_for_session(Some(&sid)).2.len(), 1);
+
+    // 3. Trust workspace: `proj-only` becomes visible immediately, is removable, expands `${WORKSPACE_DIR}`,
+    //    and stays scoped to `ws` (never exposed to `None` / unrelated workspaces, while `stale-mcp` is never loaded).
+    core.grants.add(&ws, odg_core::grants::PROJECT_TRUST_GRANT).unwrap();
+    let view_trusted = core.plugins_view(Some(&sid));
+    assert_eq!(view_trusted.plugins.len(), 2);
+    let proj_view = view_trusted.plugins.iter().find(|p| p.name == "proj-only").unwrap();
+    assert!(proj_view.removable);
+    assert!(!core.mcp.active_configs().contains_key("proj-mcp"));
+    assert!(!core.mcp.active_configs_for(Some(&ws)).contains_key("stale-mcp"));
+    let ws_mcp = core.mcp.active_configs_for(Some(&ws));
+    let proj_srv = ws_mcp.get("proj-mcp").expect("proj-mcp visible in ws");
+    assert_eq!(
+        proj_srv.headers.get("X-Workspace").map(String::as_str),
+        Some(ws.to_string_lossy().as_ref())
+    );
+
+    // 4. Save user env override & verify `McpHub::active_configs` receives overridden `CAD_URL` and `timeoutSecs = 2400`.
+    let mut settings = core.settings.load();
+    settings
+        .plugins
+        .entry("cad-suite".to_string())
+        .or_default()
+        .env
+        .insert("CAD_URL".to_string(), "http://override:5080".to_string());
+    core.settings.save(settings).unwrap();
+
+    let active_mcp = core.mcp.active_configs();
+    let cad_srv = active_mcp.get("cad-mcp").expect("cad-mcp merged into McpHub");
+    assert_eq!(
+        cad_srv.env.get("CAD_URL").map(String::as_str),
+        Some("http://override:5080")
+    );
+    assert_eq!(cad_srv.timeout_secs, Some(2400));
+
+    // 5. Disable `cad-suite` via settings: disappears from `McpHub::active_configs` and prompt roots.
+    let mut settings = core.settings.load();
+    settings.plugins.entry("cad-suite".to_string()).or_default().enabled = Some(false);
+    core.settings.save(settings).unwrap();
+    assert!(!core.mcp.active_configs().contains_key("cad-mcp"));
+    assert!(core.prompt_roots_for_session(Some(&sid)).2.is_empty());
+
+    // 6. Remove `cad-suite` from user plugins folder cleanly.
+    odg_core::plugins::remove(&core.plugins_dir(), "cad-suite").unwrap();
+    assert_eq!(core.plugins_view(Some(&sid)).plugins.len(), 1);
 }

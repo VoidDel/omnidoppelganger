@@ -1495,6 +1495,9 @@ mod size_gate_tests {
             lsp: None,
             can_install_lsp: true,
             memory_root: None,
+            user_plugins: None,
+            enable_plugin: None,
+            trusted_workspace: None,
         };
         let t0 = std::time::Instant::now();
         let err = read_file(&json!({ "path": "dataset.zip" }), &ctx).await.unwrap_err();
@@ -1524,6 +1527,9 @@ mod size_gate_tests {
             lsp: None,
             can_install_lsp: true,
             memory_root: None,
+            user_plugins: None,
+            enable_plugin: None,
+            trusted_workspace: None,
         }
     }
 

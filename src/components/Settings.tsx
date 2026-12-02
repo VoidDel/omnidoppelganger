@@ -22,6 +22,7 @@ import { UsagePricingSection } from "./UsagePricingSection";
 
 const SkillsPage = lazyWithRetry(() => import("./Skills").then((m) => ({ default: m.SkillsPage })));
 const McpPage = lazyWithRetry(() => import("./Mcp").then((m) => ({ default: m.McpPage })));
+const PluginsPage = lazyWithRetry(() => import("./Plugins").then((m) => ({ default: m.PluginsPage })));
 
 /**
  * A text field that tracks whether the user has edited it (`dirty`), ignores unrelated concurrent external
@@ -611,7 +612,7 @@ const WINDOW_SOURCES: Record<SettingsView["context_window"]["source"], string> =
 };
 
 /** The pages the settings are sorted into: what a 分身 runs on, what it may do, what it can reach, and how the app looks. */
-export type SettingsTab = "model" | "ledger" | "memory" | "skills" | "mcp" | "rules" | "tools" | "general" | "look" | "about";
+export type SettingsTab = "model" | "ledger" | "memory" | "plugins" | "skills" | "mcp" | "rules" | "tools" | "general" | "look" | "about";
 
 /**
  * Which image model the 分身 paints with: the one chosen, while its provider has a key; else the first that has one.
@@ -1140,6 +1141,9 @@ interface Props {
   onSaveMcp?: (config: string) => Promise<string | null>;
   initialTab?: SettingsTab;
   onTabChange?: (tab: SettingsTab) => void;
+  activeSessionId?: string | null;
+  canInstallProject?: boolean;
+  onUsePrompt?: (prompt: string) => void;
 }
 
 export function SettingsPage({
@@ -1154,6 +1158,9 @@ export function SettingsPage({
   onSaveMcp,
   initialTab,
   onTabChange,
+  activeSessionId = null,
+  canInstallProject = false,
+  onUsePrompt,
 }: Props) {
   const { locale, setLocale, t } = useI18n();
   const [tab, setTabState] = useState<SettingsTab>(initialTab ?? "model");
@@ -1264,6 +1271,7 @@ export function SettingsPage({
     { id: "model", name: t("settings.tabModel"), hint: t("settings.tabModelHint"), icon: "journal-text" },
     { id: "ledger", name: t("settings.tabLedger"), hint: t("settings.tabLedgerHint"), icon: "bar-chart-fill" },
     { id: "memory", name: "识海", hint: "跨会话长期记忆：全局偏好与各洞府约定", icon: "brain" },
+    { id: "plugins", name: t("nav.plugins"), hint: t("nav.pluginsTitle"), icon: "box-seam" },
     { id: "skills", name: t("nav.skills"), hint: t("nav.skillsTitle"), icon: "book" },
     { id: "mcp", name: t("nav.mcp"), hint: t("nav.mcpTitle"), icon: "bell" },
     { id: "rules", name: t("settings.tabRules"), hint: t("settings.tabRulesHint"), icon: "shield-check" },
@@ -1506,6 +1514,17 @@ export function SettingsPage({
           </>
         )}
         {tab === "memory" && <MemorySection />}
+        {tab === "plugins" && (
+          <Suspense fallback={<div className="viewer-placeholder muted">…</div>}>
+            <PluginsPage
+              embedded
+              onChanged={onRefresh}
+              sessionId={activeSessionId}
+              canInstallProject={canInstallProject}
+              onUsePrompt={onUsePrompt}
+            />
+          </Suspense>
+        )}
         {tab === "skills" && (
           <Suspense fallback={<div className="viewer-placeholder muted">…</div>}>
             <SkillsPage embedded onChanged={onRefresh} />

@@ -177,6 +177,8 @@ pub fn run() {
                 events,
                 runtime_handle,
             ));
+            core.bind_mcp_plugin_source();
+            core.mcp.reload();
             app.manage(App(core));
 
             let tick_handle = app.handle().clone();

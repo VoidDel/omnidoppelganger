@@ -180,8 +180,14 @@ impl<L: Llm> Inner<L> {
     /// Start a subagent: a session of its own in this workspace, on this
     /// session's provider, model, and effort, in its mode and with what the
     /// user has allowed it so far.
-    fn spawn(self: &std::sync::Arc<Self>, name: &str, read_only: bool) -> Result<Session<L>, String> {
+    fn spawn(
+        self: &std::sync::Arc<Self>,
+        name: &str,
+        read_only: bool,
+        persona: Option<crate::plugins::SubagentPersona>,
+    ) -> Result<Session<L>, String> {
         let provider = self.provider();
+        let effective_read_only = read_only || persona.as_ref().is_some_and(|p| p.read_only);
         let new = NewSession {
             workspace: &self.workspace,
             provider: &provider,
@@ -216,10 +222,17 @@ impl<L: Llm> Inner<L> {
             self.services.clone(),
             self.events.clone(),
             self.runtime.clone(),
-            read_only,
+            effective_read_only,
             Some(root_user_messages),
+            persona,
         )
         .map_err(|error| error.to_string())?;
+        if let Some(mem_src) = self.memory.lock_unpoisoned().clone() {
+            child.set_memory_source(mem_src);
+        }
+        if let Some(plugin_src) = self.plugins.lock_unpoisoned().clone() {
+            child.set_plugin_source(plugin_src);
+        }
         let (mode, grants) = {
             let state = self.state.lock_unpoisoned();
             (state.mode, state.grants.clone())
@@ -393,21 +406,58 @@ impl<L: Llm> Inner<L> {
             Ok(tasks) => tasks,
             Err(message) => return Ok(ToolOutput::error(message)),
         };
+        let available_personas = crate::plugins::active_subagents(&self.discovered_plugins());
+        struct StartedDelegate<L: crate::llm::Llm> {
+            name: String,
+            agent: Option<String>,
+            child: Result<Session<L>, String>,
+        }
         // Each task with its subagent, or why it could not be started.
-        let mut started: Vec<(String, Result<Session<L>, String>)> = Vec::new();
+        let mut started: Vec<StartedDelegate<L>> = Vec::new();
         for task in tasks {
-            let child = self.spawn(&task.name, task.read_only);
+            let resolved_persona = match &task.agent {
+                Some(wanted) => match available_personas
+                    .iter()
+                    .find(|p| p.name.eq_ignore_ascii_case(wanted))
+                    .cloned()
+                {
+                    Some(p) => Ok(Some(p)),
+                    None => {
+                        let known: Vec<&str> = available_personas.iter().map(|p| p.name.as_str()).collect();
+                        Err(if known.is_empty() {
+                            format!("Unknown subagent persona `{wanted}` (no plugin subagents are active).")
+                        } else {
+                            format!(
+                                "Unknown subagent persona `{wanted}`. Active plugin subagents: {}.",
+                                known.join(", ")
+                            )
+                        })
+                    }
+                },
+                None => Ok(None),
+            };
+            let agent_tag = resolved_persona
+                .as_ref()
+                .ok()
+                .and_then(|p| p.as_ref().map(|p| p.name.clone()))
+                .or_else(|| task.agent.clone());
+            let child = resolved_persona.and_then(|persona| self.spawn(&task.name, task.read_only, persona));
             if let Ok(child) = &child {
                 self.append(Event::SubagentStarted {
                     tool_use_id: tool_use_id.to_string(),
                     session: child.id().to_string(),
                     name: task.name.clone(),
+                    agent: agent_tag.clone(),
                 })?;
                 child.send(task.task);
             }
-            started.push((task.name, child));
+            started.push(StartedDelegate {
+                name: task.name,
+                agent: agent_tag,
+                child,
+            });
         }
-        let children: Vec<&Session<L>> = started.iter().filter_map(|(_, child)| child.as_ref().ok()).collect();
+        let children: Vec<&Session<L>> = started.iter().filter_map(|item| item.child.as_ref().ok()).collect();
         let all_idle = async {
             for child in &children {
                 child.wait_idle().await;
@@ -432,7 +482,12 @@ impl<L: Llm> Inner<L> {
         let mut parts = Vec::new();
         let mut agents = Vec::new();
         let mut finished = 0;
-        for (name, child) in &started {
+        for StartedDelegate {
+            name,
+            agent: agent_tag,
+            child,
+        } in &started
+        {
             match child {
                 Ok(child) => {
                     let (said, reason, error) = crate::session::report(&child.snapshot());
@@ -452,14 +507,26 @@ impl<L: Llm> Inner<L> {
                     } else {
                         said
                     };
-                    parts.push(format!("<subagent name=\"{name}\">\n{note}{said}\n</subagent>"));
-                    agents.push(json!({ "session": child.id(), "name": name, "reason": reason }));
+                    let attr = match agent_tag {
+                        Some(a) => format!("name=\"{name}\" agent=\"{a}\""),
+                        None => format!("name=\"{name}\""),
+                    };
+                    parts.push(format!("<subagent {attr}>\n{note}{said}\n</subagent>"));
+                    let mut entry = json!({ "session": child.id(), "name": name, "reason": reason });
+                    if let Some(a) = agent_tag {
+                        entry["agent"] = json!(a);
+                    }
+                    agents.push(entry);
                 }
                 Err(error) => {
                     parts.push(format!(
                         "<subagent name=\"{name}\">\n[This subagent could not be started: {error}]\n</subagent>"
                     ));
-                    agents.push(json!({ "session": Value::Null, "name": name, "reason": "error" }));
+                    let mut entry = json!({ "session": Value::Null, "name": name, "reason": "error" });
+                    if let Some(a) = agent_tag {
+                        entry["agent"] = json!(a);
+                    }
+                    agents.push(entry);
                 }
             }
         }

@@ -68,9 +68,10 @@ pub fn system_prompt(
     origin: Origin,
     chat: bool,
 ) -> String {
-    build_system_prompt(workspace, instructions, skills, origin, chat, false, None)
+    build_system_prompt(workspace, instructions, skills, origin, chat, false, None, None, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_system_prompt(
     workspace: &std::path::Path,
     instructions: Option<(&str, &str)>,
@@ -79,6 +80,8 @@ pub(super) fn build_system_prompt(
     chat: bool,
     read_only: bool,
     memory: Option<&str>,
+    plugins: Option<&str>,
+    persona: Option<&crate::plugins::SubagentPersona>,
 ) -> String {
     let subagent = origin == Origin::Agent;
     let aside = origin == Origin::Aside;
@@ -148,11 +151,31 @@ pub(super) fn build_system_prompt(
     let extending = if subagent || aside { "" } else { EXTENDING };
     // A side conversation's own words say it is read-only; the subagent's line would speak of a task it lacks.
     let readonly = if read_only && !aside { SUBAGENT_READ_ONLY } else { "" };
+    let persona_block = match persona {
+        Some(p) => format!(
+            "\n\nYou have been assigned the specialized subagent persona `{}`:\n<subagent-persona name=\"{}\">\n{}\n</subagent-persona>",
+            p.name, p.name, p.instructions
+        ),
+        None => String::new(),
+    };
+    let plugin_block = match plugins.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(text) => format!("\n\n{text}"),
+        None => String::new(),
+    };
     let remembered = match memory.map(str::trim).filter(|m| !m.is_empty()) {
         Some(text) => format!("\n\n<user-memory>\n{text}\n</user-memory>"),
         None => String::new(),
     };
-    general + if chat { CHAT } else { "" } + extending + told + readonly + &project + &remembered + &offered
+    general
+        + if chat { CHAT } else { "" }
+        + extending
+        + told
+        + readonly
+        + &persona_block
+        + &project
+        + &plugin_block
+        + &remembered
+        + &offered
 }
 
 /// Whether two paths name one folder, however each is written.
@@ -166,10 +189,11 @@ const CHAT: &str = "
 This session is a conversation, not work on a project. The workspace is a folder the app keeps for conversations, holding only what was written there before. Answer the user directly, as in a chat. Use tools only when what is asked calls for them: to look something up on the web, to read a file the user attached, or to write a file the user asked for, which goes in the workspace. Do not look through the workspace or run commands unless the user asks.";
 
 /// How the agent is to add to what it can do when the user asks: by this app's own ways, not another's.
-const EXTENDING: &str = "\n\nWhen the user asks you to add a skill or an MCP server:\n\
+const EXTENDING: &str = "\n\nWhen the user asks you to add a skill, an MCP server, or a plugin:\n\
      - A skill is a folder holding SKILL.md, which opens with a block between `---` lines giving `name` and a one-line `description`, then the instructions; files it refers to sit beside it. This project's skills are in `.odg/skills` in the workspace; the user's, for every session, in the `skills` folder of OmniDoppelganger's home (`~/.odg/skills` unless moved). Install an existing skill with `install_skill`; write a new one with your file tools.\n\
      - MCP servers are the user's list in OmniDoppelganger, on its 法器 page. Add one with `add_mcp_server`, giving the configuration its documentation gives. Do not edit the list's file yourself.\n\
-     - Do not follow another app's ways for either (a `.claude`, `.cursor`, or `.vscode` folder): this app does not read them.";
+     - A plugin (`灵宝`) is an Antigravity-compatible bundle holding `plugin.json` plus optional `mcp_config.json`, `skills/`, `rules/`, `agents/`, and `prompts/`. Install one from a folder or Git repository with `install_plugin` (`~/.odg/plugins` for every session, or `.odg/plugins` for this workspace).\n\
+     - Do not follow another app's ways for standalone config (a `.claude`, `.cursor`, or `.vscode` folder): this app does not read them.";
 
 #[cfg(test)]
 mod tests {

@@ -18,7 +18,7 @@
 | 联网搜索 | 有：GLM 密钥走智谱；没有时 Anthropic、OpenAI 用自家的搜索（v0.4.5 起） | 内置 | 内置 |
 | 取网页 | 有（`fetch_url`） | 有 | 无单独工具 |
 | 计划清单 | 有（`update_todos`） | 有 | 有 |
-| 子分身 | 有：`delegate` 一次最多并行派 8 个子分身，支持 `read_only: true` 只读探查型子分身；暂不支持脱离主回合后台运行与单独续聊 | 有，分类型，可在后台跑、可续聊 | 新版有 |
+| 子分身 | 有：`delegate` 一次最多并行派 8 个子分身，支持 `read_only: true` 只读探查型子分身及 `agent: "<名称>"` 调用灵宝（插件包）内置专属角色子分身；暂不支持脱离主回合后台运行与单独续聊 | 有，分类型，可在后台跑、可续聊 | 新版有 |
 | 问用户问题 | 有（`ask_user`，v0.4.3 起） | 有 | 有 |
 | 呈上计划后切换禁制 | 有：`present_plan`，计划单独成卡，这一轮随之结束（v0.4.8 起） | 有专门工具 | 无 |
 | 代码导航（跳到定义、查引用、看诊断） | 有：`code_nav`，接本机或按需下载的语言服务（v0.4.6 起） | 有 LSP 工具 | 无 |
@@ -27,7 +27,7 @@
 | 编辑 Jupyter 笔记本 | 无 | 有 | 无 |
 | 模型自己安排定时任务和唤醒 | 无：功课由用户在界面里创建 | 有 | 无 |
 
-本项目也有几样另外两家默认没有的：单次字符预算受控的批量只读探查（`batch_inspect`）、生成和读取 Office 与 PDF 文档的独立运行时（`document_runtime`）、把产物显式交付给本尊（`deliver_files`）、丹青生图（`generate_image`）、按需安装秘籍与法器（`install_skill`、`add_mcp_server`）、护法模型审命令。
+本项目也有几样另外两家默认没有的：单次字符预算受控的批量只读探查（`batch_inspect`）、生成和读取 Office 与 PDF 文档的独立运行时（`document_runtime`）、把产物显式交付给本尊（`deliver_files`）、丹青生图（`generate_image`）、按需安装灵宝插件包、秘籍与法器（`install_plugin`、`install_skill`、`add_mcp_server`）、护法模型审命令。
 
 ## 第一优先
 

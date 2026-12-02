@@ -575,6 +575,9 @@ pub enum Event {
         tool_use_id: String,
         session: String,
         name: String,
+        /// Optional named subagent persona from an enabled plugin (`agents/<agent>.md`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     #[serde(rename = "approval/requested")]
     ApprovalRequested {

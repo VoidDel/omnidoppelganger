@@ -56,7 +56,7 @@ export type SessionEvent =
         aside?: string;
       };
     }
-  | { type: "subagent/started"; data: { tool_use_id: string; session: string; name: string } }
+  | { type: "subagent/started"; data: { tool_use_id: string; session: string; name: string; agent?: string } }
   | { type: "session/renamed"; data: { title: string } }
   | { type: "model/changed"; data: { model: string; provider?: string } }
   | { type: "effort/changed"; data: { effort: string } }
@@ -195,6 +195,10 @@ export interface ToolMeta {
   characters?: number;
   /** The skill `load_skill` read, or `install_skill` installed: where to, and for whom. */
   skill?: string;
+  /** The plugin `install_plugin` installed: its identifier, display name, and version. */
+  plugin?: string;
+  display_name?: string;
+  version?: string | null;
   directory?: string;
   scope?: "project" | "user";
   /** The MCP server `add_mcp_server` added, how it stands, and the tools it offers; for `document_runtime`, whether it is set up. */
@@ -235,7 +239,7 @@ export interface ToolMeta {
   width?: number | null;
   height?: number | null;
   /** The subagents a `delegate` call set off, and why each one's turn ended; `session` is null for one that could not start. */
-  agents?: { session: string | null; name: string; reason: string }[];
+  agents?: { session: string | null; name: string; reason: string; agent?: string }[];
 }
 
 /** Result of restoring a deliverable to one of its snapshotted versions. */
@@ -269,12 +273,12 @@ export interface Skill {
   description: string;
 }
 
-/** A parameterized prompt template from `~/.odg/prompts/*.md` or `<workspace>/.odg/prompts/*.md`. */
+/** A parameterized prompt template from `~/.odg/prompts/*.md`, `<workspace>/.odg/prompts/*.md`, or a plugin's `prompts/*.md`. */
 export interface PromptTemplateInfo {
   name: string;
   description: string;
   argument_hint: string | null;
-  scope: "user" | "project";
+  scope: "user" | "project" | (string & {});
 }
 
 /** Result of running an inline `!command` from the composer in the session workspace. */
@@ -587,6 +591,8 @@ export interface Settings {
   close_to_tray?: boolean;
   /** Enable cross-session layered Markdown memory (`识海`). */
   memory_enabled?: boolean;
+  /** Per-plugin enable/disable state and environment variable overrides. */
+  plugins?: Record<string, PluginConfig>;
 }
 
 export type MemoryScope = "global" | "project";
@@ -727,6 +733,59 @@ export interface ListedSkill {
 export interface SkillsView {
   skills: ListedSkill[];
   /** The user's skills directory. */
+  folder: string;
+}
+
+export interface PluginConfig {
+  enabled?: boolean;
+  env?: Record<string, string>;
+}
+
+export type PluginScope = "user" | "linked" | "project";
+
+export interface PluginAgentInfo {
+  name: string;
+  description: string;
+  read_only: boolean;
+}
+
+export interface PluginMcpServerInfo {
+  name: string;
+  declared_name: string;
+  transport: string;
+  target: string;
+  disabled_in_bundle: boolean;
+  default_env: Record<string, string>;
+  state: string;
+  error: string | null;
+  tools: string[];
+}
+
+export interface ListedPlugin {
+  name: string;
+  display_name: string;
+  version: string | null;
+  description: string;
+  author: string | null;
+  repository: string | null;
+  directory: string;
+  scope: PluginScope;
+  enabled: boolean;
+  default_enabled: boolean;
+  removable: boolean;
+  logo_data_url: string | null;
+  suggested_prompts: string[];
+  user_env: Record<string, string>;
+  mcp_servers: PluginMcpServerInfo[];
+  skills: Skill[];
+  rules: string[];
+  agents: PluginAgentInfo[];
+  prompts: string[];
+  has_hooks: boolean;
+}
+
+export interface PluginsView {
+  plugins: ListedPlugin[];
   folder: string;
 }
 

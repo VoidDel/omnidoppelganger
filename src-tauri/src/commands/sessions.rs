@@ -465,6 +465,7 @@ pub async fn set_workspace_trust(app: State<'_, App>, id: String, trusted: bool)
     let session = core.live(&id).await?;
     tokio::task::spawn_blocking(move || {
         session.set_project_trust(trusted)?;
+        core.mcp.reload();
         Ok(core.item(session.summary(), session.status()))
     })
     .await

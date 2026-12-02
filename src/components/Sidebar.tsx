@@ -19,7 +19,7 @@ export interface SidebarProps {
   sessions: SessionItem[];
   activeId: string | null;
   /** What the main area shows: a conversation, or one of the pages reached from the foot of this list. */
-  page: "chat" | "settings" | "schedules" | "mcp" | "skills";
+  page: "chat" | "settings" | "schedules" | "mcp" | "skills" | "plugins";
   /** Optional mode switcher when a project 洞府 is active (`分身 | 文件 | Git`). */
   tab?: SidebarTab;
   onTab?: (tab: SidebarTab) => void;

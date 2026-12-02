@@ -1,0 +1,2074 @@
+//! Universal declarative plugin bundles (`灵宝` / `Plugins`), compatible with
+//! Antigravity's plugin directory specification.
+//!
+//! A plugin is a directory containing `plugin.json` (or `.antigravity-plugin/plugin.json` /
+//! `.gemini-plugin/plugin.json`) plus any combination of:
+//! - `mcp_config.json`: MCP servers (`${PLUGIN_DIR}` and plugin-local script paths expanded)
+//! - `skills/*/SKILL.md`: progressive-disclosure skills offered via `load_skill`
+//! - `rules/*.md`: domain instructions (`rules/AGENTS.md`, etc.) merged into the system prompt
+//! - `agents/*.md`: named subagent personas selectable in `delegate` (`agent: "<name>"`)
+//! - `prompts/*.md`: parameterized slash-command templates
+//!
+//! User enable/disable state and environment variable overrides live in `~/.odg/settings.json`
+//! (`plugins`), never mutating the plugin bundle on disk. Project-scoped plugins under
+//! `<workspace>/.odg/plugins` and `<workspace>/.agents/plugins` are strictly gated on
+//! workspace trust (`PROJECT_TRUST_GRANT`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Deserializer, Serialize};
+pub use tokio_util::sync::CancellationToken;
+
+use crate::events::SkillInfo;
+use crate::mcp::{PluginServerOrigin, ServerConfig, ServerStatus};
+
+/// Structured error codes prefixed on plugin management errors (`[<CODE>] <message>`).
+pub const ERR_PLUGIN_EXISTS: &str = "ERR_PLUGIN_EXISTS";
+pub const ERR_PLUGIN_NOT_FOUND: &str = "ERR_PLUGIN_NOT_FOUND";
+pub const ERR_PLUGIN_SUBFOLDERS: &str = "ERR_PLUGIN_SUBFOLDERS";
+pub const ERR_PLUGIN_INVALID_SOURCE: &str = "ERR_PLUGIN_INVALID_SOURCE";
+pub const ERR_PLUGIN_INVALID_MANIFEST: &str = "ERR_PLUGIN_INVALID_MANIFEST";
+pub const ERR_PLUGIN_INVALID_NAME: &str = "ERR_PLUGIN_INVALID_NAME";
+pub const ERR_PLUGIN_TOO_LARGE: &str = "ERR_PLUGIN_TOO_LARGE";
+pub const ERR_PLUGIN_PATH_ESCAPE: &str = "ERR_PLUGIN_PATH_ESCAPE";
+pub const ERR_PLUGIN_GIT_MISSING: &str = "ERR_PLUGIN_GIT_MISSING";
+pub const ERR_PLUGIN_CLONE_FAILED: &str = "ERR_PLUGIN_CLONE_FAILED";
+pub const ERR_PLUGIN_CLONE_TIMEOUT: &str = "ERR_PLUGIN_CLONE_TIMEOUT";
+
+const MANIFEST_LOCATIONS: &[&str] = &[
+    "plugin.json",
+    ".antigravity-plugin/plugin.json",
+    ".gemini-plugin/plugin.json",
+];
+const MCP_CONFIG_FILE: &str = "mcp_config.json";
+const PLUGINS_LIST_FILE: &str = "plugins.json";
+const INSTALL_FILES: usize = 4_000;
+const INSTALL_BYTES: u64 = 100 * 1024 * 1024;
+const RULE_CHARS: usize = 16_000;
+const PERSONA_CHARS: usize = 24_000;
+const MAX_LOGO_BYTES: u64 = 128 * 1024;
+
+fn coded(code: &str, message: impl std::fmt::Display) -> String {
+    format!("[{code}] {message}")
+}
+
+/// Per-plugin user state stored in `~/.odg/settings.json` (`Settings.plugins`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PluginConfig {
+    /// Explicit user on/off override. When `None`, `!manifest.disabled` applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// User environment variable overrides applied on top of bundled MCP servers' `env`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+}
+
+impl PluginConfig {
+    pub fn is_empty(&self) -> bool {
+        self.enabled.is_none() && self.env.is_empty()
+    }
+}
+
+/// Runtime snapshot read by a [`Session`] to discover user and trusted-project plugins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginStateSnapshot {
+    pub home: PathBuf,
+    pub settings: BTreeMap<String, PluginConfig>,
+}
+
+/// Callback providing the latest [`PluginStateSnapshot`] to a [`Session`].
+pub type PluginSource = Arc<dyn Fn() -> Option<PluginStateSnapshot> + Send + Sync>;
+
+/// Callback persisting `enabled = Some(true)` when a disabled-by-default plugin bundle is installed.
+pub type PluginEnabler = Arc<dyn Fn(&str) + Send + Sync>;
+
+fn deserialize_author<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum RawAuthor {
+        Text(String),
+        Object {
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            url: String,
+        },
+    }
+    let opt = Option::<RawAuthor>::deserialize(deserializer)?;
+    Ok(opt.and_then(|raw| match raw {
+        RawAuthor::Text(s) => {
+            let t = s.trim().to_string();
+            (!t.is_empty()).then_some(t)
+        }
+        RawAuthor::Object { name, url } => {
+            let n = name.trim();
+            let u = url.trim();
+            if !n.is_empty() {
+                Some(n.to_string())
+            } else if !u.is_empty() {
+                Some(u.to_string())
+            } else {
+                None
+            }
+        }
+    }))
+}
+
+fn deserialize_repo<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum RawRepo {
+        Text(String),
+        Object {
+            #[serde(default)]
+            url: String,
+        },
+    }
+    let opt = Option::<RawRepo>::deserialize(deserializer)?;
+    Ok(opt.and_then(|raw| {
+        let url = match raw {
+            RawRepo::Text(s) => s,
+            RawRepo::Object { url } => url,
+        };
+        let trimmed = url.trim().to_string();
+        (!trimmed.is_empty()).then_some(trimmed)
+    }))
+}
+
+/// Parsed `plugin.json` manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginManifest {
+    pub name: String,
+    #[serde(default, alias = "displayName", skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_author",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub author: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_repo",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default, alias = "suggestedPrompts", skip_serializing_if = "Vec::is_empty")]
+    pub suggested_prompts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct PluginsListFile {
+    #[serde(default)]
+    entries: Vec<PluginListEntry>,
+    #[serde(default)]
+    inherits: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct PluginListEntry {
+    path: String,
+    #[serde(default, alias = "includeOnly")]
+    include_only: Option<Vec<String>>,
+    #[serde(default)]
+    exclude: Vec<String>,
+}
+
+/// Discovery origin of a plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginScope {
+    /// Installed in `~/.odg/plugins/<name>`.
+    User,
+    /// Referenced via `~/.odg/plugins.json`.
+    Linked,
+    /// Found in `<workspace>/.odg/plugins`, `<workspace>/.agents/plugins`, or workspace `plugins.json`.
+    Project,
+}
+
+impl PluginScope {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Linked => "linked",
+            Self::Project => "project",
+        }
+    }
+}
+
+/// A discovered plugin bundle with resolved enablement and filters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredPlugin {
+    pub manifest: PluginManifest,
+    pub directory: PathBuf,
+    pub scope: PluginScope,
+    /// Project root workspace when `scope == PluginScope::Project`.
+    pub workspace: Option<PathBuf>,
+    pub enabled: bool,
+    pub default_enabled: bool,
+    pub include_only: Option<Vec<String>>,
+    pub exclude: Vec<String>,
+    pub user_env: BTreeMap<String, String>,
+}
+
+impl DiscoveredPlugin {
+    /// Whether customization category `kind` (`"mcp"`, `"skills"`, `"rules"`, `"agents"`, `"prompts"`, `"hooks"`)
+    /// is permitted by `plugins.json` filters.
+    pub fn allows_kind(&self, kind: &str) -> bool {
+        let matches_token = |token: &str| {
+            let norm = token.trim().trim_matches('/').to_ascii_lowercase();
+            norm == kind || (kind == "mcp" && norm == "mcp_config.json") || norm.starts_with(&format!("{kind}/"))
+        };
+        if let Some(include) = &self.include_only
+            && !include.iter().any(|t| matches_token(t))
+        {
+            return false;
+        }
+        !self.exclude.iter().any(|t| matches_token(t))
+    }
+}
+
+/// Named subagent persona parsed from `<plugin>/agents/*.md`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentPersona {
+    pub name: String,
+    pub description: String,
+    pub plugin: String,
+    pub subagent: bool,
+    pub main_agent: bool,
+    pub read_only: bool,
+    pub tools: Vec<String>,
+    pub instructions: String,
+}
+
+impl SubagentPersona {
+    /// Whether `tool_name` is permitted when this persona declares an explicit `tools` allowlist.
+    /// An empty `tools` list allows all subagent-eligible tools.
+    pub fn allows_tool(&self, tool_name: &str) -> bool {
+        if self.tools.is_empty() {
+            return true;
+        }
+        // Always permit lightweight task-progress & progressive-disclosure skill lookup tools.
+        if matches!(tool_name, "load_skill" | "update_todos") {
+            return true;
+        }
+        let target = tool_name.trim().to_ascii_lowercase();
+        let mcp_srv = crate::mcp::split_name(tool_name).map(|(srv, _)| srv.to_ascii_lowercase());
+        self.tools.iter().any(|raw| {
+            let entry = raw.trim().to_ascii_lowercase();
+            if entry.is_empty() || entry == "*" {
+                return entry == "*";
+            }
+            if entry == target {
+                return true;
+            }
+            let mapped = match entry.as_str() {
+                "read" => Some("read_file"),
+                "edit" => Some("edit_file"),
+                "write" => Some("write_file"),
+                "delete" => Some("delete_file"),
+                "move" => Some("move_file"),
+                "bash" | "shell" | "command" | "run" => Some("run_command"),
+                "grep" => Some("search"),
+                "glob" | "find" => Some("find_files"),
+                "inspect" => Some("batch_inspect"),
+                "lsp" => Some("code_nav"),
+                "fetch" => Some("fetch_url"),
+                _ => None,
+            };
+            if mapped == Some(target.as_str()) {
+                return true;
+            }
+            if let Some(srv) = &mcp_srv {
+                let stripped = entry
+                    .strip_prefix("mcp:")
+                    .or_else(|| entry.strip_prefix("mcp__"))
+                    .unwrap_or(&entry)
+                    .trim_end_matches("/*")
+                    .trim_end_matches("__*")
+                    .trim_end_matches(":*");
+                if stripped == srv {
+                    return true;
+                }
+            }
+            if let Some(prefix) = entry.strip_suffix('*')
+                && !prefix.is_empty()
+                && target.starts_with(prefix)
+            {
+                return true;
+            }
+            false
+        })
+    }
+}
+
+/// Lightweight subagent summary surfaced in `PluginsView`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PluginAgentInfo {
+    pub name: String,
+    pub description: String,
+    pub read_only: bool,
+}
+
+/// Bundled MCP server metadata surfaced in `PluginsView`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PluginMcpServerInfo {
+    /// Exposed server key in `McpHub` (equals `declared_name` unless disambiguated on collision).
+    pub name: String,
+    pub declared_name: String,
+    /// `"stdio"` or `"http"`.
+    pub transport: String,
+    /// Command + args summary or HTTP URL.
+    pub target: String,
+    pub disabled_in_bundle: bool,
+    /// Default `env` pairs declared in `mcp_config.json`.
+    pub default_env: BTreeMap<String, String>,
+    /// Live connection state (`"ready"`, `"connecting"`, `"failed"`, or `"off"`).
+    pub state: String,
+    pub error: Option<String>,
+    pub tools: Vec<String>,
+}
+
+/// One plugin entry as presented on the Desktop `灵宝 / Plugins` page and `odg plugin list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ListedPlugin {
+    pub name: String,
+    pub display_name: String,
+    pub version: Option<String>,
+    pub description: String,
+    pub author: Option<String>,
+    pub repository: Option<String>,
+    pub directory: String,
+    pub scope: PluginScope,
+    pub enabled: bool,
+    pub default_enabled: bool,
+    pub removable: bool,
+    pub logo_data_url: Option<String>,
+    pub suggested_prompts: Vec<String>,
+    pub user_env: BTreeMap<String, String>,
+    pub mcp_servers: Vec<PluginMcpServerInfo>,
+    pub skills: Vec<SkillInfo>,
+    pub rules: Vec<String>,
+    pub agents: Vec<PluginAgentInfo>,
+    pub prompts: Vec<String>,
+    pub has_hooks: bool,
+}
+
+/// Full payload returned by `list_plugins` IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PluginsView {
+    pub plugins: Vec<ListedPlugin>,
+    pub folder: String,
+}
+
+/// Global plugins directory (`$ODG_HOME/plugins`).
+pub fn user_plugins_dir(home: &Path) -> PathBuf {
+    home.join("plugins")
+}
+
+/// Validate a plugin identifier (`[a-zA-Z0-9_-]`, 1..=64 chars, starting with alphanumeric).
+pub fn is_valid_plugin_name(name: &str) -> bool {
+    let len = name.len();
+    (1..=64).contains(&len)
+        && name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Locate and parse `plugin.json` inside `directory`.
+pub fn read_manifest(directory: &Path) -> Result<PluginManifest, String> {
+    let manifest_path = MANIFEST_LOCATIONS
+        .iter()
+        .map(|rel| directory.join(rel))
+        .find(|p| p.is_file())
+        .ok_or_else(|| {
+            coded(
+                ERR_PLUGIN_NOT_FOUND,
+                format!("No plugin.json found in {}.", directory.display()),
+            )
+        })?;
+    let raw = std::fs::read_to_string(&manifest_path).map_err(|err| {
+        coded(
+            ERR_PLUGIN_INVALID_MANIFEST,
+            format!("Cannot read {}: {err}", manifest_path.display()),
+        )
+    })?;
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let mut manifest: PluginManifest = serde_json::from_str(raw).map_err(|err| {
+        coded(
+            ERR_PLUGIN_INVALID_MANIFEST,
+            format!("Invalid JSON in {}: {err}", manifest_path.display()),
+        )
+    })?;
+    manifest.name = manifest.name.trim().to_string();
+    if !is_valid_plugin_name(&manifest.name) {
+        return Err(coded(
+            ERR_PLUGIN_INVALID_NAME,
+            format!(
+                "Plugin name `{}` in {} must use letters, digits, `-`, or `_`.",
+                manifest.name,
+                manifest_path.display()
+            ),
+        ));
+    }
+    manifest.display_name = manifest
+        .display_name
+        .take()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    manifest.version = manifest
+        .version
+        .take()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    manifest.description = manifest.description.trim().to_string();
+    manifest.logo = manifest
+        .logo
+        .take()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    manifest.suggested_prompts = manifest
+        .suggested_prompts
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    Ok(manifest)
+}
+
+fn make_discovered(
+    manifest: PluginManifest,
+    directory: PathBuf,
+    scope: PluginScope,
+    workspace: Option<PathBuf>,
+    include_only: Option<Vec<String>>,
+    exclude: Vec<String>,
+    settings: &BTreeMap<String, PluginConfig>,
+) -> DiscoveredPlugin {
+    let default_enabled = !manifest.disabled;
+    let cfg = settings.get(&manifest.name);
+    let enabled = cfg.and_then(|c| c.enabled).unwrap_or(default_enabled);
+    let user_env = cfg.map(|c| c.env.clone()).unwrap_or_default();
+    DiscoveredPlugin {
+        manifest,
+        directory,
+        scope,
+        workspace,
+        enabled,
+        default_enabled,
+        include_only,
+        exclude,
+        user_env,
+    }
+}
+
+fn scan_plugins_dir(
+    dir: &Path,
+    scope: PluginScope,
+    workspace: Option<&Path>,
+    settings: &BTreeMap<String, PluginConfig>,
+    out: &mut Vec<DiscoveredPlugin>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        let name_os = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if name_os.starts_with('.') || !path.is_dir() {
+            continue;
+        }
+        let Ok(manifest) = read_manifest(&path) else {
+            continue;
+        };
+        out.retain(|existing| existing.manifest.name != manifest.name);
+        out.push(make_discovered(
+            manifest,
+            path,
+            scope,
+            workspace.map(Path::to_path_buf),
+            None,
+            Vec::new(),
+            settings,
+        ));
+    }
+}
+
+fn scan_plugins_list_file(
+    list_path: &Path,
+    scope: PluginScope,
+    workspace: Option<&Path>,
+    settings: &BTreeMap<String, PluginConfig>,
+    visited: &mut BTreeSet<PathBuf>,
+    out: &mut Vec<DiscoveredPlugin>,
+) {
+    if !list_path.is_file() {
+        return;
+    }
+    let canonical = list_path.canonicalize().unwrap_or_else(|_| list_path.to_path_buf());
+    if !visited.insert(canonical) {
+        return;
+    }
+    let Ok(raw) = std::fs::read_to_string(list_path) else {
+        return;
+    };
+    let Ok(parsed) = serde_json::from_str::<PluginsListFile>(raw.strip_prefix('\u{feff}').unwrap_or(&raw)) else {
+        return;
+    };
+    let base_dir = list_path.parent().unwrap_or_else(|| Path::new("."));
+    for inherited in &parsed.inherits {
+        let inh_path = if Path::new(inherited).is_absolute() {
+            PathBuf::from(inherited)
+        } else {
+            base_dir.join(inherited)
+        };
+        let target = if inh_path.is_dir() {
+            inh_path.join(PLUGINS_LIST_FILE)
+        } else {
+            inh_path
+        };
+        scan_plugins_list_file(&target, scope, workspace, settings, visited, out);
+    }
+    for entry in parsed.entries {
+        let raw_dir = entry.path.trim();
+        if raw_dir.is_empty() {
+            continue;
+        }
+        let plugin_dir = if Path::new(raw_dir).is_absolute() {
+            PathBuf::from(raw_dir)
+        } else {
+            base_dir.join(raw_dir)
+        };
+        let Ok(manifest) = read_manifest(&plugin_dir) else {
+            continue;
+        };
+        out.retain(|existing| existing.manifest.name != manifest.name);
+        out.push(make_discovered(
+            manifest,
+            plugin_dir,
+            scope,
+            workspace.map(Path::to_path_buf),
+            entry.include_only,
+            entry.exclude,
+            settings,
+        ));
+    }
+}
+
+/// Discover all plugins across global `$ODG_HOME` and (when `trusted_workspace` is `Some`)
+/// project-local `.agents/plugins` and `.odg/plugins`.
+///
+/// Precedence (highest wins on duplicate `manifest.name`):
+/// 1. `<workspace>/.odg/plugins.json`
+/// 2. `<workspace>/.odg/plugins/*`
+/// 3. `<workspace>/.agents/plugins.json`
+/// 4. `<workspace>/.agents/plugins/*`
+/// 5. `$ODG_HOME/plugins.json`
+/// 6. `$ODG_HOME/plugins/*`
+pub fn discover(
+    home: Option<&Path>,
+    trusted_workspace: Option<&Path>,
+    settings: &BTreeMap<String, PluginConfig>,
+) -> Vec<DiscoveredPlugin> {
+    let mut found: Vec<DiscoveredPlugin> = Vec::new();
+    let mut visited_lists: BTreeSet<PathBuf> = BTreeSet::new();
+
+    if let Some(h) = home {
+        scan_plugins_dir(&user_plugins_dir(h), PluginScope::User, None, settings, &mut found);
+        scan_plugins_list_file(
+            &h.join(PLUGINS_LIST_FILE),
+            PluginScope::Linked,
+            None,
+            settings,
+            &mut visited_lists,
+            &mut found,
+        );
+    }
+    if let Some(ws) = trusted_workspace {
+        let agents_dir = ws.join(".agents");
+        scan_plugins_dir(
+            &agents_dir.join("plugins"),
+            PluginScope::Project,
+            Some(ws),
+            settings,
+            &mut found,
+        );
+        scan_plugins_list_file(
+            &agents_dir.join(PLUGINS_LIST_FILE),
+            PluginScope::Project,
+            Some(ws),
+            settings,
+            &mut visited_lists,
+            &mut found,
+        );
+        let odg_dir = ws.join(".odg");
+        scan_plugins_dir(
+            &odg_dir.join("plugins"),
+            PluginScope::Project,
+            Some(ws),
+            settings,
+            &mut found,
+        );
+        scan_plugins_list_file(
+            &odg_dir.join(PLUGINS_LIST_FILE),
+            PluginScope::Project,
+            Some(ws),
+            settings,
+            &mut visited_lists,
+            &mut found,
+        );
+    }
+
+    found.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
+    found
+}
+
+/// Discover global plugins together with project-scoped plugins for `active_trusted_workspaces`
+/// without letting one workspace's project plugin overwrite global plugins or another workspace's
+/// plugins inside a shared [`crate::mcp::McpHub`].
+pub fn discover_for_mcp_hub(
+    home: &Path,
+    active_trusted_workspaces: &[PathBuf],
+    settings: &BTreeMap<String, PluginConfig>,
+) -> Vec<DiscoveredPlugin> {
+    let mut all = discover(Some(home), None, settings);
+    let mut seen_ws = BTreeSet::new();
+    for ws in active_trusted_workspaces {
+        if !ws.is_dir() {
+            continue;
+        }
+        let canon = ws.canonicalize().unwrap_or_else(|_| ws.clone());
+        if !seen_ws.insert(canon) {
+            continue;
+        }
+        all.extend(discover(None, Some(ws), settings));
+    }
+    all
+}
+
+/// Count project-local plugins inside an untrusted workspace without executing, following symlinks,
+/// or probing external/UNC paths referenced in `plugins.json`, so `untrusted_project_resources` can
+/// safely surface them in the trust prompt.
+pub fn detect_untrusted_workspace_plugins(workspace: &Path) -> Vec<String> {
+    let mut labels = Vec::new();
+    for (rel_root, dir_label, list_label) in [
+        (".odg", ".odg/plugins", ".odg/plugins.json"),
+        (".agents", ".agents/plugins", ".agents/plugins.json"),
+    ] {
+        let base = workspace.join(rel_root);
+        let plugins_dir = base.join("plugins");
+        if std::fs::symlink_metadata(&plugins_dir).is_ok_and(|m| m.is_dir())
+            && let Ok(entries) = std::fs::read_dir(&plugins_dir)
+        {
+            let mut count = 0usize;
+            for entry in entries.filter_map(Result::ok) {
+                let Ok(ft) = entry.file_type() else { continue };
+                if ft.is_symlink() || !ft.is_dir() {
+                    continue;
+                }
+                let sub = entry.path();
+                let name_os = sub.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if name_os.starts_with('.') {
+                    continue;
+                }
+                let has_local_manifest = MANIFEST_LOCATIONS.iter().any(|rel| {
+                    let p = sub.join(rel);
+                    std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file())
+                });
+                if has_local_manifest && read_manifest(&sub).is_ok() {
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                labels.push(format!("{dir_label}（{count} 件灵宝）"));
+            }
+        }
+
+        let list_file = base.join(PLUGINS_LIST_FILE);
+        if std::fs::symlink_metadata(&list_file).is_ok_and(|m| m.is_file()) {
+            let declared_count = std::fs::read_to_string(&list_file)
+                .ok()
+                .and_then(|raw| {
+                    serde_json::from_str::<PluginsListFile>(raw.strip_prefix('\u{feff}').unwrap_or(&raw)).ok()
+                })
+                .map(|parsed| parsed.entries.iter().filter(|e| !e.path.trim().is_empty()).count())
+                .unwrap_or(0);
+            if declared_count > 0 {
+                labels.push(format!("{list_label}（{declared_count} 件灵宝）"));
+            } else {
+                labels.push(list_label.to_string());
+            }
+        }
+    }
+    labels
+}
+
+fn expand_macros(raw: &str, plugin_dir: &Path, workspace: Option<&Path>) -> String {
+    let pdir = plugin_dir.to_string_lossy();
+    let mut out = raw.replace("${PLUGIN_DIR}", &pdir).replace("${ODG_PLUGIN_DIR}", &pdir);
+    if let Some(ws) = workspace {
+        out = out.replace("${WORKSPACE_DIR}", &ws.to_string_lossy());
+    }
+    out
+}
+
+fn resolve_plugin_arg(arg: &str, plugin_dir: &Path, workspace: Option<&Path>) -> String {
+    let expanded = expand_macros(arg, plugin_dir, workspace);
+    let trimmed = expanded.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || Path::new(trimmed).is_absolute()
+    {
+        return expanded;
+    }
+    // Resolve relative script/asset paths inside the plugin bundle (e.g. `"scripts/sw2d_mcp_server.py"`)
+    // to absolute paths so both `McpHub` and external CLI bridges (`claude`, `codex`, `agy`) locate them reliably.
+    if (trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.ends_with(".py")
+        || trimmed.ends_with(".js")
+        || trimmed.ends_with(".mjs"))
+        && validate_relative_subpath(trimmed).is_ok()
+    {
+        let candidate = plugin_dir.join(trimmed);
+        if candidate.exists() {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    expanded
+}
+
+fn materialize_server_config(
+    mut cfg: ServerConfig,
+    plugin: &DiscoveredPlugin,
+    declared_name: &str,
+    fallback_workspace: Option<&Path>,
+) -> ServerConfig {
+    let pdir = &plugin.directory;
+    let effective_ws = plugin.workspace.as_deref().or(fallback_workspace);
+    if let Some(cmd) = cfg.command.take() {
+        let expanded = expand_macros(&cmd, pdir, effective_ws);
+        let resolved = if !Path::new(&expanded).is_absolute()
+            && (expanded.contains('/') || expanded.contains('\\'))
+            && validate_relative_subpath(&expanded).is_ok()
+            && pdir.join(&expanded).is_file()
+        {
+            pdir.join(&expanded).to_string_lossy().into_owned()
+        } else {
+            expanded
+        };
+        cfg.command = Some(resolved);
+        if cfg.cwd.is_none() {
+            cfg.cwd = Some(pdir.to_string_lossy().into_owned());
+        }
+    }
+    if let Some(cwd) = cfg.cwd.take() {
+        cfg.cwd = Some(expand_macros(&cwd, pdir, effective_ws));
+    }
+    cfg.args = cfg
+        .args
+        .into_iter()
+        .map(|arg| resolve_plugin_arg(&arg, pdir, effective_ws))
+        .collect();
+    if let Some(url) = cfg.url.take() {
+        cfg.url = Some(expand_macros(&url, pdir, effective_ws));
+    }
+    cfg.env = cfg
+        .env
+        .into_iter()
+        .map(|(k, v)| (k, expand_macros(&v, pdir, effective_ws)))
+        .collect();
+    for (k, v) in &plugin.user_env {
+        let key = k.trim();
+        if !key.is_empty() && !v.trim().is_empty() {
+            cfg.env.insert(key.to_string(), expand_macros(v, pdir, effective_ws));
+        }
+    }
+    cfg.headers = cfg
+        .headers
+        .into_iter()
+        .map(|(k, v)| (k, expand_macros(&v, pdir, effective_ws)))
+        .collect();
+    cfg.plugin_origin = Some(PluginServerOrigin {
+        plugin: plugin.manifest.name.clone(),
+        declared_name: declared_name.to_string(),
+        workspace: plugin.workspace.clone(),
+    });
+    cfg
+}
+
+fn disambiguate_server_name(plugin_name: &str, server_name: &str, taken: &BTreeSet<String>) -> String {
+    if !taken.contains(server_name) {
+        return server_name.to_string();
+    }
+    let short_plugin: String = plugin_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(14)
+        .collect();
+    let short_srv: String = server_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(18)
+        .collect();
+    let base = format!("{short_plugin}_{short_srv}");
+    if !taken.contains(&base) {
+        return base;
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{base}_{n}");
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+fn read_plugin_mcp_raw(plugin_dir: &Path) -> BTreeMap<String, ServerConfig> {
+    let path = plugin_dir.join(MCP_CONFIG_FILE);
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return BTreeMap::new();
+    };
+    crate::mcp::parse_config(text.strip_prefix('\u{feff}').unwrap_or(&text)).unwrap_or_default()
+}
+
+/// Materialize active MCP servers from enabled `plugins`, avoiding collisions with `reserved_names`
+/// (such as user-configured `~/.odg/mcp.json` server names) while keeping non-colliding server names
+/// unprefixed so `mcp__<server>__<tool>` stays compact under the 64-character tool-name ceiling.
+pub fn merged_mcp_servers(
+    plugins: &[DiscoveredPlugin],
+    workspace: Option<&Path>,
+    reserved_names: &BTreeSet<String>,
+) -> BTreeMap<String, ServerConfig> {
+    let mut taken = reserved_names.clone();
+    let mut out = BTreeMap::new();
+    for plugin in plugins {
+        if !plugin.enabled || !plugin.allows_kind("mcp") {
+            continue;
+        }
+        for (declared_name, raw_cfg) in read_plugin_mcp_raw(&plugin.directory) {
+            if raw_cfg.disabled {
+                continue;
+            }
+            let exposed_key = disambiguate_server_name(&plugin.manifest.name, &declared_name, &taken);
+            taken.insert(exposed_key.clone());
+            let materialized = materialize_server_config(raw_cfg, plugin, &declared_name, workspace);
+            out.insert(exposed_key, materialized);
+        }
+    }
+    out
+}
+
+/// Root bundle directories of enabled `plugins`, so external CLI bridges can read bundled scripts/references/assets.
+pub fn active_bundle_dirs(plugins: &[DiscoveredPlugin]) -> Vec<PathBuf> {
+    plugins
+        .iter()
+        .filter(|p| p.enabled)
+        .map(|p| p.directory.clone())
+        .filter(|d| d.is_dir())
+        .collect()
+}
+
+/// Skill root directories contributed by enabled `plugins`, in ascending priority order.
+pub fn active_skill_roots(plugins: &[DiscoveredPlugin]) -> Vec<PathBuf> {
+    plugins
+        .iter()
+        .filter(|p| p.enabled && p.allows_kind("skills"))
+        .map(|p| p.directory.join("skills"))
+        .filter(|d| d.is_dir())
+        .collect()
+}
+
+/// Prompt template directories contributed by enabled `plugins`, as `(dir, scope_label)`.
+pub fn active_prompt_roots(plugins: &[DiscoveredPlugin]) -> Vec<(PathBuf, String)> {
+    plugins
+        .iter()
+        .filter(|p| p.enabled && p.allows_kind("prompts"))
+        .map(|p| (p.directory.join("prompts"), format!("plugin:{}", p.manifest.name)))
+        .filter(|(d, _)| d.is_dir())
+        .collect()
+}
+
+fn list_rule_files(plugin_dir: &Path) -> Vec<PathBuf> {
+    let rules_dir = plugin_dir.join("rules");
+    let Ok(entries) = std::fs::read_dir(&rules_dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+        })
+        .collect();
+    files.sort_by(|a, b| {
+        let a_agents = a.file_name().and_then(|n| n.to_str()) == Some("AGENTS.md");
+        let b_agents = b.file_name().and_then(|n| n.to_str()) == Some("AGENTS.md");
+        b_agents.cmp(&a_agents).then_with(|| a.cmp(b))
+    });
+    files
+}
+
+/// Active `rules/*.md` files across enabled `plugins`, deduplicated by canonical path.
+pub fn active_rules(plugins: &[DiscoveredPlugin]) -> Vec<(String, String)> {
+    let mut seen = BTreeSet::new();
+    let mut rules = Vec::new();
+    for plugin in plugins {
+        if !plugin.enabled || !plugin.allows_kind("rules") {
+            continue;
+        }
+        let mut chunks = Vec::new();
+        for file in list_rule_files(&plugin.directory) {
+            let canon = file.canonicalize().unwrap_or_else(|_| file.clone());
+            if !seen.insert(canon) {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(&file) else {
+                continue;
+            };
+            let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw).replace("\r\n", "\n");
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let clipped: String = trimmed.chars().take(RULE_CHARS).collect();
+            chunks.push(clipped);
+        }
+        if !chunks.is_empty() {
+            rules.push((plugin.manifest.name.clone(), chunks.join("\n\n")));
+        }
+    }
+    rules
+}
+
+fn unescape_quoted(quoted: &str) -> String {
+    let mut out = String::with_capacity(quoted.len());
+    let mut chars = quoted.chars();
+    while let Some(c) = chars.next() {
+        match (c, chars.clone().next()) {
+            ('\\', Some(next @ ('"' | '\\'))) => {
+                out.push(next);
+                chars.next();
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn parse_agent_markdown(plugin_name: &str, path: &Path) -> Option<SubagentPersona> {
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_none_or(|e| !e.eq_ignore_ascii_case("md"))
+    {
+        return None;
+    }
+    let stem = path.file_stem()?.to_string_lossy().into_owned();
+    let raw = std::fs::read_to_string(path).ok()?;
+    let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+
+    let (header, body) = if let Some(rest) = text.strip_prefix("---")
+        && (rest.starts_with('\n') || rest.starts_with("\r\n"))
+        && let Some(end) = rest.find("\n---")
+    {
+        let body = rest[end + 4..].trim_start_matches('-').trim_start_matches(['\r', '\n']);
+        (Some(&rest[..end]), body)
+    } else {
+        (None, text)
+    };
+
+    let field = |keys: &[&str]| -> Option<String> {
+        let hdr = header?;
+        hdr.lines().find_map(|line| {
+            let trimmed = line.trim_start();
+            for key in keys {
+                if let Some(after) = trimmed.strip_prefix(key) {
+                    let raw_val = after.trim_start().strip_prefix(':')?.trim();
+                    let val = match raw_val.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                        Some(inner) => unescape_quoted(inner),
+                        None => raw_val
+                            .strip_prefix('\'')
+                            .and_then(|s| s.strip_suffix('\''))
+                            .unwrap_or(raw_val)
+                            .to_string(),
+                    };
+                    if !val.is_empty() {
+                        return Some(val);
+                    }
+                }
+            }
+            None
+        })
+    };
+
+    let parse_bool = |keys: &[&str], default: bool| -> bool {
+        match field(keys).map(|s| s.to_ascii_lowercase()) {
+            Some(v) if v == "true" || v == "yes" => true,
+            Some(v) if v == "false" || v == "no" => false,
+            _ => default,
+        }
+    };
+
+    let name = field(&["name"]).unwrap_or(stem).trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let body_trimmed = body.trim();
+    if body_trimmed.is_empty() {
+        return None;
+    }
+    let fallback_desc = || {
+        body_trimmed
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or_default()
+            .trim_start_matches('#')
+            .trim()
+            .to_string()
+    };
+    let description: String = field(&["description"])
+        .unwrap_or_else(fallback_desc)
+        .chars()
+        .take(300)
+        .collect();
+    let subagent = parse_bool(&["subagent"], true);
+    let main_agent = parse_bool(&["mainAgent", "main_agent"], false);
+    let read_only = parse_bool(&["readOnly", "read_only"], false);
+    let tools: Vec<String> = field(&["tools"])
+        .map(|raw_tools| {
+            raw_tools
+                .trim_matches(['[', ']'])
+                .split(',')
+                .map(|s| s.trim().trim_matches(['"', '\'']).to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let instructions: String = body_trimmed.chars().take(PERSONA_CHARS).collect();
+
+    Some(SubagentPersona {
+        name,
+        description,
+        plugin: plugin_name.to_string(),
+        subagent,
+        main_agent,
+        read_only,
+        tools,
+        instructions,
+    })
+}
+
+fn list_plugin_agents(plugin_name: &str, plugin_dir: &Path) -> Vec<SubagentPersona> {
+    let agents_dir = plugin_dir.join("agents");
+    let Ok(entries) = std::fs::read_dir(&agents_dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .filter_map(|p| parse_agent_markdown(plugin_name, &p))
+        .collect()
+}
+
+/// Active subagent personas (`subagent: true`) across enabled `plugins`.
+pub fn active_subagents(plugins: &[DiscoveredPlugin]) -> Vec<SubagentPersona> {
+    let mut personas: Vec<SubagentPersona> = Vec::new();
+    for plugin in plugins {
+        if !plugin.enabled || !plugin.allows_kind("agents") {
+            continue;
+        }
+        for persona in list_plugin_agents(&plugin.manifest.name, &plugin.directory) {
+            if !persona.subagent {
+                continue;
+            }
+            personas.retain(|existing| !existing.name.eq_ignore_ascii_case(&persona.name));
+            personas.push(persona);
+        }
+    }
+    personas.sort_by(|a, b| a.name.cmp(&b.name));
+    personas
+}
+
+/// Active main-agent personas (`main_agent: true`) across enabled `plugins`.
+pub fn active_main_agents(plugins: &[DiscoveredPlugin]) -> Vec<SubagentPersona> {
+    let mut personas: Vec<SubagentPersona> = Vec::new();
+    for plugin in plugins {
+        if !plugin.enabled || !plugin.allows_kind("agents") {
+            continue;
+        }
+        for persona in list_plugin_agents(&plugin.manifest.name, &plugin.directory) {
+            if !persona.main_agent {
+                continue;
+            }
+            personas.retain(|existing| !existing.name.eq_ignore_ascii_case(&persona.name));
+            personas.push(persona);
+        }
+    }
+    personas.sort_by(|a, b| a.name.cmp(&b.name));
+    personas
+}
+
+/// Build the `<plugin-rules>`, `<plugin-agent>`, and `<subagents>` system-prompt sections for enabled `plugins`.
+pub fn format_for_prompt(
+    plugins: &[DiscoveredPlugin],
+    is_subagent: bool,
+    is_chat: bool,
+    is_aside: bool,
+) -> Option<String> {
+    let rules = active_rules(plugins);
+    let main_agents = if is_subagent || is_chat || is_aside {
+        Vec::new()
+    } else {
+        active_main_agents(plugins)
+    };
+    let subagents = if is_subagent || is_chat || is_aside {
+        Vec::new()
+    } else {
+        active_subagents(plugins)
+    };
+    if rules.is_empty() && main_agents.is_empty() && subagents.is_empty() {
+        return None;
+    }
+    let mut sections = Vec::new();
+    if !rules.is_empty() {
+        let mut block = String::from(
+            "Enabled plugins provide the domain rules below. Follow them when a task involves their domain; where they and the user disagree, the user decides.\n",
+        );
+        for (plugin_name, content) in rules {
+            block.push_str(&format!(
+                "\n<plugin-rules plugin=\"{plugin_name}\">\n{content}\n</plugin-rules>"
+            ));
+        }
+        sections.push(block);
+    }
+    for agent in main_agents {
+        sections.push(format!(
+            "<plugin-agent name=\"{}\" plugin=\"{}\">\n{}\n</plugin-agent>",
+            agent.name, agent.plugin, agent.instructions
+        ));
+    }
+    if !subagents.is_empty() {
+        let lines: Vec<String> = subagents
+            .iter()
+            .map(|p| {
+                let ro = if p.read_only { " (read-only)" } else { "" };
+                format!("- `{}`{ro} [plugin `{}`]: {}", p.name, p.plugin, p.description)
+            })
+            .collect();
+        sections.push(format!(
+            "Specialized subagent personas offered by enabled plugins (pass `\"agent\": \"<name>\"` inside `delegate` tasks when delegating matching domain work):\n\n<subagents>\n{}\n</subagents>",
+            lines.join("\n")
+        ));
+    }
+    Some(sections.join("\n\n"))
+}
+
+fn read_logo_data_url(plugin_dir: &Path, logo_rel: Option<&str>) -> Option<String> {
+    let rel = logo_rel?.trim();
+    if rel.is_empty() || validate_relative_subpath(rel).is_err() {
+        return None;
+    }
+    let full = plugin_dir.join(rel);
+    let canon_dir = plugin_dir.canonicalize().ok()?;
+    let canon_file = full.canonicalize().ok()?;
+    if !canon_file.starts_with(&canon_dir) {
+        return None;
+    }
+    let meta = std::fs::metadata(&canon_file).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_LOGO_BYTES {
+        return None;
+    }
+    let ext = canon_file.extension()?.to_str()?.to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        _ => return None,
+    };
+    let bytes = std::fs::read(&canon_file).ok()?;
+    Some(format!("data:{mime};base64,{}", crate::events::base64(&bytes)))
+}
+
+fn same_opt_workspace(a: Option<&Path>, b: Option<&Path>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(pa), Some(pb)) => {
+            pa == pb
+                || match (pa.canonicalize(), pb.canonicalize()) {
+                    (Ok(ca), Ok(cb)) => ca == cb,
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
+/// Build the rich [`PluginsView`] catalog for UI and CLI inspection.
+pub fn catalog(
+    home: &Path,
+    trusted_workspace: Option<&Path>,
+    settings: &BTreeMap<String, PluginConfig>,
+    mcp_statuses: &[ServerStatus],
+    reserved_mcp_names: &BTreeSet<String>,
+) -> PluginsView {
+    let paired: Vec<(ServerStatus, Option<PluginServerOrigin>)> =
+        mcp_statuses.iter().cloned().map(|s| (s, None)).collect();
+    catalog_with_origins(home, trusted_workspace, settings, &paired, reserved_mcp_names)
+}
+
+/// Build the rich [`PluginsView`] catalog using live [`PluginServerOrigin`] provenance from [`crate::mcp::McpHub`].
+pub fn catalog_with_origins(
+    home: &Path,
+    trusted_workspace: Option<&Path>,
+    settings: &BTreeMap<String, PluginConfig>,
+    mcp_statuses: &[(ServerStatus, Option<PluginServerOrigin>)],
+    reserved_mcp_names: &BTreeSet<String>,
+) -> PluginsView {
+    let folder = user_plugins_dir(home);
+    let discovered = discover(Some(home), trusted_workspace, settings);
+    let mut taken_mcp = reserved_mcp_names.clone();
+    for (st, orig) in mcp_statuses {
+        if orig.is_some() {
+            taken_mcp.insert(st.name.clone());
+        }
+    }
+    let mut listed = Vec::with_capacity(discovered.len());
+
+    for plugin in &discovered {
+        let raw_mcp = if plugin.allows_kind("mcp") {
+            read_plugin_mcp_raw(&plugin.directory)
+        } else {
+            BTreeMap::new()
+        };
+        let mut mcp_servers = Vec::new();
+        for (declared_name, cfg) in raw_mcp {
+            let matched_origin = if plugin.enabled && !cfg.disabled {
+                mcp_statuses.iter().find(|(_, orig)| {
+                    orig.as_ref().is_some_and(|o| {
+                        o.plugin == plugin.manifest.name
+                            && o.declared_name == declared_name
+                            && same_opt_workspace(o.workspace.as_deref(), plugin.workspace.as_deref())
+                    })
+                })
+            } else {
+                None
+            };
+            let exposed = if let Some((st, _)) = matched_origin {
+                st.name.clone()
+            } else if plugin.enabled && !cfg.disabled {
+                let key = disambiguate_server_name(&plugin.manifest.name, &declared_name, &taken_mcp);
+                taken_mcp.insert(key.clone());
+                key
+            } else {
+                declared_name.clone()
+            };
+            let (transport, target) = if let Some(cmd) = &cfg.command {
+                let full = if cfg.args.is_empty() {
+                    cmd.clone()
+                } else {
+                    format!("{cmd} {}", cfg.args.join(" "))
+                };
+                ("stdio".to_string(), full)
+            } else {
+                ("http".to_string(), cfg.url.clone().unwrap_or_default())
+            };
+            let status = if !plugin.enabled || cfg.disabled {
+                None
+            } else if let Some((st, _)) = matched_origin {
+                Some(st)
+            } else {
+                mcp_statuses
+                    .iter()
+                    .find(|(s, orig)| orig.is_none() && s.name == exposed)
+                    .map(|(s, _)| s)
+            };
+            let (state, error, tools) = match status {
+                Some(st) => (st.state.clone(), st.error.clone(), st.tools.clone()),
+                None => ("off".to_string(), None, Vec::new()),
+            };
+            mcp_servers.push(PluginMcpServerInfo {
+                name: exposed,
+                declared_name,
+                transport,
+                target,
+                disabled_in_bundle: cfg.disabled,
+                default_env: cfg.env,
+                state,
+                error,
+                tools,
+            });
+        }
+
+        let skills = if plugin.allows_kind("skills") {
+            crate::skills::listing(&crate::skills::discover(&[plugin.directory.join("skills")]))
+        } else {
+            Vec::new()
+        };
+
+        let rules = if plugin.allows_kind("rules") {
+            list_rule_files(&plugin.directory)
+                .into_iter()
+                .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let agents = if plugin.allows_kind("agents") {
+            list_plugin_agents(&plugin.manifest.name, &plugin.directory)
+                .into_iter()
+                .filter(|a| a.subagent)
+                .map(|a| PluginAgentInfo {
+                    name: a.name,
+                    description: a.description,
+                    read_only: a.read_only,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let prompts = if plugin.allows_kind("prompts") {
+            std::fs::read_dir(plugin.directory.join("prompts"))
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+                .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let has_hooks = plugin.directory.join("hooks").join("hooks.json").is_file()
+            || plugin.directory.join("hooks.json").is_file();
+
+        let removable = match plugin.scope {
+            PluginScope::User => plugin.directory.parent() == Some(folder.as_path()),
+            PluginScope::Project => trusted_workspace
+                .map(|ws| ws.join(".odg").join("plugins"))
+                .is_some_and(|proj_dir| same_opt_workspace(plugin.directory.parent(), Some(proj_dir.as_path()))),
+            PluginScope::Linked => false,
+        };
+        let logo_data_url = read_logo_data_url(&plugin.directory, plugin.manifest.logo.as_deref());
+
+        listed.push(ListedPlugin {
+            name: plugin.manifest.name.clone(),
+            display_name: plugin
+                .manifest
+                .display_name
+                .clone()
+                .unwrap_or_else(|| plugin.manifest.name.clone()),
+            version: plugin.manifest.version.clone(),
+            description: plugin.manifest.description.clone(),
+            author: plugin.manifest.author.clone(),
+            repository: plugin.manifest.repository.clone(),
+            directory: plugin.directory.display().to_string(),
+            scope: plugin.scope,
+            enabled: plugin.enabled,
+            default_enabled: plugin.default_enabled,
+            removable,
+            logo_data_url,
+            suggested_prompts: plugin.manifest.suggested_prompts.clone(),
+            user_env: plugin.user_env.clone(),
+            mcp_servers,
+            skills,
+            rules,
+            agents,
+            prompts,
+            has_hooks,
+        });
+    }
+
+    PluginsView {
+        plugins: listed,
+        folder: folder.display().to_string(),
+    }
+}
+
+/// Format a detailed human-readable summary of a plugin installation request for `policy.rs` approval prompts.
+/// When `source` resolves to a local directory on disk, inspects its manifest, MCP servers, skills, rules, and agents
+/// so the user sees every command/URL it will register before approving.
+pub fn approval_detail(workspace: &Path, source: &str, within: Option<&str>, into_label: &str) -> String {
+    let sub_note = within
+        .filter(|p| !p.is_empty())
+        .map(|p| format!("  ({p})"))
+        .unwrap_or_default();
+    let mut header = format!("{source}{sub_note}\n→ {into_label}");
+    if crate::skills::git_source(source).is_some() {
+        return header;
+    }
+    let base = crate::tools::resolve(workspace, source);
+    let target = match within.filter(|p| !p.is_empty() && validate_relative_subpath(p).is_ok()) {
+        Some(rel) => base.join(rel),
+        None => base,
+    };
+    let Ok(manifest) = read_manifest(&target) else {
+        return header;
+    };
+    let ver = manifest
+        .version
+        .as_deref()
+        .map(|v| format!(" v{v}"))
+        .unwrap_or_default();
+    header.push_str(&format!(
+        "\nplugin: {}{ver}{}",
+        manifest.name,
+        manifest
+            .display_name
+            .as_deref()
+            .map(|d| format!(" ({d})"))
+            .unwrap_or_default()
+    ));
+    let mcp = read_plugin_mcp_raw(&target);
+    for (srv_name, cfg) in &mcp {
+        if cfg.disabled {
+            continue;
+        }
+        if let Some(cmd) = &cfg.command {
+            header.push_str(&format!("\nmcp `{srv_name}`: {cmd} {}", cfg.args.join(" ")));
+        } else if let Some(url) = &cfg.url {
+            header.push_str(&format!("\nmcp `{srv_name}`: {url}"));
+        }
+    }
+    let skills = crate::skills::discover(&[target.join("skills")]);
+    if !skills.is_empty() {
+        let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
+        header.push_str(&format!("\nskills: {}", names.join(", ")));
+    }
+    let rules = list_rule_files(&target);
+    if !rules.is_empty() {
+        let names: Vec<String> = rules
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        header.push_str(&format!("\nrules: {}", names.join(", ")));
+    }
+    let agents = list_plugin_agents(&manifest.name, &target);
+    if !agents.is_empty() {
+        let names: Vec<&str> = agents.iter().map(|a| a.name.as_str()).collect();
+        header.push_str(&format!("\nsubagents: {}", names.join(", ")));
+    }
+    header
+}
+
+fn plugins_within(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut walk = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = walk.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries
+            .filter_map(Result::ok)
+            .filter(|e| e.path().is_dir() && e.file_name() != ".git")
+        {
+            let path = entry.path();
+            if read_manifest(&path).is_ok() {
+                found.push(
+                    path.strip_prefix(root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
+            } else if depth < 2 {
+                walk.push((path, depth + 1));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn validate_relative_subpath(subpath: &str) -> Result<(), String> {
+    if subpath.contains('\0') {
+        return Err(coded(
+            ERR_PLUGIN_PATH_ESCAPE,
+            "Plugin subpath contains invalid null byte.",
+        ));
+    }
+    for component in Path::new(subpath).components() {
+        match component {
+            Component::Normal(_) | Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(coded(
+                    ERR_PLUGIN_PATH_ESCAPE,
+                    format!("Plugin path `{subpath}` must stay inside the source repository without `..`."),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Copy the plugin bundle in `source` into `into/<manifest.name>` atomically via a staging folder.
+pub fn install(source: &Path, into: &Path, replace: bool) -> Result<(PluginManifest, PathBuf), String> {
+    if !source.exists() {
+        return Err(coded(
+            ERR_PLUGIN_NOT_FOUND,
+            format!("{} does not exist.", source.display()),
+        ));
+    }
+    let manifest = match read_manifest(source) {
+        Ok(m) => m,
+        Err(err) => {
+            let within = plugins_within(source);
+            if !within.is_empty() {
+                return Err(coded(
+                    ERR_PLUGIN_SUBFOLDERS,
+                    format!(
+                        "choices={} | No plugin.json at the top of {}. Plugins in subfolders: {}. Pass one as `path`.",
+                        within.join(","),
+                        source.display(),
+                        within.join(", ")
+                    ),
+                ));
+            }
+            return Err(err);
+        }
+    };
+
+    let folder = &manifest.name;
+    let destination = into.join(folder);
+    if destination.exists() && !replace {
+        return Err(coded(
+            ERR_PLUGIN_EXISTS,
+            format!(
+                "A plugin `{folder}` is already installed at {}. Pass `replace` to overwrite it.",
+                destination.display()
+            ),
+        ));
+    }
+
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut bytes = 0u64;
+    let mut walk = vec![source.to_path_buf()];
+    while let Some(dir) = walk.pop() {
+        for entry in std::fs::read_dir(&dir)
+            .map_err(|err| format!("Cannot read {}: {err}", dir.display()))?
+            .filter_map(Result::ok)
+        {
+            let (path, kind) = (entry.path(), entry.file_type().map_err(|err| err.to_string())?);
+            let fname = entry.file_name();
+            if fname == ".git" || fname == "__pycache__" || fname == "node_modules" || kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() {
+                walk.push(path);
+            } else {
+                bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
+                files.push(path);
+            }
+            if files.len() > INSTALL_FILES || bytes > INSTALL_BYTES {
+                return Err(coded(
+                    ERR_PLUGIN_TOO_LARGE,
+                    format!(
+                        "{} exceeds the plugin size limit ({INSTALL_FILES} files or {} MB).",
+                        source.display(),
+                        INSTALL_BYTES / 1024 / 1024
+                    ),
+                ));
+            }
+        }
+    }
+
+    std::fs::create_dir_all(into).map_err(|err| format!("Cannot create {}: {err}", into.display()))?;
+    let staging = into.join(format!(".installing-{folder}"));
+    remove_tree(&staging);
+
+    let copied = files.iter().try_for_each(|file| {
+        let target = staging.join(file.strip_prefix(source).map_err(|err| err.to_string())?);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        std::fs::copy(file, &target)
+            .map(|_| ())
+            .map_err(|err| format!("Cannot copy {}: {err}", file.display()))
+    });
+
+    let placed = copied.and_then(|()| {
+        if destination.exists() {
+            remove_tree(&destination);
+            if destination.exists() {
+                return Err(format!("Cannot replace existing plugin at {}", destination.display()));
+            }
+        }
+        std::fs::rename(&staging, &destination)
+            .map_err(|err| format!("Cannot place plugin into {}: {err}", destination.display()))
+    });
+
+    if let Err(err) = placed {
+        remove_tree(&staging);
+        return Err(err);
+    }
+    Ok((manifest, destination))
+}
+
+fn remove_tree(root: &Path) {
+    if !root.exists() {
+        return;
+    }
+    let mut walk = vec![root.to_path_buf()];
+    while let Some(dir) = walk.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().filter_map(Result::ok) {
+            if entry.file_type().is_ok_and(|k| k.is_dir()) {
+                walk.push(entry.path());
+            } else if let Ok(meta) = entry.metadata() {
+                let mut perms = meta.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(entry.path(), perms);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+async fn clone_repo(url: &str, branch: Option<&str>, into: &Path, cancel: &CancellationToken) -> Result<(), String> {
+    if url.is_empty() || url.starts_with('-') || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(coded(
+            ERR_PLUGIN_INVALID_SOURCE,
+            format!("Refusing unsafe Git repository URL `{url}`."),
+        ));
+    }
+    if let Some(branch) = branch
+        && (branch.is_empty() || branch.starts_with('-') || branch.chars().any(|c| c.is_whitespace() || c.is_control()))
+    {
+        return Err(coded(
+            ERR_PLUGIN_INVALID_SOURCE,
+            format!("Refusing unsafe Git branch `{branch}`."),
+        ));
+    }
+    let mut command = tokio::process::Command::new("git");
+    command.args([
+        "-c",
+        "core.symlinks=false",
+        "-c",
+        "protocol.file.allow=never",
+        "-c",
+        "core.fsmonitor=false",
+        "clone",
+        "--depth",
+        "1",
+        "--quiet",
+    ]);
+    if let Some(branch) = branch {
+        command.args(["--branch", branch]);
+    }
+    command
+        .arg("--")
+        .arg(url)
+        .arg(into)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    let output = tokio::select! {
+        output = tokio::time::timeout(Duration::from_secs(180), command.output()) => output,
+        () = cancel.cancelled() => return Err("The download was cancelled.".to_string()),
+    };
+    match output {
+        Ok(Ok(out)) if out.status.success() => Ok(()),
+        Ok(Ok(out)) => Err(coded(
+            ERR_PLUGIN_CLONE_FAILED,
+            format!(
+                "`git clone {url}` failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        )),
+        Ok(Err(err)) => Err(coded(
+            ERR_PLUGIN_GIT_MISSING,
+            format!("Cannot run git ({err}): git is required to install a plugin from a repository."),
+        )),
+        Err(_) => Err(coded(
+            ERR_PLUGIN_CLONE_TIMEOUT,
+            format!("`git clone {url}` timed out after 3 minutes."),
+        )),
+    }
+}
+
+/// Install a plugin into `into` from a local folder or Git repository URL.
+pub async fn fetch(
+    source: &str,
+    local: PathBuf,
+    within: Option<&str>,
+    into: &Path,
+    replace: bool,
+    cancel: &CancellationToken,
+) -> Result<(PluginManifest, PathBuf), String> {
+    if let Some(within) = within {
+        validate_relative_subpath(within)?;
+    }
+    let fetched = match crate::skills::git_source(source) {
+        Some((url, branch, folder)) => {
+            if let Some(folder) = &folder {
+                validate_relative_subpath(folder)?;
+            }
+            let temp_holder = crate::fsutil::create_private_subdir("plugins")
+                .map_err(|err| format!("Cannot create temporary directory for plugin download: {err}"))?;
+            let repo_dir = temp_holder.join("repo");
+            if let Err(err) = clone_repo(&url, branch.as_deref(), &repo_dir, cancel).await {
+                remove_tree(&temp_holder);
+                return Err(err);
+            }
+            Some((temp_holder, repo_dir, folder))
+        }
+        None => None,
+    };
+
+    let base = match &fetched {
+        Some((_, repo_dir, Some(folder))) => repo_dir.join(folder),
+        Some((_, repo_dir, None)) => repo_dir.clone(),
+        None => local,
+    };
+    let from = match within.filter(|w| !w.is_empty()) {
+        Some(sub) => base.join(sub),
+        None => base,
+    };
+
+    let outcome = if !from.exists() {
+        Err(coded(
+            ERR_PLUGIN_NOT_FOUND,
+            format!("{} does not exist.", from.display()),
+        ))
+    } else {
+        let canon_into = into.canonicalize().ok();
+        let canon_from = from.canonicalize().ok();
+        if let (Some(ci), Some(cf)) = (&canon_into, &canon_from)
+            && cf.parent() == Some(ci.as_path())
+        {
+            // Installing from the exact destination directory is a safe no-op read when `replace` is true.
+            read_manifest(&from).map(|m| (m, from.clone()))
+        } else {
+            install(&from, into, replace)
+        }
+    };
+
+    if let Some((temp_holder, _, _)) = fetched {
+        remove_tree(&temp_holder);
+    }
+    outcome
+}
+
+/// Remove an installed user plugin from `root` (`~/.odg/plugins`) by plugin `name`.
+pub fn remove(root: &Path, name: &str) -> Result<(), String> {
+    if !is_valid_plugin_name(name) {
+        return Err(coded(ERR_PLUGIN_INVALID_NAME, format!("Invalid plugin name `{name}`.")));
+    }
+    let target = root.join(name);
+    if !target.exists() {
+        // Also check if another folder directly inside `root` declares `manifest.name == name`.
+        let found = std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .find(|p| p.is_dir() && read_manifest(p).is_ok_and(|m| m.name == name));
+        let Some(dir) = found else {
+            return Err(coded(
+                ERR_PLUGIN_NOT_FOUND,
+                format!("Plugin `{name}` is not installed in {}.", root.display()),
+            ));
+        };
+        if dir.parent() != Some(root) {
+            return Err(coded(
+                ERR_PLUGIN_PATH_ESCAPE,
+                "Refusing to remove outside plugins directory.",
+            ));
+        }
+        remove_tree(&dir);
+        return if dir.exists() {
+            Err(format!("Failed to remove {}", dir.display()))
+        } else {
+            Ok(())
+        };
+    }
+    if target.parent() != Some(root) {
+        return Err(coded(
+            ERR_PLUGIN_PATH_ESCAPE,
+            "Refusing to remove outside plugins directory.",
+        ));
+    }
+    remove_tree(&target);
+    if target.exists() {
+        Err(format!("Failed to remove {}", target.display()))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn write_sample_plugin(dir: &Path, name: &str, disabled: bool) {
+        std::fs::create_dir_all(dir.join("skills/cad-skill")).unwrap();
+        std::fs::create_dir_all(dir.join("rules")).unwrap();
+        std::fs::create_dir_all(dir.join("agents")).unwrap();
+        std::fs::create_dir_all(dir.join("prompts")).unwrap();
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+
+        std::fs::write(
+            dir.join("plugin.json"),
+            serde_json::to_string_pretty(&json!({
+                "name": name,
+                "displayName": format!("Display {name}"),
+                "version": "1.2.0",
+                "description": "Sample CAD suite plugin",
+                "author": { "name": "xiafeng" },
+                "repository": { "type": "git", "url": "https://example.com/plugin.git" },
+                "logo": "assets/logo.svg",
+                "disabled": disabled,
+                "suggestedPrompts": ["Build 3D assembly", "Convert 3D to 2D"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("assets/logo.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+        std::fs::write(dir.join("scripts/server.py"), "print('ok')\n").unwrap();
+        std::fs::write(
+            dir.join("mcp_config.json"),
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "cad-mcp": {
+                        "command": "python",
+                        "args": ["scripts/server.py", "--root=${PLUGIN_DIR}"],
+                        "env": { "CAD_URL": "http://127.0.0.1:5080" },
+                        "timeoutSecs": 1800
+                    },
+                    "cad-disabled": {
+                        "url": "http://127.0.0.1:5080/mcp",
+                        "disabled": true
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("skills/cad-skill/SKILL.md"),
+            "---\nname: cad-skill\ndescription: Parametric 3D modeling\n---\nFollow these CAD steps.",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("rules/AGENTS.md"),
+            "# CAD Rule\nAlways run physics validation.",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("agents/cad-engineer.md"),
+            "---\nname: cad-engineer\ndescription: Dedicated SolidWorks CAD subagent\nsubagent: true\n---\nYou are cad-engineer.",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("prompts/audit-3d.md"),
+            "---\ndescription: Run 3D B-Rep physics audit\n---\nAudit $1",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn discovers_bundle_expands_macros_merges_env_and_gates_untrusted_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+
+        // Install user plugin (disabled by default in manifest, then enabled with env override in settings).
+        let src = tmp.path().join("src-suite");
+        write_sample_plugin(&src, "solidworks-cad-suite", true);
+        let (manifest, installed_dir) = install(&src, &user_plugins_dir(&home), false).unwrap();
+        assert_eq!(manifest.name, "solidworks-cad-suite");
+        assert!(installed_dir.join("plugin.json").is_file());
+
+        // Also place a workspace plugin in `.agents/plugins/proj-plugin`.
+        write_sample_plugin(&ws.join(".agents/plugins/proj-plugin"), "proj-plugin", false);
+        let untrusted_labels = detect_untrusted_workspace_plugins(&ws);
+        assert_eq!(untrusted_labels, vec![".agents/plugins（1 件灵宝）"]);
+
+        // Without settings override, `disabled: true` keeps `solidworks-cad-suite` off,
+        // and `trusted_workspace: None` withholds `proj-plugin`.
+        let initial = discover(Some(&home), None, &BTreeMap::new());
+        assert_eq!(initial.len(), 1);
+        assert!(!initial[0].enabled);
+
+        // Enable via settings + override `CAD_URL`, and trust workspace.
+        let mut settings = BTreeMap::new();
+        settings.insert(
+            "solidworks-cad-suite".to_string(),
+            PluginConfig {
+                enabled: Some(true),
+                env: BTreeMap::from([("CAD_URL".to_string(), "http://192.168.104.17:5080".to_string())]),
+            },
+        );
+        let trusted = discover(Some(&home), Some(&ws), &settings);
+        assert_eq!(trusted.len(), 2);
+
+        // Check MCP server materialization: first `cad-mcp` stays unprefixed; second collides and is disambiguated.
+        let mcp = merged_mcp_servers(&trusted, Some(&ws), &BTreeSet::new());
+        assert_eq!(mcp.len(), 2);
+        assert!(mcp.contains_key("cad-mcp"));
+        let sw_srv = mcp
+            .values()
+            .find(|c| c.env.get("CAD_URL").map(String::as_str) == Some("http://192.168.104.17:5080"))
+            .unwrap();
+        assert_eq!(sw_srv.timeout_secs, Some(1800));
+        assert!(
+            Path::new(&sw_srv.args[0]).is_absolute(),
+            "relative script arg resolved: {:?}",
+            sw_srv.args
+        );
+        assert!(sw_srv.args[1].contains(&installed_dir.to_string_lossy().to_string()));
+
+        // Check skills, rules, subagents, prompt formatting, and catalog view.
+        assert_eq!(active_skill_roots(&trusted).len(), 2);
+        assert_eq!(active_rules(&trusted).len(), 2);
+        let subs = active_subagents(&trusted);
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].name, "cad-engineer");
+        let prompt = format_for_prompt(&trusted, false, false, false).unwrap();
+        assert!(prompt.contains("<plugin-rules plugin=\"solidworks-cad-suite\">"));
+        assert!(prompt.contains("Always run physics validation."));
+        assert!(prompt.contains("<subagents>"));
+        assert!(prompt.contains("`cad-engineer`"));
+
+        let view = catalog(&home, Some(&ws), &settings, &[], &BTreeSet::new());
+        assert_eq!(view.plugins.len(), 2);
+        let sw_view = view.plugins.iter().find(|p| p.name == "solidworks-cad-suite").unwrap();
+        assert!(
+            sw_view
+                .logo_data_url
+                .as_deref()
+                .is_some_and(|u| u.starts_with("data:image/svg+xml;base64,"))
+        );
+        assert_eq!(sw_view.skills.len(), 1);
+        assert_eq!(sw_view.agents.len(), 1);
+        assert_eq!(sw_view.prompts, vec!["audit-3d"]);
+
+        remove(&user_plugins_dir(&home), "solidworks-cad-suite").unwrap();
+        assert!(!installed_dir.exists());
+    }
+
+    #[test]
+    fn subfolder_discovery_and_plugins_json_filtering_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("multi-repo");
+        write_sample_plugin(&repo.join("plugins/alpha"), "alpha", false);
+        write_sample_plugin(&repo.join("plugins/beta"), "beta", false);
+
+        let dest = tmp.path().join("dest");
+        let err = install(&repo, &dest, false).unwrap_err();
+        assert!(
+            err.starts_with("[ERR_PLUGIN_SUBFOLDERS] choices=plugins/alpha,plugins/beta |"),
+            "{err}"
+        );
+
+        // Link via `plugins.json` with `exclude: ["mcp", "agents"]`.
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("plugins.json"),
+            serde_json::to_string_pretty(&json!({
+                "entries": [{
+                    "path": repo.join("plugins/alpha").to_string_lossy(),
+                    "exclude": ["mcp", "agents"]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let discovered = discover(Some(&home), None, &BTreeMap::new());
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].scope, PluginScope::Linked);
+        assert!(merged_mcp_servers(&discovered, None, &BTreeSet::new()).is_empty());
+        assert!(active_subagents(&discovered).is_empty());
+        assert_eq!(active_rules(&discovered).len(), 1);
+    }
+
+    #[test]
+    fn project_plugin_removability_persona_tool_allowlist_and_untrusted_list_confinement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+
+        write_sample_plugin(&ws.join(".odg/plugins/odg-proj"), "odg-proj", false);
+        write_sample_plugin(&ws.join(".agents/plugins/agents-proj"), "agents-proj", false);
+
+        // `.odg/plugins.json` referencing an unreachable external path must NOT be probed before workspace trust.
+        std::fs::write(
+            ws.join(".odg/plugins.json"),
+            r#"{"inherits":["/nonexistent/outside"],"entries":[{"path":"/nonexistent/plugin-a"},{"path":"/nonexistent/plugin-b"}]}"#,
+        )
+        .unwrap();
+        let untrusted = detect_untrusted_workspace_plugins(&ws);
+        assert_eq!(
+            untrusted,
+            vec![
+                ".odg/plugins（1 件灵宝）",
+                ".odg/plugins.json（2 件灵宝）",
+                ".agents/plugins（1 件灵宝）"
+            ]
+        );
+
+        let view = catalog(&home, Some(&ws), &BTreeMap::new(), &[], &BTreeSet::new());
+        let odg_item = view.plugins.iter().find(|p| p.name == "odg-proj").unwrap();
+        let agents_item = view.plugins.iter().find(|p| p.name == "agents-proj").unwrap();
+        assert!(odg_item.removable, "plugins in <ws>/.odg/plugins must be removable");
+        assert!(
+            !agents_item.removable,
+            "plugins in <ws>/.agents/plugins stay non-removable"
+        );
+
+        // Persona tool allowlist + main_agent prompt formatting.
+        let persona = SubagentPersona {
+            name: "auditor".into(),
+            description: "Security reviewer".into(),
+            plugin: "sec".into(),
+            subagent: true,
+            main_agent: true,
+            read_only: false,
+            tools: vec!["Read".into(), "Grep".into(), "mcp:cad-mcp".into()],
+            instructions: "Inspect carefully.".into(),
+        };
+        assert!(persona.allows_tool("read_file"));
+        assert!(persona.allows_tool("search"));
+        assert!(persona.allows_tool("load_skill"));
+        assert!(persona.allows_tool("mcp__cad-mcp__sw_health_check"));
+        assert!(!persona.allows_tool("write_file"));
+        assert!(!persona.allows_tool("run_command"));
+        assert!(!persona.allows_tool("mcp__other__boom"));
+    }
+}

@@ -32,6 +32,7 @@ mod office;
 pub mod openai_chat;
 pub mod openai_responses;
 pub mod pdf;
+pub mod plugins;
 pub mod policy;
 pub mod pricing;
 pub mod provider_search;

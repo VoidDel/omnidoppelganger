@@ -21,7 +21,7 @@ export interface State {
   status: Status;
   /** Messages sent during a turn that the agent has not picked up yet. */
   queued: string[];
-  page: "chat" | "settings" | "schedules" | "mcp" | "skills";
+  page: "chat" | "settings" | "schedules" | "mcp" | "skills" | "plugins";
   settings: SettingsView | null;
   /** The 功课, read when the app starts and again whenever one comes due. */
   schedules: Schedule[];

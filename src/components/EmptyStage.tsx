@@ -22,6 +22,7 @@ export { Combo, ConfirmBubble, FormDialog, Info, sameDiffView, sameFileView };
 const SettingsPage = lazyWithRetry(() => import("./Settings").then((m) => ({ default: m.SettingsPage })));
 const McpPage = lazyWithRetry(() => import("./Mcp").then((m) => ({ default: m.McpPage })));
 const SkillsPage = lazyWithRetry(() => import("./Skills").then((m) => ({ default: m.SkillsPage })));
+const PluginsPage = lazyWithRetry(() => import("./Plugins").then((m) => ({ default: m.PluginsPage })));
 const SchedulesPage = lazyWithRetry(() => import("./Schedules").then((m) => ({ default: m.SchedulesPage })));
 
 export interface SecondaryPageStageProps {
@@ -32,6 +33,8 @@ export interface SecondaryPageStageProps {
   schedules: Schedule[];
   sessions: SessionItem[];
   active: SessionItem | undefined;
+  isProjectSession?: boolean;
+  onUsePrompt?: (prompt: string) => void;
   saved: (req: Promise<SettingsView>) => Promise<unknown>;
   scheduled: (req: Promise<Schedule[]>) => Promise<string | null>;
   refreshSettings: () => void;
@@ -50,6 +53,8 @@ export function SecondaryPageStage({
   schedules,
   sessions,
   active,
+  isProjectSession = false,
+  onUsePrompt,
   saved,
   scheduled,
   refreshSettings,
@@ -81,6 +86,23 @@ export function SecondaryPageStage({
             onTabChange={onSettingsTabChange}
             onRefresh={refreshSettings}
             listModels={api.listModels}
+            activeSessionId={active?.id ?? null}
+            canInstallProject={isProjectSession && Boolean(active?.project_trusted)}
+            onUsePrompt={onUsePrompt}
+          />
+        </Suspense>
+      </Guard>
+    );
+  }
+  if (page === "plugins") {
+    return (
+      <Guard name={t("guard.plugins")} className="fill" resetKey={page}>
+        <Suspense fallback={<div className="viewer-placeholder muted">…</div>}>
+          <PluginsPage
+            onChanged={refreshSettings}
+            sessionId={active?.id ?? null}
+            canInstallProject={isProjectSession && Boolean(active?.project_trusted)}
+            onUsePrompt={onUsePrompt}
           />
         </Suspense>
       </Guard>
@@ -246,6 +268,7 @@ export interface JumpActsOptions {
   openLeftTab: (tab: SidebarTab) => void;
   summonAside: () => void;
   summonTerminal: () => void;
+  toPlugins?: () => void;
   toSkills: () => void;
   toMcp: () => void;
   toSchedules: () => void;
@@ -262,6 +285,7 @@ export function buildJumpActs(
     openLeftTab,
     summonAside,
     summonTerminal,
+    toPlugins,
     toSkills,
     toMcp,
     toSchedules,
@@ -286,6 +310,9 @@ export function buildJumpActs(
       : []),
     ...(active
       ? [{ id: "terminal", name: tr("jump.actTerminal"), hint: tr("jump.actTerminalHint"), seal: enMode ? "SH" : "端", run: summonTerminal }]
+      : []),
+    ...(toPlugins
+      ? [{ id: "plugins", name: tr("jump.actPlugins"), hint: tr("jump.actPluginsHint"), seal: enMode ? "PL" : "宝", run: toPlugins }]
       : []),
     { id: "skills", name: tr("jump.actSkills"), hint: tr("jump.actSkillsHint"), seal: enMode ? "SK" : "籍", run: toSkills },
     { id: "mcp", name: tr("jump.actMcp"), hint: tr("jump.actMcpHint"), seal: enMode ? "MC" : "器", run: toMcp },

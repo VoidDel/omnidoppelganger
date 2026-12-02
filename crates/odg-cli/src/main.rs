@@ -32,6 +32,7 @@ Usage:
   odg [options] <task>
   odg --export <session-id>
   odg --land <session-id>
+  odg plugin <list|install|enable|disable|remove> [args]
   odg daemon <run|install|uninstall|status>
 
 Options:
@@ -188,6 +189,14 @@ fn describe(name: &str, input: &serde_json::Value) -> String {
         "fetch_url" => text("url"),
         "web_search" => text("query"),
         "load_skill" => text("name"),
+        "install_skill" | "install_plugin" => {
+            let sub = text("path");
+            if sub.is_empty() {
+                text("source")
+            } else {
+                format!("{} ({sub})", text("source"))
+            }
+        }
         "command_output" | "stop_command" => text("job"),
         "list_mcp_resources" => text("server"),
         "read_mcp_resource" => format!("{} {}", text("server"), text("uri")),
@@ -231,6 +240,10 @@ fn ask(reason: &str, detail: &str, session_wide: bool) -> Decision {
         "outside_read" => "read outside the workspace",
         "lsp" => "start a language server that loads the project's own code",
         "install_lsp" => "download a language server for code navigation",
+        "install_skill" => "install a skill",
+        "install_plugin" => "install a plugin bundle",
+        "add_mcp_server" => "add an MCP server",
+        "install_runtime" => "download the Python document runtime",
         "input" => "type into a background command",
         "mcp_resource" => "read a resource of an MCP server",
         _ => "change a file outside the workspace",
@@ -600,7 +613,20 @@ async fn run(options: Options) -> Result<ExitOutcome, RunError> {
     );
 
     // The model can only be offered the tools of servers that are connected, so they get a moment to.
+    let grants = Arc::new(GrantStore::new(home.join("grants.json")));
     let mcp = Arc::new(McpHub::new(home.join("mcp.json"), tokio::runtime::Handle::current()));
+    {
+        let mcp_home = home.clone();
+        let mcp_store = store.clone();
+        let mcp_grants = grants.clone();
+        let mcp_ws = workspace.clone();
+        mcp.set_extra_source(Arc::new(move |reserved| {
+            let settings_plugins = mcp_store.load().plugins;
+            let trusted_ws = mcp_grants.is_trusted_workspace(&mcp_ws).then_some(mcp_ws.as_path());
+            let discovered = odg_core::plugins::discover(Some(&mcp_home), trusted_ws, &settings_plugins);
+            odg_core::plugins::merged_mcp_servers(&discovered, Some(&mcp_ws), reserved)
+        }));
+    }
     let lsp = Arc::new(odg_core::lsp::LspHub::new(home.join("lsp")));
     mcp.reload();
     for _ in 0..100 {
@@ -668,7 +694,6 @@ async fn run(options: Options) -> Result<ExitOutcome, RunError> {
     let searching = store.clone();
     let painting = store.clone();
     let confining = store.clone();
-    let grants = Arc::new(GrantStore::new(home.join("grants.json")));
     let services = Services {
         grants: grants.clone(),
         mcp: Some(mcp.clone()),
@@ -692,6 +717,22 @@ async fn run(options: Options) -> Result<ExitOutcome, RunError> {
     .map_err(|error| error.to_string())?;
     let mem_home = home.clone();
     session.set_memory_source(Arc::new(move || Some(odg_core::memory::memory_dir(&mem_home))));
+    {
+        let plugin_home = home.clone();
+        let plugin_store = store.clone();
+        session.set_plugin_source(Arc::new(move || {
+            Some(odg_core::plugins::PluginStateSnapshot {
+                home: plugin_home.clone(),
+                settings: plugin_store.load().plugins,
+            })
+        }));
+        let enabler_store = store.clone();
+        session.set_plugin_enabler(Arc::new(move |plugin_name| {
+            let mut cur = enabler_store.load();
+            cur.plugins.entry(plugin_name.to_string()).or_default().enabled = Some(true);
+            let _ = enabler_store.save(cur);
+        }));
+    }
     if let Some(prev) = &existing_summary
         && (prev.provider != provider_id || prev.model != model)
     {
@@ -729,6 +770,7 @@ async fn run(options: Options) -> Result<ExitOutcome, RunError> {
     if !untrusted.is_empty() {
         if answer == Answer::Yes {
             let _ = session.set_project_trust(true);
+            mcp.reload();
         } else if !options.json {
             eprintln!(
                 "! untrusted project configuration skipped ({}): pass --yes or trust this workspace in the app",
@@ -746,11 +788,20 @@ async fn run(options: Options) -> Result<ExitOutcome, RunError> {
         let grant_root = created_worktree
             .as_ref()
             .map_or_else(|| session_workspace.clone(), |wt| PathBuf::from(&wt.origin));
-        let proj_prompts = grants
+        let trusted_ws = grants
             .is_trusted_workspace(&grant_root)
-            .then(|| session_workspace.join(".odg").join("prompts"));
-        odg_core::templates::expand_named(&home.join("prompts"), proj_prompts.as_deref(), tpl_name, tpl_args)
-            .unwrap_or_else(|_| options.task.clone())
+            .then_some(session_workspace.as_path());
+        let proj_prompts = trusted_ws.map(|ws| ws.join(".odg").join("prompts"));
+        let discovered_plugins = odg_core::plugins::discover(Some(&home), trusted_ws, &store.load().plugins);
+        let extra_prompts = odg_core::plugins::active_prompt_roots(&discovered_plugins);
+        odg_core::templates::expand_named_with_extra(
+            &home.join("prompts"),
+            proj_prompts.as_deref(),
+            &extra_prompts,
+            tpl_name,
+            tpl_args,
+        )
+        .unwrap_or_else(|_| options.task.clone())
     } else {
         options.task.clone()
     };
@@ -1251,12 +1302,210 @@ async fn run_daemon(subcommand: &str) -> ExitCode {
     }
 }
 
+const PLUGIN_USAGE: &str = "\
+odg plugin: manage Antigravity-compatible OmniDoppelganger plugins.
+
+Usage:
+  odg plugin list [-C <workspace>] [--connect] [--json]
+  odg plugin install <source> [--path <subfolder>] [--project] [-C <workspace>] [--replace]
+  odg plugin enable <name>
+  odg plugin disable <name>
+  odg plugin remove <name> [--project] [-C <workspace>]";
+
+async fn run_plugin(args: &[String]) -> ExitCode {
+    let sub = args.first().map(String::as_str).unwrap_or("list");
+    if matches!(sub, "-h" | "--help" | "help") {
+        println!("{PLUGIN_USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let home = settings::home();
+    let store = SettingsStore::at_home();
+    let grants = GrantStore::new(home.join("grants.json"));
+
+    let mut workspace = PathBuf::from(".");
+    let mut json_out = false;
+    let mut connect_mcp = false;
+    let mut project_scope = false;
+    let mut replace = false;
+    let mut within: Option<String> = None;
+    let mut positional: Vec<String> = Vec::new();
+
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("{PLUGIN_USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            "-C" | "--workspace" => {
+                let Some(val) = iter.next() else {
+                    eprintln!("odg plugin: --workspace needs a directory");
+                    return ExitCode::from(2);
+                };
+                workspace = PathBuf::from(val);
+            }
+            "--path" => {
+                let Some(val) = iter.next() else {
+                    eprintln!("odg plugin: --path needs a subfolder");
+                    return ExitCode::from(2);
+                };
+                within = Some(val.clone());
+            }
+            "--json" => json_out = true,
+            "--connect" => connect_mcp = true,
+            "--project" => project_scope = true,
+            "--replace" => replace = true,
+            flag if flag.starts_with('-') => {
+                eprintln!("odg plugin: unknown option `{flag}`");
+                return ExitCode::from(2);
+            }
+            other => positional.push(other.to_string()),
+        }
+    }
+
+    let ws_norm = normalize_dir(&workspace);
+    match sub {
+        "list" | "ls" => {
+            let trusted = grants.is_trusted_workspace(&ws_norm).then_some(ws_norm.as_path());
+            let plugin_settings = store.load().plugins;
+            let (mcp_statuses, reserved) = if connect_mcp {
+                let mcp = Arc::new(McpHub::new(home.join("mcp.json"), tokio::runtime::Handle::current()));
+                let home_for_mcp = home.clone();
+                let trusted_for_mcp = trusted.map(std::path::Path::to_path_buf);
+                let plugins_for_mcp = plugin_settings.clone();
+                let ws_for_mcp = ws_norm.clone();
+                mcp.set_extra_source(Arc::new(move |reserved| {
+                    let discovered =
+                        odg_core::plugins::discover(Some(&home_for_mcp), trusted_for_mcp.as_deref(), &plugins_for_mcp);
+                    odg_core::plugins::merged_mcp_servers(&discovered, Some(&ws_for_mcp), reserved)
+                }));
+                mcp.reload();
+                let cancel = odg_core::plugins::CancellationToken::new();
+                let names: Vec<String> = mcp.statuses().into_iter().map(|s| s.name).collect();
+                for name in names {
+                    let _ = mcp.settled(&name, Duration::from_secs(12), &cancel).await;
+                }
+                let st = mcp.statuses_with_origins();
+                let res = mcp.reserved_names();
+                mcp.shutdown();
+                (st, res)
+            } else {
+                (Vec::new(), Default::default())
+            };
+            let view =
+                odg_core::plugins::catalog_with_origins(&home, trusted, &plugin_settings, &mcp_statuses, &reserved);
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&view).unwrap_or_default());
+            } else if view.plugins.is_empty() {
+                println!("No plugins installed (folder: {}).", view.folder);
+            } else {
+                for p in &view.plugins {
+                    let state = if p.enabled { "enabled" } else { "disabled" };
+                    let ver = p.version.as_deref().map(|v| format!(" v{v}")).unwrap_or_default();
+                    println!(
+                        "{}{} [{} · {}] — {} (mcp: {}, skills: {}, rules: {}, agents: {})",
+                        p.name,
+                        ver,
+                        state,
+                        p.scope.as_str(),
+                        p.display_name,
+                        p.mcp_servers.len(),
+                        p.skills.len(),
+                        p.rules.len(),
+                        p.agents.len()
+                    );
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        "install" | "add" => {
+            let Some(source) = positional.first() else {
+                eprintln!("odg plugin install: missing <source>; see `odg plugin --help`");
+                return ExitCode::from(2);
+            };
+            let into = if project_scope {
+                ws_norm.join(".odg").join("plugins")
+            } else {
+                odg_core::plugins::user_plugins_dir(&home)
+            };
+            let local = odg_core::tools::resolve(&ws_norm, source);
+            let cancel = odg_core::plugins::CancellationToken::new();
+            match odg_core::plugins::fetch(source, local, within.as_deref(), &into, replace, &cancel).await {
+                Ok((manifest, dest)) => {
+                    if manifest.disabled {
+                        let mut cur = store.load();
+                        cur.plugins.entry(manifest.name.clone()).or_default().enabled = Some(true);
+                        let _ = store.save(cur);
+                    }
+                    println!("Installed plugin `{}` -> {}", manifest.name, dest.display());
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("odg plugin install: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "enable" | "disable" => {
+            let Some(name) = positional.first() else {
+                eprintln!("odg plugin {sub}: missing <name>");
+                return ExitCode::from(2);
+            };
+            if !odg_core::plugins::is_valid_plugin_name(name) {
+                eprintln!("odg plugin {sub}: invalid plugin name `{name}`");
+                return ExitCode::from(2);
+            }
+            let enabled = sub == "enable";
+            let mut cur = store.load();
+            cur.plugins.entry(name.clone()).or_default().enabled = Some(enabled);
+            if let Err(err) = store.save(cur) {
+                eprintln!("odg plugin {sub}: {err}");
+                return ExitCode::FAILURE;
+            }
+            println!("Plugin `{name}` {}.", if enabled { "enabled" } else { "disabled" });
+            ExitCode::SUCCESS
+        }
+        "remove" | "rm" | "uninstall" => {
+            let Some(name) = positional.first() else {
+                eprintln!("odg plugin remove: missing <name>");
+                return ExitCode::from(2);
+            };
+            let root = if project_scope {
+                ws_norm.join(".odg").join("plugins")
+            } else {
+                odg_core::plugins::user_plugins_dir(&home)
+            };
+            match odg_core::plugins::remove(&root, name) {
+                Ok(()) => {
+                    let mut cur = store.load();
+                    if cur.plugins.remove(name).is_some() {
+                        let _ = store.save(cur);
+                    }
+                    println!("Removed plugin `{name}` from {}.", root.display());
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("odg plugin remove: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        other => {
+            eprintln!("odg plugin: unknown subcommand `{other}` (expected list, install, enable, disable, or remove)");
+            ExitCode::from(2)
+        }
+    }
+}
+
 #[tokio::main]
 async fn runtime_main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     if raw_args.first().map(String::as_str) == Some("daemon") {
         let sub = raw_args.get(1).map(String::as_str).unwrap_or("status");
         return run_daemon(sub).await;
+    }
+    if matches!(raw_args.first().map(String::as_str), Some("plugin" | "plugins")) {
+        return run_plugin(&raw_args[1..]).await;
     }
     let options = match parse(raw_args) {
         Ok(options) => options,

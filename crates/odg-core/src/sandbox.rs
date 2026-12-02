@@ -122,6 +122,7 @@ pub fn protected_paths(writable: &[PathBuf], extra_deny_write: &[PathBuf]) -> Ve
             push_git_sensitive_paths(&mut deny, parent);
         }
         push_unique_path(&mut deny, dir.join(".odg"));
+        push_unique_path(&mut deny, dir.join(".agents"));
         let dot_git = dir.join(".git");
         if std::fs::symlink_metadata(&dot_git).is_ok_and(|meta| meta.is_file()) {
             push_unique_path(&mut deny, dot_git.clone());

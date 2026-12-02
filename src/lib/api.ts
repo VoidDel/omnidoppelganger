@@ -31,6 +31,7 @@ import type {
   Mode,
   ModelUsageEntry,
   Picked,
+  PluginsView,
   PriceCatalogView,
   PriceRate,
   PromptTemplateInfo,
@@ -131,6 +132,21 @@ export const api = {
   /** Put a skill in from a folder on this computer or a Git address; `path` is the folder in it that holds the skill. */
   installSkill: (source: string, path: string | null, replace = false) => invoke<SkillsView>("install_skill", { source, path, replace }),
   writeSkill: (name: string, description: string, body: string, replace = false) => invoke<SkillsView>("write_skill", { name, description, body, replace }),
+  /** Universal plugin bundles (`灵宝` / `Plugins`). */
+  listPlugins: (sessionId?: string | null) => invoke<PluginsView>("list_plugins", { sessionId: sessionId ?? null }),
+  switchPlugin: (name: string, enabled: boolean, sessionId?: string | null) =>
+    invoke<PluginsView>("switch_plugin", { name, enabled, sessionId: sessionId ?? null }),
+  savePluginEnv: (name: string, env: Record<string, string>, sessionId?: string | null) =>
+    invoke<PluginsView>("save_plugin_env", { name, env, sessionId: sessionId ?? null }),
+  installPlugin: (
+    source: string,
+    path: string | null,
+    scope: "user" | "project" = "user",
+    sessionId?: string | null,
+    replace = false,
+  ) => invoke<PluginsView>("install_plugin", { source, path, scope, sessionId: sessionId ?? null, replace }),
+  removePlugin: (name: string, scope: "user" | "project" = "user", sessionId?: string | null) =>
+    invoke<PluginsView>("remove_plugin", { name, scope, sessionId: sessionId ?? null }),
   /** The models a provider serves with the saved key, asked from the provider itself. */
   listModels: (provider: string) => invoke<RawListedModel[]>("list_models", { provider }),
   /** Undo the agent's file edits from `turn` on. Rejects while a turn is running. */

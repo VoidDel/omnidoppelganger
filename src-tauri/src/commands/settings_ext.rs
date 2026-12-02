@@ -43,7 +43,11 @@ pub async fn get_settings(app: State<'_, App>) -> Result<SettingsView, String> {
 pub async fn save_settings(app: State<'_, App>, settings: Settings) -> Result<SettingsView, String> {
     let core = app.0.clone();
     tokio::task::spawn_blocking(move || {
-        core.settings.save(settings).map_err(|error| error.to_string())?;
+        let prev_plugins = core.settings.load().plugins;
+        let saved = core.settings.save(settings).map_err(|error| error.to_string())?;
+        if saved.plugins != prev_plugins {
+            core.mcp.reload();
+        }
         core.reconcile_live_models();
         Ok(core.settings_view())
     })
@@ -69,6 +73,9 @@ pub async fn revoke_grant(app: State<'_, App>, workspace: String, grant: String)
         core.grants
             .remove(&workspace, &grant)
             .map_err(|error| error.to_string())?;
+        if grant == odg_core::grants::PROJECT_TRUST_GRANT {
+            core.mcp.reload();
+        }
         Ok(core.settings_view())
     })
     .await
@@ -463,6 +470,151 @@ pub async fn remove_skill(app: State<'_, App>, name: String) -> Result<SkillsVie
 }
 
 #[tauri::command]
+pub async fn list_plugins(
+    app: State<'_, App>,
+    session_id: Option<String>,
+) -> Result<odg_core::plugins::PluginsView, String> {
+    let core = app.0.clone();
+    tokio::task::spawn_blocking(move || core.plugins_view(session_id.as_deref()))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn switch_plugin(
+    app: State<'_, App>,
+    name: String,
+    enabled: bool,
+    session_id: Option<String>,
+) -> Result<odg_core::plugins::PluginsView, String> {
+    let core = app.0.clone();
+    tokio::task::spawn_blocking(move || {
+        let name = name.trim().to_string();
+        if !odg_core::plugins::is_valid_plugin_name(&name) {
+            return Err(format!(
+                "[{}] Invalid plugin name `{name}`.",
+                odg_core::plugins::ERR_PLUGIN_INVALID_NAME
+            ));
+        }
+        let mut cur = core.settings.load();
+        cur.plugins.entry(name).or_default().enabled = Some(enabled);
+        core.settings.save(cur).map_err(|e| e.to_string())?;
+        core.mcp.reload();
+        Ok(core.plugins_view(session_id.as_deref()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn save_plugin_env(
+    app: State<'_, App>,
+    name: String,
+    env: std::collections::BTreeMap<String, String>,
+    session_id: Option<String>,
+) -> Result<odg_core::plugins::PluginsView, String> {
+    let core = app.0.clone();
+    tokio::task::spawn_blocking(move || {
+        let name = name.trim().to_string();
+        if !odg_core::plugins::is_valid_plugin_name(&name) {
+            return Err(format!(
+                "[{}] Invalid plugin name `{name}`.",
+                odg_core::plugins::ERR_PLUGIN_INVALID_NAME
+            ));
+        }
+        let mut cur = core.settings.load();
+        cur.plugins.entry(name).or_default().env = env;
+        core.settings.save(cur).map_err(|e| e.to_string())?;
+        core.mcp.reload();
+        Ok(core.plugins_view(session_id.as_deref()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn expand_tilde_path(raw: &str) -> PathBuf {
+    if raw == "~" || raw.starts_with("~/") || raw.starts_with(r"~\") {
+        let user_home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        if let Some(home) = user_home {
+            let rest = raw.strip_prefix("~/").or_else(|| raw.strip_prefix(r"~\")).unwrap_or("");
+            return if rest.is_empty() { home } else { home.join(rest) };
+        }
+    }
+    PathBuf::from(raw)
+}
+
+#[tauri::command]
+pub async fn install_plugin(
+    app: State<'_, App>,
+    source: String,
+    path: Option<String>,
+    scope: Option<String>,
+    session_id: Option<String>,
+    replace: Option<bool>,
+) -> Result<odg_core::plugins::PluginsView, String> {
+    let core = app.0.clone();
+    let source = source.trim().to_string();
+    let within = path
+        .map(|p| p.trim().trim_matches('/').to_string())
+        .filter(|p| !p.is_empty());
+    let project_scope = scope.as_deref() == Some("project");
+    let into = if project_scope {
+        let ws = core
+            .trusted_workspace_for_session(session_id.as_deref())
+            .ok_or("Trust the current workspace first before installing a project-scoped plugin.")?;
+        ws.join(".odg").join("plugins")
+    } else {
+        core.plugins_dir()
+    };
+    let local = expand_tilde_path(&source);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let (manifest, _) =
+        odg_core::plugins::fetch(&source, local, within.as_deref(), &into, replace == Some(true), &cancel).await?;
+    tokio::task::spawn_blocking(move || {
+        if manifest.disabled {
+            let mut cur = core.settings.load();
+            cur.plugins.entry(manifest.name).or_default().enabled = Some(true);
+            let _ = core.settings.save(cur);
+        }
+        core.mcp.reload();
+        Ok(core.plugins_view(session_id.as_deref()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn remove_plugin(
+    app: State<'_, App>,
+    name: String,
+    scope: Option<String>,
+    session_id: Option<String>,
+) -> Result<odg_core::plugins::PluginsView, String> {
+    let core = app.0.clone();
+    tokio::task::spawn_blocking(move || {
+        let root = if scope.as_deref() == Some("project") {
+            let ws = core
+                .trusted_workspace_for_session(session_id.as_deref())
+                .ok_or("Workspace is not trusted or no project session is active.")?;
+            ws.join(".odg").join("plugins")
+        } else {
+            core.plugins_dir()
+        };
+        odg_core::plugins::remove(&root, name.trim())?;
+        let mut cur = core.settings.load();
+        if cur.plugins.remove(name.trim()).is_some() {
+            let _ = core.settings.save(cur);
+        }
+        core.mcp.reload();
+        Ok(core.plugins_view(session_id.as_deref()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn list_schedules(app: State<'_, App>) -> Result<Vec<Schedule>, String> {
     let core = app.0.clone();
     tokio::task::spawn_blocking(move || core.schedules.all())
@@ -516,8 +668,8 @@ pub async fn list_prompt_templates(
 ) -> Result<Vec<odg_core::templates::PromptTemplateInfo>, String> {
     let core = app.0.clone();
     tokio::task::spawn_blocking(move || {
-        let (user_dir, proj_dir) = core.prompt_roots_for_session(id.as_deref());
-        odg_core::templates::listing(&user_dir, proj_dir.as_deref())
+        let (user_dir, proj_dir, extra) = core.prompt_roots_for_session(id.as_deref());
+        odg_core::templates::listing_with_extra(&user_dir, proj_dir.as_deref(), &extra)
     })
     .await
     .map_err(|e| e.to_string())
@@ -532,8 +684,8 @@ pub async fn expand_prompt_template(
 ) -> Result<String, String> {
     let core = app.0.clone();
     tokio::task::spawn_blocking(move || {
-        let (user_dir, proj_dir) = core.prompt_roots_for_session(id.as_deref());
-        odg_core::templates::expand_named(&user_dir, proj_dir.as_deref(), &name, &args)
+        let (user_dir, proj_dir, extra) = core.prompt_roots_for_session(id.as_deref());
+        odg_core::templates::expand_named_with_extra(&user_dir, proj_dir.as_deref(), &extra, &name, &args)
     })
     .await
     .map_err(|e| e.to_string())?

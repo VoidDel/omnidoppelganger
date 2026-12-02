@@ -245,7 +245,7 @@ impl<L: Llm + 'static> AppCore<L> {
         let pty = Arc::new(pty::PtyHub::new());
         let watcher = Arc::new(watcher::WorkspaceWatcher::new());
         let model_usage = UsageStoreRef::Local(ModelUsageStore::at(home.join("model-usage.json")));
-        Arc::new(Self {
+        let core = Arc::new(Self {
             store: SessionStore::new(home.join("sessions")),
             home,
             settings,
@@ -262,7 +262,55 @@ impl<L: Llm + 'static> AppCore<L> {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             active_id: Mutex::new(None),
             access_seq: AtomicU64::new(1),
-        })
+        });
+        core.bind_mcp_plugin_source();
+        core
+    }
+
+    pub fn bind_mcp_plugin_source(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        self.mcp.set_extra_source(Arc::new(move |reserved| {
+            let Some(core) = weak.upgrade() else {
+                return Default::default();
+            };
+            let settings_plugins = core.settings.load().plugins;
+            let active_ws = core.active_trusted_workspaces();
+            let all_plugins = odg_core::plugins::discover_for_mcp_hub(&core.home, &active_ws, &settings_plugins);
+            odg_core::plugins::merged_mcp_servers(&all_plugins, None, reserved)
+        }));
+    }
+
+    /// Trusted project workspaces belonging to the active session and any currently loaded resident sessions.
+    /// Historical workspaces in `grants.json` that are not open are intentionally excluded so they neither spawn
+    /// background MCP processes at startup nor leak tools into unrelated sessions.
+    pub fn active_trusted_workspaces(&self) -> Vec<PathBuf> {
+        let chat_dir = self.chat_folder();
+        let mut summaries = Vec::new();
+        for session in self.loaded_sessions() {
+            summaries.push(session.summary());
+        }
+        if let Some(active_id) = self.active_id.lock_unpoisoned().clone()
+            && !summaries.iter().any(|s| s.id == active_id)
+            && let Ok(idle) = self.store.peek_idle(&active_id)
+        {
+            summaries.push(idle);
+        }
+        let mut out: Vec<PathBuf> = Vec::new();
+        for summary in summaries {
+            let ws_path = PathBuf::from(&summary.workspace);
+            if ws_path == chat_dir || !ws_path.is_dir() {
+                continue;
+            }
+            let grant_root = summary
+                .worktree
+                .as_ref()
+                .map_or_else(|| ws_path.clone(), |wt| PathBuf::from(&wt.origin));
+            if self.grants.is_trusted_workspace(&grant_root) && !out.iter().any(|existing| existing == &ws_path) {
+                out.push(ws_path);
+            }
+        }
+        out.sort();
+        out
     }
 
     pub fn chat_folder(&self) -> PathBuf {
@@ -271,6 +319,10 @@ impl<L: Llm + 'static> AppCore<L> {
 
     pub fn skills_dir(&self) -> PathBuf {
         self.home.join("skills")
+    }
+
+    pub fn plugins_dir(&self) -> PathBuf {
+        odg_core::plugins::user_plugins_dir(&self.home)
     }
 
     pub fn runtime_dir(&self) -> PathBuf {
@@ -290,11 +342,24 @@ impl<L: Llm + 'static> AppCore<L> {
     }
 
     pub fn set_active_session(&self, id: Option<&str>) {
-        *self.active_id.lock_unpoisoned() = id.map(str::to_string);
+        let changed = {
+            let mut cur = self.active_id.lock_unpoisoned();
+            let next = id.map(str::to_string);
+            if *cur == next {
+                false
+            } else {
+                *cur = next;
+                true
+            }
+        };
+        if changed {
+            self.mcp.reload();
+        }
     }
 
     fn insert_loaded(&self, session: Session<L>) {
         let id = session.id().to_string();
+        let trusted = session.is_project_trusted();
         let stamp = self.next_access();
         self.sessions.lock_unpoisoned().insert(
             id,
@@ -304,6 +369,9 @@ impl<L: Llm + 'static> AppCore<L> {
             },
         );
         self.evict_idle_lru();
+        if trusted {
+            self.mcp.reload();
+        }
     }
 
     /// Evict least-recently accessed idle sessions when resident idle sessions exceed [`MAX_IDLE_SESSIONS`].
@@ -395,6 +463,21 @@ impl<L: Llm + 'static> AppCore<L> {
 
         let mem_home = self.home.clone();
         session.set_memory_source(Arc::new(move || Some(odg_core::memory::memory_dir(&mem_home))));
+
+        let plugin_home = self.home.clone();
+        let plugin_settings = self.settings.clone();
+        session.set_plugin_source(Arc::new(move || {
+            Some(odg_core::plugins::PluginStateSnapshot {
+                home: plugin_home.clone(),
+                settings: plugin_settings.load().plugins,
+            })
+        }));
+        let enabler_settings = self.settings.clone();
+        session.set_plugin_enabler(Arc::new(move |plugin_name| {
+            let mut cur = enabler_settings.load();
+            cur.plugins.entry(plugin_name.to_string()).or_default().enabled = Some(true);
+            let _ = enabler_settings.save(cur);
+        }));
 
         if let Some(main) = session.aside().map(str::to_string) {
             let (sessions, store) = (self.sessions.clone(), self.store.clone());
@@ -942,32 +1025,44 @@ impl<L: Llm + 'static> AppCore<L> {
         }
     }
 
-    pub fn prompt_roots_for_session(&self, id: Option<&str>) -> (PathBuf, Option<PathBuf>) {
-        let user_dir = self.home.join("prompts");
-        let Some(id) = id.map(str::trim).filter(|s| !s.is_empty()) else {
-            return (user_dir, None);
-        };
+    pub fn trusted_workspace_for_session(&self, id: Option<&str>) -> Option<PathBuf> {
+        let id = id.map(str::trim).filter(|s| !s.is_empty())?;
         let summary = self
             .all_live()
             .get(id)
             .map(Session::summary)
-            .or_else(|| self.store.peek_idle(id).ok());
-        let Some(summary) = summary else {
-            return (user_dir, None);
-        };
+            .or_else(|| self.store.peek_idle(id).ok())?;
         let ws_path = PathBuf::from(&summary.workspace);
         if ws_path == self.chat_folder() {
-            return (user_dir, None);
+            return None;
         }
         let grant_root = summary
             .worktree
             .as_ref()
             .map_or_else(|| ws_path.clone(), |wt| PathBuf::from(&wt.origin));
-        if self.grants.is_trusted_workspace(&grant_root) {
-            (user_dir, Some(ws_path.join(".odg").join("prompts")))
-        } else {
-            (user_dir, None)
-        }
+        self.grants.is_trusted_workspace(&grant_root).then_some(ws_path)
+    }
+
+    pub fn prompt_roots_for_session(&self, id: Option<&str>) -> (PathBuf, Option<PathBuf>, Vec<(PathBuf, String)>) {
+        let user_dir = self.home.join("prompts");
+        let trusted_ws = self.trusted_workspace_for_session(id);
+        let discovered =
+            odg_core::plugins::discover(Some(&self.home), trusted_ws.as_deref(), &self.settings.load().plugins);
+        let extra = odg_core::plugins::active_prompt_roots(&discovered);
+        let proj_dir = trusted_ws.map(|ws| ws.join(".odg").join("prompts"));
+        (user_dir, proj_dir, extra)
+    }
+
+    pub fn plugins_view(&self, session_id: Option<&str>) -> odg_core::plugins::PluginsView {
+        let trusted_ws = self.trusted_workspace_for_session(session_id);
+        let settings = self.settings.load();
+        odg_core::plugins::catalog_with_origins(
+            &self.home,
+            trusted_ws.as_deref(),
+            &settings.plugins,
+            &self.mcp.statuses_with_origins(),
+            &self.mcp.reserved_names(),
+        )
     }
 
     pub async fn session_workspace(self: &Arc<Self>, id: &str) -> Result<PathBuf, String> {

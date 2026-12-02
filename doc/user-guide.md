@@ -142,7 +142,7 @@
 | `/mode` | `/禁制` | 切换当前分身的禁制（权限模式） |
 | `/rename <新名字>` | `/改名` | 修改当前会话标题 |
 | `/replay` | `/回溯` | 进入逐步回溯播放器，重演会话每一步 |
-| `/skills` · `/mcp` · `/schedule` · `/settings` | `/秘籍` · `/法器` · `/功课` · `/设置` | 打开对应的管理页 |
+| `/plugins` · `/skills` · `/mcp` · `/schedule` · `/settings` | `/灵宝` · `/秘籍` · `/法器` · `/功课` · `/设置` | 打开对应的管理页 |
 
 此外，所有已启用的秘籍也会自动注册成 `/秘籍名 任务说明`，直接指定分身按该秘籍办事。以 `/` 开头但并非已知命令的句子（例如 `/usr/local/bin 找不到`）会照常当作普通消息发送。
 
@@ -243,6 +243,14 @@ arg-hint: <问题编号> [模块路径]
 - 内置**十五部**专项秘籍：**提交说明**（`commit-message`）、**审查改动**（`code-review`）、**系统排错**（`debugging`）、**编写测试**（`writing-tests`）、**端到端实测验证**（`e2e-verification`）、**安全重构**（`refactoring`）、**撰写文档**（`writing-docs`）、**界面设计**（`frontend-design`）、**发布说明**（`release-notes`）、**安全审查**（`security-review`）、**画图**（`image`），以及制作 **Word**（`docx`）、**Excel**（`xlsx`）、**PPT**（`pptx`）、**PDF**（`pdf`）文档的四部。打开开关即拷入 `~/.odg/skills/`，你可以按团队习惯自由编辑其中的 `SKILL.md`。
 - 平常分身只读取每部秘籍的名称与一句话简介，不挤占上下文；遇到匹配任务或被 `/秘籍名` 点名时才用 `load_skill` 研读全文。
 - 支持把团队共享秘籍放在仓库的 `.odg/skills/<名称>/SKILL.md` 下随 Git 提交，也支持让分身通过 `install_skill` 从本地目录或 GitHub 仓库子目录一键安装。
+
+### 灵宝（通用插件包 Plugins）
+
+打开 **设置 › 灵宝**（或输入 `/plugins` / `/灵宝`）：
+
+- **兼容 Antigravity `plugin.json` 目录规范**：一个插件目录可同时包含 `mcp_config.json`（支持 `${PLUGIN_DIR}` 宏展开与单服务最高 `3600` 秒长任务超时）、`skills/*/SKILL.md`、`rules/*.md`、`agents/*.md`（主分身可通过 `delegate(agent: "<名称>")` 调度专属角色子分身）与 `prompts/*.md`。
+- **多层级安装与外挂**：可装入全局 `~/.odg/plugins/`，也可通过 `~/.odg/plugins.json` 外挂本机工程目录，或放在已授信项目的 `.odg/plugins/` 与 `.agents/plugins/`；界面支持一键启停与无侵入覆盖 MCP 环境变量（写入 `~/.odg/settings.json`，不改动插件原目录文件）。
+- **命令行管理**：`odg plugin list`、`odg plugin install <路径或Git仓库> [--path 子目录] [--replace]`、`odg plugin enable|disable <名称>`、`odg plugin remove <名称>`。
 
 ---
 

@@ -67,6 +67,12 @@ pub struct ToolContext {
     pub can_install_lsp: bool,
     /// Root directory for cross-session layered Markdown memory (`~/.odg/memory`). `None` when memory is off.
     pub memory_root: Option<PathBuf>,
+    /// User-level plugins directory (`~/.odg/plugins`). `None` when global plugin installation is unavailable.
+    pub user_plugins: Option<PathBuf>,
+    /// Callback persisting `enabled = Some(true)` when `install_plugin` installs a bundle with `disabled: true`.
+    pub enable_plugin: Option<crate::plugins::PluginEnabler>,
+    /// Trusted workspace grant root for scoping project-local plugin MCP servers (`None` when untrusted or chatting).
+    pub trusted_workspace: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -287,6 +293,9 @@ fn blocking_context(context: &ToolContext) -> ToolContext {
         lsp: None,
         can_install_lsp: false,
         memory_root: context.memory_root.clone(),
+        user_plugins: context.user_plugins.clone(),
+        enable_plugin: None,
+        trusted_workspace: context.trusted_workspace.clone(),
     }
 }
 
@@ -341,6 +350,7 @@ pub async fn execute(name: &str, input: &Value, context: &ToolContext) -> ToolOu
         "stop_command" => commands::stop_command(input, context).await,
         "update_todos" => extras::update_todos(input),
         "install_skill" => extras::install_skill(input, context).await,
+        "install_plugin" => extras::install_plugin(input, context).await,
         "document_runtime" => extras::document_runtime(input, context).await,
         "deliver_files" => run_blocking_tool(input, context, extras::deliver_files).await,
         "generate_image" => extras::generate_image(input, context).await,
@@ -433,7 +443,9 @@ pub async fn execute(name: &str, input: &Value, context: &ToolContext) -> ToolOu
         // A tool of an MCP server: what it does and returns is the server's.
         other if crate::mcp::split_name(other).is_some() => match &context.mcp {
             Some(hub) => {
-                let result = hub.call(other, input, &context.cancel).await;
+                let result = hub
+                    .call_for(context.trusted_workspace.as_deref(), other, input, &context.cancel)
+                    .await;
                 let seen = context.vision != Some(false);
                 let images: Vec<Image> = if seen {
                     result

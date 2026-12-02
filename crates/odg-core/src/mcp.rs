@@ -40,10 +40,33 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// server the first time it is started, which takes longer than reaching one over HTTP.
 pub const START_TIMEOUT: Duration = Duration::from_secs(120);
 const CALL_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_CALL_TIMEOUT_SECS: u64 = 3_600;
 /// A tool result is replayed in every later request, like a file read.
 const RESULT_CHARS: usize = 100_000;
 /// What tool names may hold, and how long they may be, across the model providers.
 const NAME_CHARS: usize = 64;
+
+/// Dynamic provider of extra MCP servers (such as enabled plugins' `mcp_config.json`),
+/// receiving the set of server names already claimed by `~/.odg/mcp.json`.
+pub type ExtraServersSource =
+    Arc<dyn Fn(&std::collections::BTreeSet<String>) -> BTreeMap<String, ServerConfig> + Send + Sync>;
+
+/// Provenance attached in memory to MCP servers contributed by a plugin bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginServerOrigin {
+    pub plugin: String,
+    pub declared_name: String,
+    /// When `Some`, this MCP server comes from a project-scoped plugin and is only exposed to sessions in that workspace.
+    pub workspace: Option<PathBuf>,
+}
+
+fn same_workspace_path(a: &Path, b: &Path) -> bool {
+    a == b
+        || match (a.canonicalize(), b.canonicalize()) {
+            (Ok(ca), Ok(cb)) => ca == cb,
+            _ => false,
+        }
+}
 
 /// One entry of `mcpServers`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -53,6 +76,9 @@ pub struct ServerConfig {
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
+    /// Working directory for the started program, when specified (such as a plugin's root directory).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     /// Environment variables for the program, added to the app's own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
@@ -62,10 +88,64 @@ pub struct ServerConfig {
     /// Headers sent with every HTTP request, such as `Authorization`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
+    /// Optional per-call timeout in seconds (1..=3600; defaults to 300s), supporting long-running CAD/build MCP tools.
+    #[serde(default, alias = "timeoutSecs", skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
     /// Switched off by the user: kept in the list, and not connected to. The
     /// field other clients write for the same, so their lists read the same here.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disabled: bool,
+    /// Runtime-only provenance when synthesized from an enabled plugin bundle.
+    #[serde(skip)]
+    pub plugin_origin: Option<PluginServerOrigin>,
+}
+
+impl ServerConfig {
+    /// Effective tool/resource call timeout for this server (clamped to 1..=3600 seconds, default 300s).
+    pub fn call_timeout(&self) -> Duration {
+        self.timeout_secs
+            .filter(|secs| *secs > 0)
+            .map(|secs| Duration::from_secs(secs.min(MAX_CALL_TIMEOUT_SECS)))
+            .unwrap_or(CALL_TIMEOUT)
+    }
+
+    /// Whether this server is visible to a session whose trusted project root is `trusted_workspace`.
+    pub fn visible_in_workspace(&self, trusted_workspace: Option<&Path>) -> bool {
+        match self.plugin_origin.as_ref().and_then(|o| o.workspace.as_deref()) {
+            None => true,
+            Some(proj_ws) => trusted_workspace.is_some_and(|ws| same_workspace_path(proj_ws, ws)),
+        }
+    }
+}
+
+fn allowed_server_names<'a, I>(entries: I, trusted_workspace: Option<&Path>) -> std::collections::BTreeSet<String>
+where
+    I: Iterator<Item = (&'a String, &'a ServerConfig)> + Clone,
+{
+    let project_plugins: std::collections::BTreeSet<&str> = entries
+        .clone()
+        .filter_map(|(_, cfg)| {
+            let orig = cfg.plugin_origin.as_ref()?;
+            orig.workspace
+                .as_deref()
+                .filter(|pws| trusted_workspace.is_some_and(|ws| same_workspace_path(pws, ws)))
+                .map(|_| orig.plugin.as_str())
+        })
+        .collect();
+    entries
+        .filter_map(|(name, cfg)| {
+            if !cfg.visible_in_workspace(trusted_workspace) {
+                return None;
+            }
+            if let Some(orig) = &cfg.plugin_origin
+                && orig.workspace.is_none()
+                && project_plugins.contains(orig.plugin.as_str())
+            {
+                return None;
+            }
+            Some(name.clone())
+        })
+        .collect()
 }
 
 /// Read the text of `mcp.json`: `{"mcpServers": {"<name>": {...}}}`. Empty text holds no servers.
@@ -319,6 +399,7 @@ enum Wire {
 pub struct Server {
     wire: Wire,
     next: AtomicU64,
+    call_timeout: Duration,
     pub tools: Vec<McpTool>,
     /// It offers resources to be read.
     pub resources: bool,
@@ -382,10 +463,11 @@ impl Server {
     }
 
     /// Shake hands and list the server's tools, each request given `timeout` to be answered.
-    async fn open(wire: Wire, timeout: Duration) -> Result<Self, String> {
+    async fn open(wire: Wire, timeout: Duration, call_timeout: Duration) -> Result<Self, String> {
         let mut server = Self {
             wire,
             next: AtomicU64::new(0),
+            call_timeout,
             tools: Vec::new(),
             resources: false,
         };
@@ -431,11 +513,17 @@ impl Server {
         reader: impl AsyncRead + Send + Unpin + 'static,
         writer: impl AsyncWrite + Send + Unpin + 'static,
     ) -> Result<Self, String> {
-        Self::open(Wire::Lines(LineWire::new(reader, writer, None)), CONNECT_TIMEOUT).await
+        Self::open(
+            Wire::Lines(LineWire::new(reader, writer, None)),
+            CONNECT_TIMEOUT,
+            CALL_TIMEOUT,
+        )
+        .await
     }
 
     /// Start or reach the server `config` describes.
     pub async fn connect(config: &ServerConfig) -> Result<Self, String> {
+        let call_timeout = config.call_timeout();
         if let Some(url) = &config.url {
             let http = reqwest::Client::builder()
                 .connect_timeout(CONNECT_TIMEOUT)
@@ -448,11 +536,14 @@ impl Server {
                 session: Mutex::new(None),
                 version: Mutex::new(None),
             };
-            return Self::open(Wire::Http(wire), CONNECT_TIMEOUT).await;
+            return Self::open(Wire::Http(wire), CONNECT_TIMEOUT, call_timeout).await;
         }
         let program = config.command.as_deref().unwrap_or_default();
         let resolved = find_program(program);
         let mut command = crate::cli_agents::cli_command(&resolved);
+        if let Some(cwd) = config.cwd.as_deref().filter(|c| !c.trim().is_empty()) {
+            command.current_dir(cwd);
+        }
         command
             .args(&config.args)
             .envs(&config.env)
@@ -490,7 +581,7 @@ impl Server {
                 }
             }
         });
-        Self::open(Wire::Lines(wire), START_TIMEOUT).await
+        Self::open(Wire::Lines(wire), START_TIMEOUT, call_timeout).await
     }
 
     /// The resources the server offers, every page of them, at most `most`: each as the server described it
@@ -523,7 +614,7 @@ impl Server {
     /// Read a resource: its text parts joined, its pictures kept as pictures, anything else said to be there.
     pub async fn read_resource(&self, uri: &str, cancel: &CancellationToken) -> Result<ReadResource, String> {
         let answer = tokio::select! {
-            answer = self.request("resources/read", json!({ "uri": uri }), CALL_TIMEOUT) => answer?,
+            answer = self.request("resources/read", json!({ "uri": uri }), self.call_timeout) => answer?,
             () = cancel.cancelled() => return Err("the read was cancelled".to_string()),
         };
         let mut read = ReadResource::default();
@@ -570,7 +661,7 @@ impl Server {
             json!({})
         };
         let answer = tokio::select! {
-            answer = self.request("tools/call", json!({ "name": tool, "arguments": arguments }), CALL_TIMEOUT) => answer,
+            answer = self.request("tools/call", json!({ "name": tool, "arguments": arguments }), self.call_timeout) => answer,
             () = cancel.cancelled() => Err("the call was cancelled".to_string()),
         };
         let result = match answer {
@@ -731,6 +822,8 @@ pub struct McpHub {
     path: PathBuf,
     runtime: tokio::runtime::Handle,
     slots: Arc<Mutex<BTreeMap<String, Entry>>>,
+    /// Dynamic extra server entries (e.g. enabled plugins' `mcp_config.json`).
+    extra: Mutex<Option<ExtraServersSource>>,
     /// Numbers each attempt at connecting, so one that finishes after its server was dropped or started again is let go.
     attempts: Arc<AtomicU64>,
 }
@@ -742,8 +835,51 @@ impl McpHub {
             path: path.into(),
             runtime,
             slots: Arc::default(),
+            extra: Mutex::new(None),
             attempts: Arc::default(),
         }
+    }
+
+    /// Attach a dynamic provider of plugin MCP servers merged during [`McpHub::reload`].
+    pub fn set_extra_source(&self, source: ExtraServersSource) {
+        *lock(&self.extra) = Some(source);
+    }
+
+    /// Server names declared directly in `~/.odg/mcp.json` (enabled or disabled).
+    pub fn reserved_names(&self) -> std::collections::BTreeSet<String> {
+        parse_config(&std::fs::read_to_string(&self.path).unwrap_or_default())
+            .unwrap_or_default()
+            .into_keys()
+            .collect()
+    }
+
+    /// All currently enabled server configurations across `~/.odg/mcp.json` and active plugins (unfiltered).
+    fn all_configured_servers(&self) -> BTreeMap<String, ServerConfig> {
+        let raw_user = parse_config(&std::fs::read_to_string(&self.path).unwrap_or_default()).unwrap_or_default();
+        let reserved: std::collections::BTreeSet<String> = raw_user.keys().cloned().collect();
+        let mut servers: BTreeMap<String, ServerConfig> =
+            raw_user.into_iter().filter(|(_, config)| !config.disabled).collect();
+        let extra = lock(&self.extra).clone();
+        if let Some(source) = extra {
+            for (name, cfg) in source(&reserved) {
+                if !cfg.disabled {
+                    servers.entry(name).or_insert(cfg);
+                }
+            }
+        }
+        servers
+    }
+
+    /// Global enabled server configurations across `~/.odg/mcp.json` and user-level plugins.
+    pub fn active_configs(&self) -> BTreeMap<String, ServerConfig> {
+        self.active_configs_for(None)
+    }
+
+    /// Enabled server configurations visible to a session whose trusted project root is `trusted_workspace`.
+    pub fn active_configs_for(&self, trusted_workspace: Option<&Path>) -> BTreeMap<String, ServerConfig> {
+        let all = self.all_configured_servers();
+        let allowed = allowed_server_names(all.iter(), trusted_workspace);
+        all.into_iter().filter(|(name, _)| allowed.contains(name)).collect()
     }
 
     /// Connect to `name` in the background, in place of whatever stood under that name.
@@ -779,12 +915,7 @@ impl McpHub {
     /// is dropped, which ends it if it was started as a process. Returns at once; servers connect in the background.
     pub fn reload(&self) {
         // One switched off stays in the list, and is neither connected to nor shown as standing anywhere.
-        let servers: BTreeMap<String, ServerConfig> =
-            parse_config(&std::fs::read_to_string(&self.path).unwrap_or_default())
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|(_, config)| !config.disabled)
-                .collect();
+        let servers = self.all_configured_servers();
         let dropped: Vec<Entry> = {
             let mut slots = lock(&self.slots);
             let gone: Vec<String> = slots
@@ -885,6 +1016,11 @@ impl McpHub {
     }
 
     pub fn statuses(&self) -> Vec<ServerStatus> {
+        self.statuses_with_origins().into_iter().map(|(st, _)| st).collect()
+    }
+
+    /// Live server statuses paired with their optional plugin provenance.
+    pub fn statuses_with_origins(&self) -> Vec<(ServerStatus, Option<PluginServerOrigin>)> {
         let slots = lock(&self.slots);
         slots
             .iter()
@@ -898,21 +1034,33 @@ impl McpHub {
                     ),
                     Slot::Failed(error) => ("failed", Some(error.clone()), Vec::new()),
                 };
-                ServerStatus {
-                    name: name.clone(),
-                    state: state.to_string(),
-                    error,
-                    tools,
-                }
+                (
+                    ServerStatus {
+                        name: name.clone(),
+                        state: state.to_string(),
+                        error,
+                        tools,
+                    },
+                    entry.config.plugin_origin.clone(),
+                )
             })
             .collect()
     }
 
-    /// The connected servers' tools as the model is told of them.
+    /// The connected global servers' tools as the model is told of them.
     pub fn specs(&self) -> Vec<Value> {
+        self.specs_for(None)
+    }
+
+    /// The connected servers' tools visible in `trusted_workspace`.
+    pub fn specs_for(&self, trusted_workspace: Option<&Path>) -> Vec<Value> {
         let slots = lock(&self.slots);
+        let allowed = allowed_server_names(slots.iter().map(|(n, e)| (n, &e.config)), trusted_workspace);
         let mut specs = Vec::new();
         for (name, entry) in slots.iter() {
+            if !allowed.contains(name) {
+                continue;
+            }
             let Slot::Ready(server) = &entry.slot else { continue };
             for tool in &server.tools {
                 let description = format!("[From the MCP server `{name}`] {}", tool.description);
@@ -922,23 +1070,46 @@ impl McpHub {
         specs
     }
 
-    /// The connected servers that offer resources, by name.
+    /// The connected global servers that offer resources, by name.
     pub fn resource_servers(&self) -> Vec<(String, Arc<Server>)> {
+        self.resource_servers_for(None)
+    }
+
+    /// The connected servers visible in `trusted_workspace` that offer resources, by name.
+    pub fn resource_servers_for(&self, trusted_workspace: Option<&Path>) -> Vec<(String, Arc<Server>)> {
         let slots = lock(&self.slots);
+        let allowed = allowed_server_names(slots.iter().map(|(n, e)| (n, &e.config)), trusted_workspace);
         slots
             .iter()
             .filter_map(|(name, entry)| match &entry.slot {
-                Slot::Ready(server) if server.resources => Some((name.clone(), server.clone())),
+                Slot::Ready(server) if server.resources && allowed.contains(name) => {
+                    Some((name.clone(), server.clone()))
+                }
                 _ => None,
             })
             .collect()
     }
 
-    /// Call the tool the model named. A name no connected server offers comes back as an error result.
+    /// Call the tool the model named among global servers.
     pub async fn call(&self, name: &str, input: &Value, cancel: &CancellationToken) -> CallResult {
+        self.call_for(None, name, input, cancel).await
+    }
+
+    /// Call the tool the model named among servers visible in `trusted_workspace`.
+    pub async fn call_for(
+        &self,
+        trusted_workspace: Option<&Path>,
+        name: &str,
+        input: &Value,
+        cancel: &CancellationToken,
+    ) -> CallResult {
         let found = {
             let slots = lock(&self.slots);
+            let allowed = allowed_server_names(slots.iter().map(|(n, e)| (n, &e.config)), trusted_workspace);
             slots.iter().find_map(|(server_name, entry)| {
+                if !allowed.contains(server_name) {
+                    return None;
+                }
                 let Slot::Ready(server) = &entry.slot else { return None };
                 server
                     .tools

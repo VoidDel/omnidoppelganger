@@ -63,9 +63,34 @@ fn parse(text: &str) -> (Option<String>, Option<String>, &str) {
     let body = rest[end + 4..]
         .trim_start_matches(['-'])
         .trim_start_matches(['\r', '\n']);
+    let lines: Vec<&str> = rest[..end].lines().collect();
     let field = |key: &str| {
-        rest[..end].lines().find_map(|line| {
-            let value = line.strip_prefix(key)?.trim_start().strip_prefix(':')?.trim();
+        for (idx, line) in lines.iter().enumerate() {
+            let Some(raw) = line.strip_prefix(key).and_then(|s| s.trim_start().strip_prefix(':')) else {
+                continue;
+            };
+            let value = raw.trim();
+            if matches!(value, "" | ">" | ">-" | ">+" | "|" | "|-" | "|+") {
+                let mut cont = Vec::new();
+                for next in &lines[idx + 1..] {
+                    if next.starts_with(' ') || next.starts_with('\t') {
+                        let t = next.trim();
+                        if !t.is_empty() {
+                            cont.push(t);
+                        }
+                    } else if next.trim().is_empty() {
+                        continue;
+                    } else {
+                        break;
+                    }
+                }
+                let sep = if value.starts_with('|') { "\n" } else { " " };
+                let joined = cont.join(sep);
+                if !joined.is_empty() {
+                    return Some(joined);
+                }
+                continue;
+            }
             // A value may be quoted, as YAML allows; in double quotes, `\"` and `\\` stand for themselves.
             let value = match value.strip_prefix('"').and_then(|inner| inner.strip_suffix('"')) {
                 Some(inner) => unescape(inner),
@@ -75,8 +100,11 @@ fn parse(text: &str) -> (Option<String>, Option<String>, &str) {
                     .unwrap_or(value)
                     .to_string(),
             };
-            (!value.is_empty()).then_some(value)
-        })
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+        None
     };
     (field("name"), field("description"), body)
 }
@@ -1094,6 +1122,27 @@ mod tests {
         assert_eq!(
             load(&[directory.path().join("missing")], "x").unwrap_err(),
             "There is no skill `x`: no skills are installed."
+        );
+    }
+
+    #[test]
+    fn parse_handles_yaml_folded_and_literal_multiline_descriptions() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("skills");
+        let dir = root.join("photo-to-3d-cad");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: photo-to-3d-cad\ndescription: >-\n  Build parametric SolidWorks 3D models\n  from DWG layouts and STEP assemblies.\n---\n# Instructions\n",
+        )
+        .unwrap();
+
+        let found = discover(&[root]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "photo-to-3d-cad");
+        assert_eq!(
+            found[0].description,
+            "Build parametric SolidWorks 3D models from DWG layouts and STEP assemblies."
         );
     }
 }

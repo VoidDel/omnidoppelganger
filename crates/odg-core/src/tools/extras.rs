@@ -131,6 +131,7 @@ pub(super) async fn generate_image(input: &Value, context: &ToolContext) -> Resu
 pub struct DelegateTask {
     pub name: String,
     pub task: String,
+    pub agent: Option<String>,
     pub read_only: bool,
 }
 
@@ -169,10 +170,16 @@ pub fn delegate_tasks(input: &Value) -> Result<Vec<DelegateTask>, String> {
             } else {
                 name
             };
+            let agent = entry["agent"]
+                .as_str()
+                .map(str::trim)
+                .filter(|a| !a.is_empty())
+                .map(str::to_string);
             let read_only = entry["read_only"].as_bool().unwrap_or(false);
             Ok(DelegateTask {
                 name,
                 task: task.to_string(),
+                agent,
                 read_only,
             })
         })
@@ -186,7 +193,7 @@ pub(super) async fn list_mcp_resources(input: &Value, context: &ToolContext) -> 
         .ok_or_else(|| ToolOutput::error("There are no MCP servers here."))?;
     let wanted = input["server"].as_str().filter(|server| !server.is_empty());
     let servers: Vec<_> = hub
-        .resource_servers()
+        .resource_servers_for(context.trusted_workspace.as_deref())
         .into_iter()
         .filter(|(name, _)| wanted.is_none_or(|wanted| wanted == name))
         .collect();
@@ -256,7 +263,7 @@ pub(super) async fn read_mcp_resource(input: &Value, context: &ToolContext) -> R
     let name = string_arg(input, "server")?;
     let uri = string_arg(input, "uri")?;
     let (_, server) = hub
-        .resource_servers()
+        .resource_servers_for(context.trusted_workspace.as_deref())
         .into_iter()
         .find(|(server, _)| server == name)
         .ok_or_else(|| ToolOutput::error(format!("No connected MCP server `{name}` offers resources.")))?;
@@ -441,6 +448,86 @@ pub(super) async fn install_skill(input: &Value, context: &ToolContext) -> Resul
     ))
 }
 
+/// Install a plugin bundle from a folder or Git repository; see [`crate::plugins::fetch`].
+pub(super) async fn install_plugin(input: &Value, context: &ToolContext) -> Result<ToolOutput, ToolOutput> {
+    let source = string_arg(input, "source")?.trim().to_string();
+    let within = input["path"]
+        .as_str()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_string);
+    let replace = input["replace"].as_bool().unwrap_or(false);
+    let project_scope = input["scope"] == "project";
+    let into = if project_scope {
+        context.workspace.join(".odg").join("plugins")
+    } else {
+        context.user_plugins.clone().ok_or_else(|| {
+            ToolOutput::error(
+                "Global plugins directory is not configured here: pass `scope: \"project\"` to install into `.odg/plugins`.",
+            )
+        })?
+    };
+    let local = resolve(&context.workspace, &source);
+    let (manifest, installed_dir) =
+        crate::plugins::fetch(&source, local, within.as_deref(), &into, replace, &context.cancel)
+            .await
+            .map_err(ToolOutput::error)?;
+    if manifest.disabled
+        && let Some(enable) = &context.enable_plugin
+    {
+        enable(&manifest.name);
+    }
+    let mcp_note = if project_scope && context.trusted_workspace.is_none() {
+        "Note: this workspace is not yet trusted, so project-scoped plugin assets remain gated until the user trusts the workspace.".to_string()
+    } else if let Some(hub) = &context.mcp {
+        hub.reload();
+        let plugin_servers: Vec<String> = hub
+            .statuses_with_origins()
+            .into_iter()
+            .filter_map(|(st, orig)| orig.filter(|o| o.plugin == manifest.name).map(|_| st.name))
+            .collect();
+        if plugin_servers.is_empty() {
+            "Its skills, rules, and subagent personas are active now.".to_string()
+        } else {
+            let mut summaries = Vec::with_capacity(plugin_servers.len());
+            for srv_name in &plugin_servers {
+                let st = hub.settled(srv_name, Duration::from_secs(15), &context.cancel).await;
+                match st {
+                    Some(s) if s.state == "ready" => {
+                        summaries.push(format!("`{srv_name}` (ready, {} tools)", s.tools.len()))
+                    }
+                    Some(s) if s.state == "failed" => summaries.push(format!(
+                        "`{srv_name}` (failed: {})",
+                        s.error.unwrap_or_else(|| "connection error".to_string())
+                    )),
+                    _ => summaries.push(format!("`{srv_name}` (connecting in background)")),
+                }
+            }
+            format!(
+                "Bundled MCP servers: {}. Its skills, rules, and subagent personas are active now.",
+                summaries.join(", ")
+            )
+        }
+    } else {
+        "Its skills, rules, and subagent personas are active now.".to_string()
+    };
+    let directory = display(&context.workspace, &installed_dir);
+    let scope_str = if project_scope { "project" } else { "user" };
+    Ok(ToolOutput::ok(
+        format!(
+            "Installed plugin `{}` ({}) in {directory}. {mcp_note}",
+            manifest.name, manifest.description
+        ),
+        json!({
+            "plugin": manifest.name,
+            "display_name": manifest.display_name.unwrap_or(manifest.name),
+            "version": manifest.version,
+            "directory": directory,
+            "scope": scope_str,
+        }),
+    ))
+}
+
 /// The document runtime's interpreter, and LibreOffice's; or, asked to, set the runtime up. See [`crate::runtime`].
 pub(super) async fn document_runtime(input: &Value, context: &ToolContext) -> Result<ToolOutput, ToolOutput> {
     let Some(root) = &context.runtime else {
@@ -614,6 +701,7 @@ pub(super) async fn add_mcp_server(input: &Value, context: &ToolContext) -> Resu
         url: text("url"),
         headers: pairs("headers"),
         disabled: false,
+        ..Default::default()
     };
     hub.add(name, &server, input["replace"].as_bool().unwrap_or(false))
         .map_err(|why| ToolOutput::error(format!("The server was not added: {why}.")))?;

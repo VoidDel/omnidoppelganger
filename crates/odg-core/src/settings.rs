@@ -195,6 +195,9 @@ pub struct Settings {
     /// Enable cross-session layered Markdown memory (`识海`) under `~/.odg/memory/`.
     #[serde(default = "default_memory_enabled")]
     pub memory_enabled: bool,
+    /// Per-plugin user overrides (`enabled` state and environment variable overrides), keyed by plugin `name`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugins: BTreeMap<String, crate::plugins::PluginConfig>,
 }
 
 impl Default for Settings {
@@ -225,6 +228,7 @@ impl Default for Settings {
             auto_update_runtime: false,
             close_to_tray: true,
             memory_enabled: true,
+            plugins: BTreeMap::new(),
         }
     }
 }
@@ -336,6 +340,25 @@ impl Settings {
             .map(|(id, url)| (id, url.trim().trim_end_matches('/').to_string()))
             // The first Anthropic provider's address comes from the environment; every other has its own.
             .filter(|(id, url)| !url.is_empty() && listed(id) && provider(id).is_some() && id != DEFAULT_PROVIDER)
+            .collect();
+        self.plugins = std::mem::take(&mut self.plugins)
+            .into_iter()
+            .filter_map(|(id, mut cfg)| {
+                let id = id.trim().to_string();
+                if !crate::plugins::is_valid_plugin_name(&id) {
+                    return None;
+                }
+                cfg.env = cfg
+                    .env
+                    .into_iter()
+                    .filter_map(|(k, v)| {
+                        let k = k.trim().to_string();
+                        let v = v.trim().to_string();
+                        (!k.is_empty() && !v.is_empty()).then_some((k, v))
+                    })
+                    .collect();
+                (!cfg.is_empty()).then_some((id, cfg))
+            })
             .collect();
         self
     }

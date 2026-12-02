@@ -59,8 +59,9 @@ fn parse_frontmatter(text: &str) -> (Option<String>, Option<String>, Option<Stri
     let header = &rest[..end];
     let body = rest[end + 4..].trim_start_matches('-').trim_start_matches(['\r', '\n']);
 
+    let lines: Vec<&str> = header.lines().collect();
     let field = |keys: &[&str]| -> Option<String> {
-        header.lines().find_map(|line| {
+        for (idx, line) in lines.iter().enumerate() {
             let trimmed = line.trim_start();
             for key in keys {
                 if let Some(after_key) = trimmed.strip_prefix(key) {
@@ -68,6 +69,27 @@ fn parse_frontmatter(text: &str) -> (Option<String>, Option<String>, Option<Stri
                         continue;
                     };
                     let val = raw.trim();
+                    if matches!(val, "" | ">" | ">-" | ">+" | "|" | "|-" | "|+") {
+                        let mut cont = Vec::new();
+                        for next in &lines[idx + 1..] {
+                            if next.starts_with(' ') || next.starts_with('\t') {
+                                let t = next.trim();
+                                if !t.is_empty() {
+                                    cont.push(t);
+                                }
+                            } else if next.trim().is_empty() {
+                                continue;
+                            } else {
+                                break;
+                            }
+                        }
+                        let sep = if val.starts_with('|') { "\n" } else { " " };
+                        let joined = cont.join(sep);
+                        if !joined.is_empty() {
+                            return Some(joined);
+                        }
+                        continue;
+                    }
                     let val = match val.strip_prefix('"').and_then(|inner| inner.strip_suffix('"')) {
                         Some(inner) => unescape_double_quoted(inner),
                         None => val
@@ -81,8 +103,8 @@ fn parse_frontmatter(text: &str) -> (Option<String>, Option<String>, Option<Stri
                     }
                 }
             }
-            None
-        })
+        }
+        None
     };
 
     (
@@ -148,6 +170,15 @@ fn read_template_file(path: &Path, scope: &str) -> Option<PromptTemplate> {
 /// (`<workspace>/.odg/prompts`, passed only when the workspace is trusted).
 /// Project templates override user templates with the same `name`.
 pub fn discover(user_dir: &Path, project_dir: Option<&Path>) -> Vec<PromptTemplate> {
+    discover_with_extra(user_dir, project_dir, &[])
+}
+
+/// Discover templates across plugin `extra_dirs` (lowest priority), `user_dir`, and trusted `project_dir` (highest).
+pub fn discover_with_extra(
+    user_dir: &Path,
+    project_dir: Option<&Path>,
+    extra_dirs: &[(PathBuf, String)],
+) -> Vec<PromptTemplate> {
     let mut templates: Vec<PromptTemplate> = Vec::new();
     let mut scan = |dir: &Path, scope: &str| {
         let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -161,6 +192,9 @@ pub fn discover(user_dir: &Path, project_dir: Option<&Path>) -> Vec<PromptTempla
             templates.push(tpl);
         }
     };
+    for (dir, scope) in extra_dirs {
+        scan(dir, scope);
+    }
     scan(user_dir, "user");
     if let Some(proj) = project_dir {
         scan(proj, "project");
@@ -172,12 +206,35 @@ pub fn discover(user_dir: &Path, project_dir: Option<&Path>) -> Vec<PromptTempla
 
 /// Metadata listing for UI / slash menu.
 pub fn listing(user_dir: &Path, project_dir: Option<&Path>) -> Vec<PromptTemplateInfo> {
-    discover(user_dir, project_dir).into_iter().map(|t| t.info).collect()
+    listing_with_extra(user_dir, project_dir, &[])
+}
+
+/// Metadata listing including plugin prompt template directories.
+pub fn listing_with_extra(
+    user_dir: &Path,
+    project_dir: Option<&Path>,
+    extra_dirs: &[(PathBuf, String)],
+) -> Vec<PromptTemplateInfo> {
+    discover_with_extra(user_dir, project_dir, extra_dirs)
+        .into_iter()
+        .map(|t| t.info)
+        .collect()
 }
 
 /// Find and expand a named template with `raw_args`.
 pub fn expand_named(user_dir: &Path, project_dir: Option<&Path>, name: &str, raw_args: &str) -> Result<String, String> {
-    let all = discover(user_dir, project_dir);
+    expand_named_with_extra(user_dir, project_dir, &[], name, raw_args)
+}
+
+/// Find and expand a named template across plugin, user, and project template directories.
+pub fn expand_named_with_extra(
+    user_dir: &Path,
+    project_dir: Option<&Path>,
+    extra_dirs: &[(PathBuf, String)],
+    name: &str,
+    raw_args: &str,
+) -> Result<String, String> {
+    let all = discover_with_extra(user_dir, project_dir, extra_dirs);
     let tpl = all
         .into_iter()
         .find(|t| t.info.name.eq_ignore_ascii_case(name.trim()))

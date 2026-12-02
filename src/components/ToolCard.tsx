@@ -316,6 +316,8 @@ export function sealOf(tool: ToolItem): string {
       return "技";
     case "install_skill":
       return "习";
+    case "install_plugin":
+      return "宝";
     case "add_mcp_server":
       return "纳";
     case "document_runtime":
@@ -523,6 +525,16 @@ function describe(tool: ToolItem): { verb: string; target: string; outcome: stri
         target: text("path") ? `${text("source")}  ${text("path")}` : text("source"),
         outcome: waiting || (result!.isError ? "没装成" : `「${meta?.skill ?? ""}」装给${meta?.scope === "user" ? "所有分身" : "这处洞府"}`),
       };
+    case "install_plugin":
+      return {
+        verb: "收入灵宝",
+        target: text("path") ? `${text("source")}  ${text("path")}` : text("source"),
+        outcome:
+          waiting ||
+          (result!.isError
+            ? "没装成"
+            : `「${meta?.display_name ?? meta?.plugin ?? ""}」装给${meta?.scope === "project" ? "这处洞府" : "所有分身"}`),
+      };
     case "document_runtime":
       return {
         verb: tool.input.install === true ? "备置文房" : "查看文房",
@@ -612,9 +624,17 @@ export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family 
     const started = tool.agents?.[at];
     const live = started && family.sessions.find((session) => session.id === started.session);
     const reason = ended[at]?.reason;
+    const persona = started?.agent || ended[at]?.agent || text(task.agent);
     const state =
       live?.status === "waiting_approval" ? "await" : live?.status === "running" || (started && !tool.result && !live) ? "busy" : reason === "completed" ? "done" : reason || !started ? (tool.result ? "failed" : "pending") : "done";
-    return { name: started?.name ?? (text(task.name) || `子分身 ${at + 1}`), task: text(task.task), readOnly: task.read_only === true, session: started?.session, state };
+    return {
+      name: started?.name ?? (text(task.name) || `子分身 ${at + 1}`),
+      persona,
+      task: text(task.task),
+      readOnly: task.read_only === true,
+      session: started?.session,
+      state,
+    };
   });
   const STATES: Record<string, string> = { await: "候旨", busy: "运功中", done: "已回报", failed: "没办成", pending: "待出发" };
   const count = (state: string) => agents.filter((agent) => agent.state === state).length;
@@ -645,6 +665,7 @@ export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family 
               <button type="button" className="agent" disabled={!agent.session} title={agent.session ? "去看这个子分身做了什么" : undefined} onClick={() => agent.session && family.onOpen(agent.session)}>
                 <span className={`chip ${agent.state}`}>{STATES[agent.state]}</span>
                 <span className="agent-name">{agent.name}</span>
+                {agent.persona && <span className="chip kin">@{agent.persona}</span>}
                 {agent.readOnly && <span className="chip kin">只读</span>}
                 <span className="agent-task">{agent.task}</span>
               </button>
@@ -865,6 +886,11 @@ const ASK: Record<string, { title: string; note: string; always: string }> = {
   install_skill: {
     title: "分身要装一部秘籍，请本尊定夺",
     note: "秘籍是一份做事说明，装上以后分身遇到对得上的事会照着做；里面也可能带着脚本。下面是从哪里装、装到哪里：.odg/skills 只对这处洞府生效，~/.odg/skills 对所有分身生效。从网上的仓库装时会先下载下来。无论哪种禁制，每次都要请示。",
+    always: "",
+  },
+  install_plugin: {
+    title: "分身要装一件灵宝（插件包），请本尊定夺",
+    note: "灵宝可一并包含 MCP 法器、秘籍、洞府规矩与专属子分身。准了之后会装入对应目录并连接其中的法器。下面列出了来源、目标位置及内含组件，无论哪种禁制，每次都要请示。",
     always: "",
   },
   install_runtime: {

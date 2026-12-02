@@ -134,6 +134,63 @@ export function localizeSkillError(raw: unknown, locale: Locale = getCurrentLoca
 }
 
 /**
+ * Render plugin installation / manifest validation errors via structured `ERR_PLUGIN_*` codes and `i18n` dictionaries.
+ */
+export function localizePluginError(raw: unknown, locale: Locale = getCurrentLocale()): LocalizedSkillError {
+  const parsed = parseBackendError(raw);
+  const { code, params, message } = parsed;
+
+  switch (code) {
+    case "ERR_PLUGIN_EXISTS":
+      return { text: formatMessage(locale, "err.pluginExists"), replace: true };
+    case "ERR_PLUGIN_SUBFOLDERS": {
+      let listRaw = params.choices ?? params.subdirs ?? "";
+      if (!listRaw && message) {
+        const colonIdx = message.indexOf(":");
+        if (colonIdx >= 0) {
+          const afterColon = message.slice(colonIdx + 1);
+          const dotIdx = afterColon.indexOf(". ");
+          listRaw = (dotIdx >= 0 ? afterColon.slice(0, dotIdx) : afterColon).trim();
+        } else {
+          listRaw = message;
+        }
+      }
+      const choices = listRaw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return {
+        text: formatMessage(locale, "err.pluginSubdirs"),
+        ...(choices.length > 0 ? { choices } : {}),
+      };
+    }
+    case "ERR_PLUGIN_NOT_FOUND":
+      return { text: formatMessage(locale, "err.pluginNotFound") };
+    case "ERR_PLUGIN_INVALID_SOURCE":
+      return { text: formatMessage(locale, "err.skillInvalidSource") };
+    case "ERR_PLUGIN_PATH_ESCAPE":
+      return { text: formatMessage(locale, "err.skillPathEscape") };
+    case "ERR_PLUGIN_INVALID_MANIFEST":
+      return { text: formatMessage(locale, "err.pluginInvalidManifest", { detail: params.detail || message }) };
+    case "ERR_PLUGIN_INVALID_NAME":
+      return { text: formatMessage(locale, "err.pluginInvalidName") };
+    case "ERR_PLUGIN_TOO_LARGE":
+      return { text: formatMessage(locale, "err.pluginTooLarge") };
+    case "ERR_GIT_MISSING":
+    case "ERR_PLUGIN_GIT_MISSING":
+      return { text: formatMessage(locale, "err.gitMissing") };
+    case "ERR_GIT_CLONE_FAILED":
+    case "ERR_PLUGIN_CLONE_FAILED":
+      return { text: formatMessage(locale, "err.gitCloneFailed", { detail: params.detail || message }) };
+    case "ERR_GIT_TIMEOUT":
+    case "ERR_PLUGIN_CLONE_TIMEOUT":
+      return { text: formatMessage(locale, "err.gitTimeout") };
+    default:
+      return { text: message || String(raw) };
+  }
+}
+
+/**
  * Localize any general backend IPC error string/object for global banners (`[ERR_WORKTREE_BUSY]`, `ERR_SKILL_*`, etc.),
  * falling back cleanly to the human-readable message body without raw `[ERR_*]` noise.
  */
@@ -154,6 +211,9 @@ export function localizeBackendError(raw: unknown, locale: Locale = getCurrentLo
   }
   if (parsed.code === "ERR_UPDATE_FAILED") {
     return formatMessage(locale, "err.updateFailed", { detail: parsed.params.detail || parsed.message });
+  }
+  if (parsed.code.startsWith("ERR_PLUGIN_")) {
+    return localizePluginError(raw, locale).text;
   }
   return localizeSkillError(raw, locale).text;
 }

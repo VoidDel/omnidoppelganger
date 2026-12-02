@@ -3589,3 +3589,151 @@ async fn zhipu_search_quota_1113_falls_back_to_provider_search() {
     assert!(tool_events[1].1);
     assert!(tool_events[1].2.contains("1701"), "{}", tool_events[1].2);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn install_plugin_asks_even_in_bypass_and_activates_rules_skills_and_named_subagent() {
+    let ext_holder = tempfile::tempdir().unwrap();
+    let ext_plugin = ext_holder.path().join("ext-plugin");
+    let mut fixture = fixture(ScriptedLlm::new(
+        vec![
+            calls(&[(
+                "p1",
+                "install_plugin",
+                json!({ "source": ext_plugin.to_string_lossy(), "scope": "user" }),
+            )]),
+            calls(&[
+                ("s1", "load_skill", json!({ "name": "photo-to-3d-cad" })),
+                (
+                    "d1",
+                    "delegate",
+                    json!({
+                        "tasks": [{
+                            "name": "3D 产线建模",
+                            "agent": "cad-engineer",
+                            "task": "Build station 01"
+                        }]
+                    }),
+                ),
+            ]),
+            // Child subagent (`cad-engineer`) reply:
+            says("Station 01 built with zero interference."),
+            // Main agent final reply:
+            says("All done."),
+        ],
+        None,
+    ));
+
+    // Prepare an external Antigravity-format plugin directory outside the workspace.
+    std::fs::create_dir_all(ext_plugin.join("skills/photo-to-3d-cad")).unwrap();
+    std::fs::create_dir_all(ext_plugin.join("rules")).unwrap();
+    std::fs::create_dir_all(ext_plugin.join("agents")).unwrap();
+    std::fs::write(
+        ext_plugin.join("plugin.json"),
+        serde_json::to_string_pretty(&json!({
+            "name": "solidworks-cad-suite",
+            "displayName": "SolidWorks CAD Suite",
+            "version": "1.2.0",
+            "description": "3D/2D SolidWorks automation",
+            "disabled": true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        ext_plugin.join("skills/photo-to-3d-cad/SKILL.md"),
+        "---\nname: photo-to-3d-cad\ndescription: Build 3D CAD assemblies\n---\nUse SubAssetMounts for standard parts.",
+    )
+    .unwrap();
+    std::fs::write(
+        ext_plugin.join("rules/AGENTS.md"),
+        "Always run sw_validate_3d_spec before building.",
+    )
+    .unwrap();
+    std::fs::write(
+        ext_plugin.join("agents/cad-engineer.md"),
+        "---\nname: cad-engineer\ndescription: SolidWorks 3D/2D CAD engineer\nsubagent: true\ntools: [read_file, search]\n---\nYou are the dedicated SolidWorks CAD engineer.",
+    )
+    .unwrap();
+
+    let home_dir = fixture._home.path().to_path_buf();
+    let plugin_settings: Arc<std::sync::Mutex<std::collections::BTreeMap<String, crate::plugins::PluginConfig>>> =
+        Arc::default();
+    let settings_for_src = plugin_settings.clone();
+    fixture.session.set_plugin_source(Arc::new(move || {
+        Some(crate::plugins::PluginStateSnapshot {
+            home: home_dir.clone(),
+            settings: settings_for_src.lock().unwrap().clone(),
+        })
+    }));
+    let settings_for_enabler = plugin_settings.clone();
+    fixture.session.set_plugin_enabler(Arc::new(move |plugin_name| {
+        settings_for_enabler
+            .lock()
+            .unwrap()
+            .entry(plugin_name.to_string())
+            .or_default()
+            .enabled = Some(true);
+    }));
+    fixture.session.set_mode(Mode::Bypass);
+    fixture
+        .session
+        .send("Install the CAD plugin and build station 01.".into());
+
+    // Even in Bypass mode, `install_plugin` MUST pause for user approval!
+    let approval_id = loop {
+        if let UiEvent::Log { envelope, .. } = fixture.events.recv().await.unwrap()
+            && let Event::ApprovalRequested {
+                tool_use_id,
+                reason,
+                detail,
+                ..
+            } = envelope.event
+        {
+            assert_eq!(reason, "install_plugin");
+            assert!(
+                detail.contains("solidworks-cad-suite")
+                    && detail.contains("photo-to-3d-cad")
+                    && detail.contains("cad-engineer"),
+                "{detail}"
+            );
+            break tool_use_id;
+        }
+    };
+    fixture.session.resolve_approval(&approval_id, Decision::AllowOnce);
+    fixture.session.wait_idle().await;
+
+    let requests = fixture.llm.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    // Step 2 of main agent already sees `<plugin-rules>` and `<subagents>` in system prompt!
+    assert!(requests[1].system.contains("Always run sw_validate_3d_spec"));
+    assert!(requests[1].system.contains("`cad-engineer`"));
+    // Request 3 is the `cad-engineer` child subagent: it receives `<subagent-persona name="cad-engineer">`
+    // and its `tools: [read_file, search]` allowlist withholds mutating tools such as `write_file`!
+    assert!(
+        requests[2].system.contains("<subagent-persona name=\"cad-engineer\">")
+            && requests[2]
+                .system
+                .contains("You are the dedicated SolidWorks CAD engineer."),
+        "{}",
+        requests[2].system
+    );
+    let sub_tool_names: Vec<&str> = requests[2].tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(sub_tool_names.contains(&"read_file"));
+    assert!(sub_tool_names.contains(&"search"));
+    assert!(!sub_tool_names.contains(&"write_file"), "{sub_tool_names:?}");
+    assert!(!sub_tool_names.contains(&"run_command"), "{sub_tool_names:?}");
+
+    let subagent_event = fixture
+        .session
+        .snapshot()
+        .into_iter()
+        .find_map(|env| match env.event {
+            Event::SubagentStarted { agent, name, .. } => Some((name, agent)),
+            _ => None,
+        })
+        .expect("SubagentStarted logged");
+    assert_eq!(
+        subagent_event,
+        ("3D 产线建模".to_string(), Some("cad-engineer".to_string()))
+    );
+}

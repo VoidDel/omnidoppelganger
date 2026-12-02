@@ -95,7 +95,7 @@ fn command_detail(command: &str, input: &Value, workspace: &Path) -> String {
 /// [`crate::sandbox`]. A command that asks to run unconfined is the user's to
 /// decide each time, whatever the mode and whatever was allowed before.
 pub fn check_in(mode: Mode, tool: &str, input: &Value, workspace: &Path, sandboxed: bool) -> Verdict {
-    if let Some(verdict) = installing(mode, tool, input) {
+    if let Some(verdict) = installing(mode, tool, input, workspace) {
         return verdict;
     }
     if mode == Mode::Bypass {
@@ -113,11 +113,10 @@ pub fn check_in(mode: Mode, tool: &str, input: &Value, workspace: &Path, sandbox
 }
 
 /// What the agent installs adds to what every later turn can do: a skill's
-/// instructions, which it will follow, or an MCP server, a program it can
-/// have run. So it is the user's to decide each time, whatever the mode, and
-/// in plan mode it is not done. The user is shown all of it: where a skill
-/// comes from and where it goes, and the whole of a server's entry.
-fn installing(mode: Mode, tool: &str, input: &Value) -> Option<Verdict> {
+/// instructions, which it will follow, an MCP server, a program it can have
+/// run, or a plugin bundle combining all of them. So it is the user's to decide
+/// each time, whatever the mode, and in plan mode it is not done.
+fn installing(mode: Mode, tool: &str, input: &Value, workspace: &Path) -> Option<Verdict> {
     let detail = match tool {
         "install_skill" => {
             let path = input["path"]
@@ -131,6 +130,16 @@ fn installing(mode: Mode, tool: &str, input: &Value) -> Option<Verdict> {
                 ".odg/skills"
             };
             format!("{}{path}\n→ {into}", input["source"].as_str().unwrap_or_default())
+        }
+        "install_plugin" => {
+            let source = input["source"].as_str().unwrap_or_default();
+            let within = input["path"].as_str().map(str::trim).filter(|p| !p.is_empty());
+            let into = if input["scope"] == "project" {
+                ".odg/plugins"
+            } else {
+                "~/.odg/plugins"
+            };
+            crate::plugins::approval_detail(workspace, source, within, into)
         }
         // Only a server the app can download is installed by it; for the others the tool only says how.
         "language_server" if input["install"] == true => {
@@ -172,6 +181,7 @@ fn installing(mode: Mode, tool: &str, input: &Value) -> Option<Verdict> {
     }
     let reason = match tool {
         "install_skill" => "install_skill",
+        "install_plugin" => "install_plugin",
         "document_runtime" => "install_runtime",
         "language_server" => "install_lsp",
         _ => "add_mcp_server",
@@ -184,7 +194,7 @@ fn installing(mode: Mode, tool: &str, input: &Value) -> Option<Verdict> {
 }
 
 pub fn check(mode: Mode, tool: &str, input: &Value, workspace: &Path) -> Verdict {
-    if let Some(verdict) = installing(mode, tool, input) {
+    if let Some(verdict) = installing(mode, tool, input, workspace) {
         return verdict;
     }
     if mode == Mode::Bypass {
@@ -553,6 +563,24 @@ mod tests {
         );
         assert_eq!(
             reason(check_in(Mode::Plan, "add_mcp_server", &server, workspace, false)),
+            Some("refused")
+        );
+        let plugin =
+            json!({ "source": "https://github.com/example/cad-suite", "path": "plugins/cad", "scope": "user" });
+        for mode in [Mode::Manual, Mode::Edit, Mode::Auto, Mode::Bypass] {
+            let asked = check_in(mode, "install_plugin", &plugin, workspace, false);
+            assert_eq!(
+                asked,
+                Verdict::Ask {
+                    reason: "install_plugin",
+                    detail: "https://github.com/example/cad-suite  (plugins/cad)\n→ ~/.odg/plugins".into(),
+                    grant: None
+                },
+                "{mode:?}"
+            );
+        }
+        assert_eq!(
+            reason(check_in(Mode::Plan, "install_plugin", &plugin, workspace, false)),
             Some("refused")
         );
         let project = check_in(

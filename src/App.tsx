@@ -192,8 +192,27 @@ export default function App() {
   }, [dispatch, fail]);
   const toSettings = useCallback(() => (refreshSettings(), dispatch({ type: "page", page: "settings" })), [refreshSettings, dispatch]);
   const toMemory = useCallback(() => (setSettingsTab("memory"), refreshSettings(), dispatch({ type: "page", page: "settings" })), [refreshSettings, dispatch]);
+  const toPlugins = useCallback(() => (setSettingsTab("plugins"), refreshSettings(), dispatch({ type: "page", page: "settings" })), [refreshSettings, dispatch]);
   const toMcp = useCallback(() => (setSettingsTab("mcp"), refreshSettings(), dispatch({ type: "page", page: "settings" })), [refreshSettings, dispatch]);
   const toSkills = useCallback(() => (setSettingsTab("skills"), refreshSettings(), dispatch({ type: "page", page: "settings" })), [refreshSettings, dispatch]);
+  const usePluginPrompt = useCallback(
+    (prompt: string) => {
+      if (active) {
+        dispatch({ type: "page", page: "chat" });
+        if (wb.showWorkbench) wb.setInWorkbench(false);
+        ctl.setSeed({ id: Date.now(), text: prompt });
+        return;
+      }
+      api.startChat().then(
+        (view) => {
+          ctl.open(view.id);
+          ctl.setSeed({ id: Date.now(), text: prompt });
+        },
+        fail,
+      );
+    },
+    [active, dispatch, wb.showWorkbench, wb.setInWorkbench, ctl.setSeed, ctl.open, fail],
+  );
   const showSidebarTab = useCallback(
     (tab: SidebarTab) => {
       if (tab === "files") {
@@ -230,6 +249,7 @@ export default function App() {
     startReplay: () => setReplay({ at: 0, playing: true, speed: 1 }),
     toMcp,
     toSkills,
+    toPlugins,
     toMemory,
     toSchedules,
     toSettings,
@@ -333,6 +353,8 @@ export default function App() {
               schedules={state.schedules}
               sessions={state.sessions}
               active={active}
+              isProjectSession={isProjectSession}
+              onUsePrompt={usePluginPrompt}
               saved={saved}
               scheduled={scheduled}
               refreshSettings={refreshSettings}
@@ -421,7 +443,7 @@ export default function App() {
             <Jump
               mode={jumping}
               sessions={state.sessions}
-              acts={buildJumpActs({ isProjectSession, active, goHome: ctl.goHome, create: ctl.create, chat: ctl.chat, openLeftTab: showSidebarTab, summonAside, summonTerminal, toSkills, toMcp, toSchedules, toSettings }, locale)}
+              acts={buildJumpActs({ isProjectSession, active, goHome: ctl.goHome, create: ctl.create, chat: ctl.chat, openLeftTab: showSidebarTab, summonAside, summonTerminal, toPlugins, toSkills, toMcp, toSchedules, toSettings }, locale)}
               onOpen={ctl.open}
               onSearch={api.searchSessions}
               onSearchFiles={isProjectSession && activeId ? (q) => api.searchWorkspaceFiles(activeId, q, 60) : undefined}

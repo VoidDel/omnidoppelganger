@@ -21,6 +21,9 @@ fn context() -> (tempfile::TempDir, ToolContext) {
         lsp: None,
         can_install_lsp: true,
         memory_root: None,
+        user_plugins: None,
+        enable_plugin: None,
+        trusted_workspace: None,
     };
     (directory, context)
 }
@@ -1804,10 +1807,10 @@ async fn run_command_respects_cwd_and_rejects_missing_or_non_directory_cwd() {
 }
 
 #[test]
-fn delegate_tasks_parses_read_only_flag() {
+fn delegate_tasks_parses_read_only_flag_and_agent_persona() {
     let parsed = delegate_tasks(&json!({ "tasks": [
         { "name": "audit", "task": "Inspect auth.", "read_only": true },
-        { "name": "fix", "task": "Patch parser." },
+        { "name": "fix", "task": "Patch parser.", "agent": "cad-engineer" },
     ] }))
     .unwrap();
     assert_eq!(
@@ -1816,11 +1819,13 @@ fn delegate_tasks_parses_read_only_flag() {
             DelegateTask {
                 name: "audit".into(),
                 task: "Inspect auth.".into(),
+                agent: None,
                 read_only: true
             },
             DelegateTask {
                 name: "fix".into(),
                 task: "Patch parser.".into(),
+                agent: Some("cad-engineer".into()),
                 read_only: false
             },
         ]

@@ -177,6 +177,14 @@ struct Inner<L: Llm> {
     /// Cached `<user-memory>` prompt text, refreshed on session setup and after `save_memory` / `delete_memory`
     /// so the system prompt prefix remains stable for prompt caching across turns.
     cached_memory_prompt: Mutex<Option<String>>,
+    /// Source returning `$ODG_HOME` and user `Settings.plugins` overrides.
+    plugins: Mutex<Option<crate::plugins::PluginSource>>,
+    /// Callback persisting `enabled = Some(true)` when `install_plugin` installs a bundle with `disabled: true`.
+    plugin_enabler: Mutex<Option<crate::plugins::PluginEnabler>>,
+    /// Cached `<plugin-rules>` + `<subagents>` prompt text, refreshed at session setup, turn start, and `install_plugin`.
+    cached_plugins_prompt: Mutex<Option<String>>,
+    /// Specialized subagent persona loaded when spawned via `delegate` with `agent: "<name>"`.
+    persona: Option<crate::plugins::SubagentPersona>,
     /// Minimal Git subdirectories (`worktrees/<name>`, `objects`, `refs`, `logs`) and common `.git`
     /// directory for this workspace, found when a command is first confined.
     git_sandbox_dirs: std::sync::OnceLock<(Vec<PathBuf>, Option<PathBuf>)>,
@@ -283,6 +291,11 @@ pub fn untrusted_project_resources(workspace: &std::path::Path) -> Vec<String> {
             found.push(format!(".odg/prompts（{count} 个模板）"));
         }
     }
+    for plugin_cfg in crate::plugins::detect_untrusted_workspace_plugins(workspace) {
+        if !found.contains(&plugin_cfg) {
+            found.push(plugin_cfg);
+        }
+    }
     for cli_cfg in crate::cli_agents::detect_untrusted_cli_configs(workspace) {
         if !found.contains(&cli_cfg) {
             found.push(cli_cfg);
@@ -302,7 +315,7 @@ impl<L: Llm> Session<L> {
         events: UnboundedSender<UiEvent>,
         runtime: tokio::runtime::Handle,
     ) -> std::io::Result<Self> {
-        Self::new_with_read_only(log, llm, tuning, services, events, runtime, false, None)
+        Self::new_with_read_only(log, llm, tuning, services, events, runtime, false, None, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -315,6 +328,7 @@ impl<L: Llm> Session<L> {
         runtime: tokio::runtime::Handle,
         read_only: bool,
         root_user_messages: Option<RootUserMessages>,
+        persona: Option<crate::plugins::SubagentPersona>,
     ) -> std::io::Result<Self> {
         log.repair_tail()?;
         let (workspace, provider, model) = log.header();
@@ -367,6 +381,10 @@ impl<L: Llm> Session<L> {
                 lsp,
                 memory: Mutex::new(None),
                 cached_memory_prompt: Mutex::new(None),
+                plugins: Mutex::new(None),
+                plugin_enabler: Mutex::new(None),
+                cached_plugins_prompt: Mutex::new(None),
+                persona,
                 git_sandbox_dirs: std::sync::OnceLock::new(),
                 chatting,
                 read_only,
@@ -413,6 +431,17 @@ impl<L: Llm> Session<L> {
     pub fn set_memory_source(&self, source: crate::memory::MemorySource) {
         *self.inner.memory.lock_unpoisoned() = Some(source);
         self.inner.refresh_memory_prompt();
+    }
+
+    /// Attach a plugin state source (`$ODG_HOME` + `Settings.plugins`) and load the initial plugin rules/subagents snapshot.
+    pub fn set_plugin_source(&self, source: crate::plugins::PluginSource) {
+        *self.inner.plugins.lock_unpoisoned() = Some(source);
+        self.inner.refresh_plugins_prompt();
+    }
+
+    /// Attach a callback persisting `enabled = Some(true)` when `install_plugin` installs a bundle whose manifest sets `disabled: true`.
+    pub fn set_plugin_enabler(&self, enabler: crate::plugins::PluginEnabler) {
+        *self.inner.plugin_enabler.lock_unpoisoned() = Some(enabler);
     }
 
     /// Whether this session's workspace is trusted to load project-local instructions (`AGENTS.md` / `CLAUDE.md`)
@@ -1102,6 +1131,7 @@ impl<L: Llm> Inner<L> {
             (None, false) => Origin::User,
         };
         let memory_prompt = self.cached_memory_prompt.lock_unpoisoned().clone();
+        let plugins_prompt = self.cached_plugins_prompt.lock_unpoisoned().clone();
         prompts::build_system_prompt(
             &self.workspace,
             instructions(log.events()),
@@ -1110,6 +1140,8 @@ impl<L: Llm> Inner<L> {
             self.chatting,
             self.read_only,
             memory_prompt.as_deref(),
+            plugins_prompt.as_deref(),
+            self.persona.as_ref(),
         )
     }
 
@@ -1135,12 +1167,48 @@ impl<L: Llm> Inner<L> {
         self.chatting || self.kept.is_trusted_workspace(&self.granted_in)
     }
 
+    fn trusted_grant_root(&self) -> Option<PathBuf> {
+        (!self.chatting && self.is_project_trusted()).then(|| self.workspace.clone())
+    }
+
+    pub(super) fn discovered_plugins(&self) -> Vec<crate::plugins::DiscoveredPlugin> {
+        let snap = self.plugins.lock_unpoisoned().clone().and_then(|src| src());
+        let trusted_ws = (!self.chatting && self.is_project_trusted()).then_some(self.workspace.as_path());
+        match snap {
+            Some(snap) => crate::plugins::discover(Some(&snap.home), trusted_ws, &snap.settings),
+            None if trusted_ws.is_some() => crate::plugins::discover(None, trusted_ws, &Default::default()),
+            None => Vec::new(),
+        }
+    }
+
+    fn user_plugins_dir(&self) -> Option<PathBuf> {
+        if let Some(snap) = self.plugins.lock_unpoisoned().clone().and_then(|src| src()) {
+            return Some(crate::plugins::user_plugins_dir(&snap.home));
+        }
+        self.user_skills
+            .as_ref()
+            .and_then(|skills_dir| skills_dir.parent().map(crate::plugins::user_plugins_dir))
+    }
+
     fn active_skill_roots(&self) -> Vec<PathBuf> {
-        let mut roots: Vec<PathBuf> = self.user_skills.iter().cloned().collect();
+        let mut roots = crate::plugins::active_skill_roots(&self.discovered_plugins());
+        roots.extend(self.user_skills.iter().cloned());
         if self.is_project_trusted() {
+            let agents_skills = self.workspace.join(".agents").join("skills");
+            if agents_skills.is_dir() {
+                roots.push(agents_skills);
+            }
             roots.push(self.workspace.join(".odg").join("skills"));
         }
         roots
+    }
+
+    /// Reload cached `<plugin-rules>` and `<subagents>` prompt sections from active plugins.
+    fn refresh_plugins_prompt(&self) {
+        let discovered = self.discovered_plugins();
+        let next =
+            crate::plugins::format_for_prompt(&discovered, self.parent.is_some(), self.chatting, self.aside.is_some());
+        *self.cached_plugins_prompt.lock_unpoisoned() = next;
     }
 
     /// Log the project's instructions when they are new, changed, or gone
@@ -1201,6 +1269,9 @@ impl<L: Llm> Inner<L> {
             lsp: self.lsp.clone(),
             can_install_lsp: self.parent.is_none() && self.aside.is_none() && !self.read_only && !self.chatting,
             memory_root: self.memory_root(),
+            user_plugins: self.user_plugins_dir(),
+            enable_plugin: self.plugin_enabler.lock_unpoisoned().clone(),
+            trusted_workspace: self.trusted_grant_root(),
         }
     }
 
@@ -1274,6 +1345,7 @@ impl<L: Llm> Inner<L> {
                 | tools::ASK_USER
                 | tools::PRESENT_PLAN
                 | "install_skill"
+                | "install_plugin"
                 | "add_mcp_server"
                 | "language_server"
                 | "document_runtime"
@@ -1299,7 +1371,13 @@ impl<L: Llm> Inner<L> {
         tools::edits_files(name)
             || matches!(
                 name,
-                "generate_image" | "command_input" | "command_output" | "stop_command"
+                "generate_image"
+                    | "install_plugin"
+                    | "install_skill"
+                    | "add_mcp_server"
+                    | "command_input"
+                    | "command_output"
+                    | "stop_command"
             )
     }
 
@@ -1346,6 +1424,19 @@ impl<L: Llm> Inner<L> {
         None
     }
 
+    fn persona_tool_refusal(&self, name: &str) -> Option<String> {
+        let persona = self.persona.as_ref()?;
+        if persona.allows_tool(name) {
+            None
+        } else {
+            Some(format!(
+                "Subagent persona `{}` restricts available tools to [{}] and cannot use `{name}`.",
+                persona.name,
+                persona.tools.join(", ")
+            ))
+        }
+    }
+
     /// The tools of the next request: the built-in ones, then those of the MCP servers connected right now.
     fn tool_specs(&self) -> Vec<Value> {
         let mut specs = tools::specs();
@@ -1374,17 +1465,27 @@ impl<L: Llm> Inner<L> {
             specs.extend(tools::memory_specs());
         }
         if let Some(hub) = &self.mcp {
+            let trusted_root = self.trusted_grant_root();
             if !self.read_only {
-                specs.extend(hub.specs());
+                specs.extend(hub.specs_for(trusted_root.as_deref()));
             }
             // What servers offer to be read, while one does.
-            let servers: Vec<String> = hub.resource_servers().into_iter().map(|(name, _)| name).collect();
+            let servers: Vec<String> = hub
+                .resource_servers_for(trusted_root.as_deref())
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
             if !servers.is_empty() {
                 specs.extend(tools::mcp_resource_specs(&servers));
             }
         }
         if self.parent.is_some() {
             specs.retain(|spec| !spec["name"].as_str().is_some_and(Self::withheld_from_subagent));
+        }
+        if let Some(persona) = &self.persona
+            && !persona.tools.is_empty()
+        {
+            specs.retain(|spec| spec["name"].as_str().is_some_and(|n| persona.allows_tool(n)));
         }
         if self.read_only {
             specs.retain(|spec| !spec["name"].as_str().is_some_and(Self::withheld_from_read_only));
@@ -1501,6 +1602,7 @@ impl<L: Llm> Inner<L> {
         let cli_text = cli_kind.is_some().then(|| text.clone());
         let cli_images = if cli_kind.is_some() { images.clone() } else { Vec::new() };
         let cli_files = if cli_kind.is_some() { files.clone() } else { Vec::new() };
+        self.refresh_plugins_prompt();
         let opened = self
             .append(Event::TurnStart { turn })
             .and_then(|()| self.brief_before_message())
@@ -1546,7 +1648,12 @@ impl<L: Llm> Inner<L> {
                         Some(&self.workspace),
                         can_read_external,
                     );
-                    let parts: Vec<String> = [aside_brief, handoff_brief, skills_brief]
+                    let plugins_brief = if conv.is_none() {
+                        self.cached_plugins_prompt.lock_unpoisoned().clone()
+                    } else {
+                        None
+                    };
+                    let parts: Vec<String> = [aside_brief, handoff_brief, plugins_brief, skills_brief]
                         .into_iter()
                         .flatten()
                         .collect();
@@ -1566,6 +1673,11 @@ impl<L: Llm> Inner<L> {
                         let tuning = self.tuning();
                         let mut extra_dirs: Vec<PathBuf> =
                             self.active_skill_roots().into_iter().filter(|d| d.is_dir()).collect();
+                        for bundle_dir in crate::plugins::active_bundle_dirs(&self.discovered_plugins()) {
+                            if !extra_dirs.iter().any(|existing| existing == &bundle_dir) {
+                                extra_dirs.push(bundle_dir);
+                            }
+                        }
                         for file in &cli_files {
                             let p = std::path::Path::new(&file.path);
                             if !p.starts_with(&self.workspace)
@@ -1576,11 +1688,11 @@ impl<L: Llm> Inner<L> {
                                 extra_dirs.push(dir.to_path_buf());
                             }
                         }
+                        let trusted_root = self.trusted_grant_root();
                         let mcp_servers = self
                             .mcp
                             .as_ref()
-                            .and_then(|hub| crate::mcp::parse_config(&hub.config_text()).ok())
-                            .map(|all| all.into_iter().filter(|(_, cfg)| !cfg.disabled).collect())
+                            .map(|hub| hub.active_configs_for(trusted_root.as_deref()))
                             .unwrap_or_default();
                         let workspace_trusted = self.is_project_trusted();
                         let params = crate::cli_agents::TurnParams {
@@ -1853,6 +1965,16 @@ impl<L: Llm> Inner<L> {
                     )?;
                     continue;
                 }
+                if let Some(message) = self.persona_tool_refusal(&name) {
+                    self.tool_result(
+                        &id,
+                        &name,
+                        message,
+                        true,
+                        json!({ "refused": true, "refusal": "persona_tools" }),
+                    )?;
+                    continue;
+                }
                 let mode = self.mode();
                 let mut verdict = policy::check_in(mode, &name, &input, &self.workspace, self.sandboxed());
                 // Input to a job is shown with the command it goes to, which only the session's jobs know.
@@ -2061,6 +2183,10 @@ impl<L: Llm> Inner<L> {
                         let out = tools::execute(&name, &input, &self.tool_context(cancel)).await;
                         if matches!(name.as_str(), "save_memory" | "delete_memory") && !out.is_error {
                             self.refresh_memory_prompt();
+                        }
+                        if name == "install_plugin" && !out.is_error {
+                            self.refresh_plugins_prompt();
+                            let _ = self.refresh_skills();
                         }
                         out
                     }

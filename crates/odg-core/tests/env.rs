@@ -93,6 +93,9 @@ fn shell_command_strips_provider_api_keys_from_child_env() {
         lsp: None,
         can_install_lsp: false,
         memory_root: None,
+        user_plugins: None,
+        enable_plugin: None,
+        trusted_workspace: None,
     };
 
     let rt = tokio::runtime::Builder::new_current_thread()

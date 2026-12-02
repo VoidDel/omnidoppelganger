@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { isModelFree, normalizeListedModel } from "../components/Pickers";
 import { initTaskPrompt, reviewTaskPrompt, useSlashCommands } from "../hooks/useSlashCommands";
 import { forwarded } from "../lib/aside";
-import { localizeBackendError, localizeSkillError, parseBackendError } from "../lib/errorCode";
+import { localizeBackendError, localizePluginError, localizeSkillError, parseBackendError } from "../lib/errorCode";
 import { makeMockSessionItem } from "../test/mockApi";
 import { en } from "./en";
 import { formatMessage, I18nProvider, setCurrentLocale, useI18n } from "./index";
@@ -103,6 +103,9 @@ describe("Compile-time strong i18n dictionaries & decoupling contracts (P2-13)",
     expect(byName.get("git")?.aliases).toEqual(["版本", "仓库"]);
     expect(byName.get("terminal")?.aliases).toEqual(["终端", "命令行"]);
     expect(byName.get("init")?.aliases).toEqual(["立规矩", "规矩"]);
+    expect(byName.get("plugins")?.aliases).toEqual(["灵宝", "插件", "plugin"]);
+    expect(byName.get("plugins")?.label).toBe("Plugins");
+    expect(byName.get("plugins")?.hint).not.toMatch(/[\u4e00-\u9fff]/);
     expect(byName.get("usage")?.label).toBe("Usage");
     expect(byName.get("init")?.hint).not.toMatch(/[\u4e00-\u9fff]/);
     setCurrentLocale("zh-CN");
@@ -112,6 +115,22 @@ describe("Compile-time strong i18n dictionaries & decoupling contracts (P2-13)",
     expect(parseBackendError("[ERR_SKILL_EXISTS] Skill foo is already installed")).toMatchObject({
       code: "ERR_SKILL_EXISTS",
     });
+    expect(localizePluginError("[ERR_PLUGIN_EXISTS] duplicate", "zh-CN")).toEqual({
+      text: "灵宝目录里已经有同名的一件。",
+      replace: true,
+    });
+    expect(
+      localizePluginError(
+        "[ERR_PLUGIN_SUBFOLDERS] choices=plugins/solidworks-cad-suite,plugins/demo | No plugin.json at top.",
+        "en",
+      ),
+    ).toEqual({
+      text: "No plugin.json at the root, but plugins were found in subfolders — pick one to install:",
+      choices: ["plugins/solidworks-cad-suite", "plugins/demo"],
+    });
+    expect(localizeBackendError("[ERR_PLUGIN_NOT_FOUND] missing", "zh-plain")).toBe(
+      "该路径及其子目录中均未找到 plugin.json，不是有效的插件目录。",
+    );
     expect(localizeSkillError("[ERR_SKILL_EXISTS] duplicate", "en")).toEqual({
       text: "A skill with this name is already installed.",
       replace: true,
