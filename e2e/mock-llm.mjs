@@ -73,8 +73,19 @@ export async function startMock(script) {
         response.writeHead(404, { "content-type": "application/json" }).end(JSON.stringify({ type: "error", error: { type: "not_found_error", message: request.url } }));
         return;
       }
+      const parsed = JSON.parse(body);
+      // Background auto-title requests run asynchronously after turn 1; answer them with empty text so the
+      // scripted turn queue, session titles, and `requests` assertions stay deterministic.
+      if (JSON.stringify(parsed.system ?? "").includes("You generate concise, descriptive titles for chat sessions.")) {
+        response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        for (const event of events([{ text: "" }], 999)) {
+          response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+        }
+        response.end();
+        return;
+      }
       const index = requests.length;
-      requests.push({ headers: request.headers, body: JSON.parse(body) });
+      requests.push({ headers: request.headers, body: parsed });
       const reply = script[index];
       if (!reply) {
         // The app asked for more than the test scripted: fail loudly rather than hang.

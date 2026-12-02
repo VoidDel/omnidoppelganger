@@ -268,4 +268,23 @@ describe("sessionState reducer (P1-12)", () => {
     expect(state.sessions.find((s) => s.id === "B")?.title).toBe("拉取三项目代码");
     expect(state.events).toHaveLength(2);
   });
+
+  it("preserves latest subagent idle status when getSessionItem IPCs arrive after status events", () => {
+    let state: State = {
+      ...initial,
+      sessions: [makeItem("parent", { status: "running" })],
+      activeId: "parent",
+    };
+
+    // Subagent starts and finishes before its first getSessionItem IPC resolves.
+    state = reduce(state, { type: "event", event: { kind: "status", session_id: "sub-1", status: "running" } });
+    state = reduce(state, { type: "event", event: { kind: "status", session_id: "sub-1", status: "idle" } });
+
+    // Stale first IPC resolves with status: "running", followed by second IPC with status: "idle".
+    state = reduce(state, { type: "session", item: makeItem("sub-1", { parent: "parent", status: "running" }) });
+    expect(state.sessions.find((s) => s.id === "sub-1")?.status).toBe("idle");
+
+    state = reduce(state, { type: "session", item: makeItem("sub-1", { parent: "parent", status: "idle" }) });
+    expect(state.sessions.find((s) => s.id === "sub-1")?.status).toBe("idle");
+  });
 });

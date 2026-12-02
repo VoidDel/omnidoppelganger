@@ -44,6 +44,29 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            for window_config in &app.config().app.windows {
+                #[allow(unused_mut)]
+                let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), window_config)?;
+                // WebView2 150+ ignores `WEBVIEW2_*` environment variables when the host process runs elevated
+                // (such as `runneradmin` on GitHub Actions `windows-latest`), only honoring options passed
+                // directly through `CoreWebView2EnvironmentOptions` / `CreateCoreWebView2EnvironmentWithOptions`.
+                #[cfg(all(debug_assertions, windows))]
+                {
+                    if let Ok(folder) = std::env::var("WEBVIEW2_USER_DATA_FOLDER")
+                        && !folder.trim().is_empty()
+                    {
+                        builder = builder.data_directory(std::path::PathBuf::from(folder));
+                    }
+                    if let Ok(args) = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+                        && !args.trim().is_empty()
+                    {
+                        let combined = format!("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection {args}");
+                        builder = builder.additional_browser_args(&combined);
+                    }
+                }
+                builder.build()?;
+            }
+
             let home = settings::home();
             let win_state = Arc::new(window_state::WindowStateManager::new(&home));
             app.manage(win_state.clone());

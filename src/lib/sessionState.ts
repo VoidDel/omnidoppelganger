@@ -15,6 +15,8 @@ export interface State {
   buffer: BufferedEnvelope[];
   /** The last status the session being opened reported while it was being opened: newer than the view that comes back. */
   bufferedStatus: { sessionId: string; status: Status } | null;
+  /** Latest status observed from the ordered `session-event` stream per session, surviving out-of-order `getSessionItem` IPCs. */
+  liveStatuses?: Record<string, Status>;
   events: Envelope[];
   status: Status;
   /** Messages sent during a turn that the agent has not picked up yet. */
@@ -49,6 +51,7 @@ export const initial: State = {
   navSeq: 0,
   openingId: null,
   bufferedStatus: null,
+  liveStatuses: {},
   buffer: [],
   events: [],
   status: "idle",
@@ -92,7 +95,13 @@ export function appendLog(state: State, envelope: Envelope): State {
 export function reduce(state: State, action: Action): State {
   switch (action.type) {
     case "sessions":
-      return { ...state, sessions: action.sessions };
+      return {
+        ...state,
+        sessions: action.sessions.map((session) => {
+          const latest = state.liveStatuses?.[session.id];
+          return latest ? { ...session, status: latest } : session;
+        }),
+      };
     case "opening": {
       if (action.navSeq < state.navSeq) return state;
       return {
@@ -107,8 +116,9 @@ export function reduce(state: State, action: Action): State {
       const { events, abandoned_brief: _, ...view } = action.view;
       // A status reported while the view was on its way is at least as new as the view: a turn that ended
       // just after the view was taken would otherwise be shown as running for good.
-      const item: SessionItem =
-        state.bufferedStatus?.sessionId === view.id ? { ...view, status: state.bufferedStatus.status } : view;
+      const liveStatus =
+        state.bufferedStatus?.sessionId === view.id ? state.bufferedStatus.status : state.liveStatuses?.[view.id];
+      const item: SessionItem = liveStatus ? { ...view, status: liveStatus } : view;
       const sessions = state.sessions.some((session) => session.id === item.id)
         ? state.sessions.map((session) => (session.id === item.id ? item : session))
         : [item, ...state.sessions];
@@ -156,6 +166,9 @@ export function reduce(state: State, action: Action): State {
       const buffer = state.buffer.filter((b) => !removed.has(b.sessionId));
       const bufferedStatus =
         state.bufferedStatus && !removed.has(state.bufferedStatus.sessionId) ? state.bufferedStatus : null;
+      const liveStatuses = state.liveStatuses
+        ? Object.fromEntries(Object.entries(state.liveStatuses).filter(([id]) => !removed.has(id)))
+        : undefined;
       const navSeq = action.navSeq !== undefined && action.navSeq > state.navSeq ? action.navSeq : state.navSeq;
       return activeRemoved
         ? {
@@ -166,6 +179,7 @@ export function reduce(state: State, action: Action): State {
             openingId: openingRemoved ? null : state.openingId,
             buffer,
             bufferedStatus,
+            liveStatuses,
             events: [],
             queued: [],
             status: "idle",
@@ -177,16 +191,18 @@ export function reduce(state: State, action: Action): State {
             openingId: openingRemoved ? null : state.openingId,
             buffer,
             bufferedStatus,
+            liveStatuses,
           };
     }
     case "session": {
       if (action.item.aside !== null) return state;
+      const latest = state.liveStatuses?.[action.item.id];
       const exists = state.sessions.some((session) => session.id === action.item.id);
       const sessions = exists
         ? state.sessions.map((session) =>
-            session.id === action.item.id ? { ...action.item, status: session.status } : session,
+            session.id === action.item.id ? { ...action.item, status: latest ?? session.status } : session,
           )
-        : [action.item, ...state.sessions];
+        : [{ ...action.item, status: latest ?? action.item.status }, ...state.sessions];
       return { ...state, sessions };
     }
     case "event": {
@@ -211,6 +227,7 @@ export function reduce(state: State, action: Action): State {
             : { ...state, buffer: nextBuffer, sessions: nextSessions };
         return active ? appendLog(nextState, event.envelope) : nextState;
       }
+      const liveStatuses = { ...state.liveStatuses, [event.session_id]: event.status };
       const sessions = state.sessions.map((session) =>
         session.id === event.session_id ? { ...session, status: event.status } : session,
       );
@@ -218,12 +235,13 @@ export function reduce(state: State, action: Action): State {
         event.session_id === state.openingId
           ? { sessionId: event.session_id, status: event.status }
           : state.bufferedStatus;
-      if (!active) return { ...state, sessions, bufferedStatus };
+      if (!active) return { ...state, sessions, bufferedStatus, liveStatuses };
       const idle = event.status === "idle";
       return {
         ...state,
         sessions,
         bufferedStatus,
+        liveStatuses,
         status: event.status,
         queued: idle ? [] : state.queued,
       };

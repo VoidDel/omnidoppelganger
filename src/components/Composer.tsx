@@ -230,7 +230,7 @@ function useBoxHeight() {
 
 export function Composer(props: ComposerProps) {
   const uid = useId();
-  const inputId = `${uid}-input`;
+  const inputId = props.aside ? `${uid}-input` : "composer-input";
   const slashMenuId = `${uid}-slash-menu`;
   const atMenuId = `${uid}-at-menu`;
   const { locale, t } = useI18n();

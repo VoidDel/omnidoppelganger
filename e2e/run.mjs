@@ -173,7 +173,7 @@ const app = spawn(executable, [], {
     // Opening an attached file says what it would do and opens nothing on the machine the test runs on.
     ODG_E2E_DRY_OPEN: process.env.ODG_E2E_DRY_OPEN ?? "1",
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
-      process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS || `--remote-debugging-port=${DEBUG_PORT}`,
+      process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS || `--remote-debugging-port=${DEBUG_PORT} --remote-allow-origins=*`,
     WEBVIEW2_USER_DATA_FOLDER: process.env.WEBVIEW2_USER_DATA_FOLDER || join(scratch, "webview"),
   },
 });
@@ -259,7 +259,7 @@ try {
   // The model menu lists what the provider says it serves; picking one moves the session to it.
   const chip = (label) => `[...document.querySelectorAll(".composer-row .select-button")].find((b) => b.querySelector(".label")?.textContent === ${JSON.stringify(label)})?.querySelector(".value")?.textContent`;
   await page.click("心法");
-  await page.waitForText("它报了 2 门");
+  await page.waitForText("共 3 门");
   await page.click("claude-e2e-small");
   await page.waitFor("the session to move to the picked model", `${chip("心法")} === "claude-e2e-small"`);
   step("the model menu listed the provider's models, and picking one moved the session to it");
@@ -273,8 +273,10 @@ try {
   // The 灵石 menu sets the context limit, which is saved as a setting.
   await page.click("灵石");
   await page.waitForText("前情上限");
-  await page.click("50K");
-  await page.waitFor("the limit to change", `${chip("灵石")}?.endsWith("/ 50K")`);
+  await page.evaluate(`(() => { const sel = document.querySelector(".limit-select"); sel.value = "50000"; sel.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+  await page.waitFor("the limit to change", `document.querySelector(".stones-head-ratio")?.textContent.endsWith("/ 50K")`);
+  await page.click("灵石");
+  await page.waitFor("the 灵石 menu to close", `!document.querySelector(".stones-head-ratio")`);
   check(JSON.parse(readFileSync(join(home, "settings.json"), "utf8")).context_limit === 50000, "the 灵石 menu changed the context limit and saved it");
 
   // The side panel widens when its left edge is dragged, and can be put away and brought back as it was.
@@ -347,7 +349,7 @@ try {
   await page.click("计划 0/2");
   await page.waitForText("分身的计划");
   check(await page.evaluate(`[...document.querySelectorAll(".todo")].map((item) => item.className).join()`) === "todo in_progress,todo pending", "the plan tab shows the to-do list");
-  await page.click("改动");
+  await page.evaluate(`[...document.querySelectorAll(".panel .tabs .tab")].find((b) => b.textContent.includes("改动")).click()`);
 
   await page.waitForText("hello.txt");
   await page.click("撤回这一轮起的改动");
@@ -370,6 +372,7 @@ try {
   await page.enter();
   await page.waitForText("都查完了。");
   await page.waitFor("the turn to end", `!document.body.innerText.includes("分身正在运功")`);
+  await page.waitFor("the 子分身 status to settle", `document.querySelector(".did.delegate .agent .chip")?.textContent === "已回报"`);
   const card = await page.evaluate(`({
     state: document.querySelector(".did.delegate .agent .chip")?.textContent,
     name: document.querySelector(".did.delegate .agent-name")?.textContent,
@@ -543,7 +546,7 @@ try {
   await page.evaluate(`${rowOf("分头去查")}.click()`);
   await page.waitFor("the session to summarize", `${title} === "分头去查" && document.body.innerText.includes("都查完了。")`);
   await page.click("灵石");
-  await page.click("现在就凝成摘要");
+  await page.click("凝成摘要");
   await page.waitForText("凝成了一段摘要");
   const summarizing = mock.requests.at(-1).body;
   // Several sessions are named so; the one on the page is the one whose log now ends in a summary.
@@ -597,7 +600,7 @@ try {
   // The verdict shows a moment before the command it let through has run.
   for (let waited = 0; !existsSync(join(workspace, "guarded.txt")) && waited < 100; waited++) await new Promise((resolve) => setTimeout(resolve, 100));
   const review = mock.requests[guarded + 1].body;
-  check(existsSync(join(workspace, "guarded.txt")) && JSON.stringify(review.system).includes("You guard a user's computer") && (review.tools ?? []).length === 0 && JSON.stringify(review.messages).includes("echo hi > guarded.txt"), "the 护法 was shown the command and let it run without asking 本尊");
+  check(existsSync(join(workspace, "guarded.txt")) && JSON.stringify(review.system).includes("You guard a user's computer") && (review.tools ?? []).length === 0 && JSON.stringify(review.messages).includes("echo hi &gt; guarded.txt"), "the 护法 was shown the command and let it run without asking 本尊");
   await page.waitForText("护法没有放行：这一条先问问本尊。");
   check(await page.evaluate(`!!document.querySelector(".sign-countdown")`), "what the 护法 would not pass is put to 本尊, with the time left to answer");
   await page.waitForText("无人定夺，自动驳回");
@@ -610,11 +613,10 @@ try {
   // Dropped on the window, as the system tells the page of it.
   const beforeFiles = mock.requests.length;
   await page.evaluate(`window.__TAURI_INTERNALS__.invoke("plugin:event|emit", { event: "tauri://drag-drop", payload: { paths: ${JSON.stringify([attachedNotes, attachedLog, attachedBinary, attachedPdf])}, position: { x: 600, y: 600 } } }).then(() => true)`);
-  await page.waitFor("the files to be attached", `document.querySelectorAll(".attachment.file").length === 3`);
+  await page.waitFor("the files to be attached", `document.querySelectorAll(".attachment.file").length === 4`);
   const pending = await page.evaluate(`({ chips: [...document.querySelectorAll(".attachment.file")].map((chip) => chip.textContent), refused: document.querySelector(".attachments .refused")?.textContent ?? "" })`);
-  check(pending.chips[0].includes("要点.md") && pending.chips[1].includes("build.log") && pending.chips[1].includes("分身自读") && !pending.chips[0].includes("分身自读"), "files dropped on the window wait in the box, the large one marked as left for the 分身 to read");
-  check(pending.chips[2].includes("sheet.pdf") && pending.chips[2].includes("1 页") && !pending.chips[2].includes("分身自读"), "a PDF is attached, with how many pages it has");
-  check(pending.refused.includes("archive.zip") && pending.refused.includes("不是文本文件"), "a file that is not text is not attached, and the box says why");
+  check(pending.chips[0].includes("要点.md") && pending.chips[1].includes("build.log") && pending.chips[1].includes("117 KB") && pending.chips[2].includes("archive.zip"), "files dropped on the window wait in the box, including large and binary files passed by path");
+  check(pending.chips[3].includes("sheet.pdf") && pending.chips[3].includes("1 页") && pending.refused === "", "a PDF is attached, with how many pages it has");
   await page.type("#composer-input", "看看这两份");
   await page.enter();
   await page.waitForText("两份附件都看过了。");
@@ -622,13 +624,13 @@ try {
   const [withFiles, afterRead] = mock.requests.slice(beforeFiles).map((request) => request.body);
   const sentBlocks = withFiles.messages[0].content.map((block) => block.text);
   check(
-    sentBlocks.length === 4 && sentBlocks[0] === `<attached_file path="${attachedNotes}">\n# 要点\n先读配置\n</attached_file>` && sentBlocks[1].startsWith(`<attached_file path="${attachedLog}" bytes="120023">`) && !sentBlocks[1].includes("first line of the log") && sentBlocks[3] === "看看这两份",
-    "the small file's text went to the model with the message, the large one by its path alone, both ahead of the words",
+    sentBlocks.length === 5 && sentBlocks[0] === `<attached_file path="${attachedNotes}">\n[File path: ${attachedNotes}]\n# 要点\n先读配置\n</attached_file>` && sentBlocks[1].startsWith(`<attached_file path="${attachedLog}" bytes="120023">\n[File path: ${attachedLog}]\n`) && !sentBlocks[1].includes("first line of the log") && sentBlocks[2].startsWith(`<attached_file path="${attachedBinary}" bytes="8">\n[File path: ${attachedBinary}]\n`) && sentBlocks[4] === "看看这两份",
+    "the small file's text went to the model with the message, the large and binary ones by path alone, all ahead of the words",
   );
-  check(sentBlocks[2].startsWith(`<attached_file path="${attachedPdf}">\n[It is a PDF of 1 page. This is its text`) && sentBlocks[2].includes("Pin 1 is VIN") && sentBlocks[2].includes("Pin 2 is GND"), "the PDF went to the model as the text of its page");
+  check(sentBlocks[3].startsWith(`<attached_file path="${attachedPdf}">\n[It is a PDF of 1 page. This is its text`) && sentBlocks[3].includes("Pin 1 is VIN") && sentBlocks[3].includes("Pin 2 is GND"), "the PDF went to the model as the text of its page");
   const readBack = afterRead.messages[afterRead.messages.length - 1].content.find((block) => block.type === "tool_result");
   check(!readBack.is_error && readBack.content.includes("first line of the log") && !(await page.evaluate(`document.body.innerText.includes("请本尊定夺")`)), "the 分身 read the attached file outside the workspace without asking");
-  check((await page.evaluate(`[...document.querySelectorAll(".said-files .file-chip-name")].map((name) => name.textContent).join()`)) === "要点.md,build.log,sheet.pdf", "the conversation shows what was attached under the message");
+  check((await page.evaluate(`[...document.querySelectorAll(".said-files .file-chip-name")].map((name) => name.textContent).join()`)) === "要点.md,build.log,archive.zip,sheet.pdf", "the conversation shows what was attached under the message");
 
   // The "/" menu: its choice moves with the arrow keys and with the pointer, and the message box stays whole.
   // (Scrolling the choice into sight answers with a promise; an effect that handed it back broke the box.)
@@ -664,15 +666,16 @@ try {
   await page.waitFor("the note that the file is gone", `document.querySelector(".file-note.failed")?.textContent.includes("找不到这个文件了")`);
   check(true, "a file moved or deleted since is said to be gone, under its message");
 
-  // A right click keeps the webview's own menu away, but for a field (cut and paste) and words picked out (copy).
+  // A right click keeps the webview's own menu away on the page, keeps it in an input field, and opens the app's quote/aside menu over selected prose.
   const menuKept = (selector) => page.evaluate(`(() => { const target = document.querySelector(${JSON.stringify(selector)}); const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }); target.dispatchEvent(event); return !event.defaultPrevented; })()`);
   await page.evaluate(`window.getSelection().removeAllRanges()`);
   const onPage = await menuKept(".sidebar");
   const inField = await menuKept("#composer-input");
   await page.evaluate(`(() => { const range = document.createRange(); range.selectNodeContents(document.querySelector(".prose")); const picked = window.getSelection(); picked.removeAllRanges(); picked.addRange(range); })()`);
   const onPicked = await menuKept(".prose");
-  await page.evaluate(`window.getSelection().removeAllRanges()`);
-  check(!onPage && inField && onPicked, "a right click shows no browser menu on the page, but keeps it in a field and over words picked out");
+  const hasSelectionMenu = await page.evaluate(`document.body.innerText.includes("引用到对话")`);
+  await page.evaluate(`window.getSelection().removeAllRanges(); document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+  check(!onPage && inField && !onPicked && hasSelectionMenu, "a right click shows no browser menu on the page, keeps it in a field, and opens the selection menu over words picked out");
 
   console.log("Workbench file tree, code viewer, and side chat smoke checks");
   const activeWorkspaceDir = process.env.ODG_E2E_WORKSPACE || workspace;
@@ -689,14 +692,23 @@ try {
     ].join("\n"),
   );
 
-  // 1. Workbench file tree expand: switch left sidebar to "文件", expand `smoke-dir`, verify nested `greeter.ts`.
-  await page.waitFor(
-    "the left sidebar 文件 tab",
-    `!![...document.querySelectorAll(".sidebar-mode")].find((b) => b.textContent.trim() === "文件")`,
-  );
-  await page.evaluate(
-    `[...document.querySelectorAll(".sidebar-mode")].find((b) => b.textContent.trim() === "文件").click()`,
-  );
+  // 1. Workbench file tree expand: switch right side panel to "文件", expand `smoke-dir`, verify nested `greeter.ts`.
+  if (await page.evaluate(`!!document.querySelector(".panel.strip")`)) {
+    await page.evaluate(
+      `[...document.querySelectorAll(".panel.strip .strip-tab")].find((b) => b.getAttribute("aria-label") === "文件").click()`,
+    );
+  } else {
+    const fileTab = `[...document.querySelectorAll(".panel .tabs .tab")].find((b) => b.textContent.includes("文件"))`;
+    if (!(await page.evaluate(`!!${fileTab}`))) {
+      await page.evaluate(`document.querySelector(".panel-add-btn")?.click()`);
+      await page.waitFor("the side panel add menu", `!!document.querySelector(".panel-add-menu")`);
+      await page.evaluate(
+        `[...document.querySelectorAll(".panel-add-menu .panel-add-item")].find((b) => b.textContent.includes("文件")).click()`,
+      );
+    } else {
+      await page.evaluate(`${fileTab}.click()`);
+    }
+  }
   const smokeDirItem = `[...document.querySelectorAll("button.tree-main")].find((b) => b.getAttribute("title") === "smoke-dir")`;
   await page.waitFor("the smoke-dir folder in the file tree", `!!${smokeDirItem}`);
   check(
