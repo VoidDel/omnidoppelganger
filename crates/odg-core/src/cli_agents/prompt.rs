@@ -118,6 +118,21 @@ pub fn build_handoff_brief(events: &[crate::events::Envelope], current_turn: u64
 /// - On the first turn of a CLI session (`include_catalog = true`), also include a compact catalog of
 ///   available `odg` skills with their `SKILL.md` file paths so the CLI can read any matching skill on demand.
 pub fn build_skills_brief(skill_roots: &[PathBuf], user_text: &str, include_catalog: bool) -> Option<String> {
+    build_skills_brief_for_workspace(skill_roots, user_text, include_catalog, None, true)
+}
+
+/// Workspace-aware variant of [`build_skills_brief`]: when `can_read_external_dirs` is `false`
+/// (e.g. `agy` in `Plan`/`Edit`/`Manual` modes where `--add-dir ~/.odg/skills` cannot be passed
+/// without hijacking `Command Working Directory` and `--dangerously-skip-permissions` is absent),
+/// out-of-workspace `SKILL.md` paths are omitted so the CLI does not hit a permission denial trying
+/// to call `read_file` on `~/.odg/skills/...`.
+pub fn build_skills_brief_for_workspace(
+    skill_roots: &[PathBuf],
+    user_text: &str,
+    include_catalog: bool,
+    workspace: Option<&Path>,
+    can_read_external_dirs: bool,
+) -> Option<String> {
     let skills = crate::skills::discover(skill_roots);
     if skills.is_empty() {
         return None;
@@ -141,24 +156,44 @@ pub fn build_skills_brief(skill_roots: &[PathBuf], user_text: &str, include_cata
     let mut sections: Vec<String> = Vec::new();
     for skill in &triggered {
         if let Ok(body) = crate::skills::load(skill_roots, &skill.name) {
-            sections.push(format!(
-                "[已启用 odg 秘籍：{}（目录：{}）]\n请严格按照以下秘籍说明执行本轮任务：\n\n{}",
-                skill.name,
-                skill.directory.display(),
-                body
-            ));
+            if can_read_external_dirs
+                || workspace.is_some_and(|ws| crate::tools::inside_workspace(ws, &skill.directory))
+            {
+                sections.push(format!(
+                    "[已启用 odg 秘籍：{}（目录：{}）]\n请严格按照以下秘籍说明执行本轮任务：\n\n{}",
+                    skill.name,
+                    skill.directory.display(),
+                    body
+                ));
+            } else {
+                sections.push(format!(
+                    "[已启用 odg 秘籍：{}]\n请严格按照以下秘籍说明执行本轮任务：\n\n{}",
+                    skill.name, body
+                ));
+            }
         }
     }
 
     if include_catalog {
-        let mut cat = String::from(
-            "[可用 odg 秘籍 / Skills]\n若任务匹配以下专项秘籍，请先读取对应的 SKILL.md 并按其中规范执行：\n",
-        );
+        let mut any_readable_path = false;
+        let mut entries = String::new();
         for skill in &skills {
             let md = skill.directory.join("SKILL.md");
-            cat.push_str(&format!("- {}: {} ({})\n", skill.name, skill.description, md.display()));
+            let readable =
+                can_read_external_dirs || workspace.is_some_and(|ws| crate::tools::inside_workspace(ws, &md));
+            if readable {
+                any_readable_path = true;
+                entries.push_str(&format!("- {}: {} ({})\n", skill.name, skill.description, md.display()));
+            } else {
+                entries.push_str(&format!("- {}: {}\n", skill.name, skill.description));
+            }
         }
-        sections.push(cat);
+        let heading = if any_readable_path {
+            "[可用 odg 秘籍 / Skills]\n若任务匹配以下专项秘籍，请先读取对应的 SKILL.md 并按其中规范执行：\n"
+        } else {
+            "[可用 odg 秘籍 / Skills]\n以下为当前可用的专项秘籍摘要（若本轮未直接内联全文，请勿读取工作区外的秘籍目录）：\n"
+        };
+        sections.push(format!("{heading}{entries}"));
     }
 
     if sections.is_empty() {

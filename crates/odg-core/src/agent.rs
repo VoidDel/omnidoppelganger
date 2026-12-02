@@ -1521,9 +1521,14 @@ impl<L: Llm> Inner<L> {
         let mut extra_artifacts: Vec<PathBuf> = Vec::new();
         let (reason, error) = match (opened, cli_kind) {
             (Ok(()), Some(kind)) => {
-                let (conversation_id, briefing) = {
+                let current_mode = self.mode();
+                let (conversation_id, prior_session_tokens, briefing) = {
                     let log = self.log.lock_unpoisoned();
                     let conv = crate::session::external_session(log.events(), kind.backend_key()).map(str::to_string);
+                    let prior_tokens = conv
+                        .as_deref()
+                        .map(|cid| crate::session::external_session_tokens(log.events(), kind.backend_key(), cid))
+                        .unwrap_or_default();
                     let aside_brief = self
                         .aside
                         .is_some()
@@ -1535,17 +1540,21 @@ impl<L: Llm> Inner<L> {
                         None
                     };
                     let active_roots = self.active_skill_roots();
-                    let skills_brief = crate::cli_agents::build_skills_brief(
+                    let can_read_external =
+                        crate::cli_agents::can_read_external_skill_dirs(kind, current_mode, self.read_only);
+                    let skills_brief = crate::cli_agents::build_skills_brief_for_workspace(
                         &active_roots,
                         cli_text.as_deref().unwrap_or(""),
                         conv.is_none(),
+                        Some(&self.workspace),
+                        can_read_external,
                     );
                     let parts: Vec<String> = [aside_brief, handoff_brief, skills_brief]
                         .into_iter()
                         .flatten()
                         .collect();
                     let combined = (!parts.is_empty()).then(|| parts.join("\n\n"));
-                    (conv, combined)
+                    (conv, prior_tokens, combined)
                 };
                 match crate::cli_agents::materialize_cli_images(&cli_images, turn) {
                     Err(error) => ("error", Some(error)),
@@ -1586,13 +1595,14 @@ impl<L: Llm> Inner<L> {
                             conversation_id,
                             model: self.model(),
                             effort: tuning.effort,
-                            mode: self.mode(),
+                            mode: current_mode,
                             sandboxed: self.sandboxed(),
                             read_only: self.read_only,
                             workspace_trusted,
                             extra_dirs,
                             image_paths,
                             mcp_servers,
+                            prior_session_tokens,
                         };
                         struct CliSink<'a, L: Llm>(&'a Inner<L>);
                         impl<L: Llm> crate::cli_agents::Sink for CliSink<'_, L> {

@@ -3238,3 +3238,57 @@ async fn disabled_search_withholds_web_search_even_on_anthropic() {
         "generate_image must not be offered when painter is None, got {tool_names:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_title_uses_configured_route_model_instead_of_stripped_served_model() {
+    let workspace = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut turn1 = says("这里是对项目的完整架构评估报告。");
+    if let Ok(ref mut t) = turn1 {
+        t.model = "k3.1-pro".into();
+    }
+    let title_turn = says("RGV固件架构评估");
+    let llm = ScriptedLlm::new(vec![turn1, title_turn], None);
+    let store = SessionStore::new(home.path().join("sessions"));
+    let log = store.create(workspace.path(), "cpa", "kimi-k3.1-pro").unwrap();
+    let (sender, _events) = unbounded_channel();
+    let tuning = Arc::new(|_: &str, _: &str| Tuning {
+        effort: "high".to_string(),
+        context_limit: u64::MAX,
+        context_window: u64::MAX,
+        guardian: None,
+        approval_wait: None,
+    });
+    let services = Services {
+        grants: Arc::new(GrantStore::new(home.path().join("grants.json"))),
+        mcp: None,
+        skills: None,
+        search: None,
+        sandbox: None,
+        chat: None,
+        runtime: None,
+        painter: None,
+        lsp: None,
+    };
+    let session = Session::new(
+        log,
+        llm.clone(),
+        tuning,
+        services,
+        sender,
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    session.send("评估当前项目".into());
+    session.wait_idle().await;
+
+    let generated = session.auto_title().await.unwrap();
+    assert_eq!(generated.as_deref(), Some("RGV固件架构评估"));
+    let requests = llm.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].model, "kimi-k3.1-pro",
+        "auto_title must send configured route model rather than stripped served_model"
+    );
+    assert_eq!(requests[1].effort, "low");
+}

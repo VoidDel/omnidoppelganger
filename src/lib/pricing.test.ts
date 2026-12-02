@@ -12,6 +12,10 @@ describe("pricing", () => {
     expect(formatMoney(13.5, "CNY")).toBe("¥13.50");
 
     expect(estimateTokensUsd("openrouter", "google/gemini-2.5-flash", tokens)).toBeGreaterThan(0);
+    expect(estimateTokensUsd("moonshot", "k3.1-pro", tokens)).toBeCloseTo(
+      estimateTokensUsd("moonshot", "kimi-k3.1-pro", tokens)!,
+      6,
+    );
     expect(estimateTokensUsd("ollama", "llama3.3", tokens)).toBeNull();
     expect(estimateTokensUsd("codex", "gpt-5.4", tokens)).toBeNull();
   });

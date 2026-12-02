@@ -628,11 +628,16 @@ impl<L: Llm> Inner<L> {
             (user, last_reply, last_model)
         };
 
-        let model = if !served_model.is_empty() {
-            served_model
-        } else {
-            self.model()
-        };
+        let configured_model = self.model();
+        // Prefer the session's configured model route when explicit (some gateways return a stripped
+        // internal `served_model` like `"k3.1-pro"` in responses while only routing `"kimi-k3.1-pro"`
+        // on requests); use `served_model` only when the session is configured as `"auto"` or empty.
+        let model =
+            if (configured_model.is_empty() || configured_model == providers::AUTO_MODEL) && !served_model.is_empty() {
+                served_model
+            } else {
+                configured_model
+            };
         let prompt = if assistant_text.is_empty() {
             format!("User message:\n{user_text}")
         } else {

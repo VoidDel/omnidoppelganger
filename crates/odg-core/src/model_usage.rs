@@ -165,6 +165,56 @@ fn entry_key(provider: &str, model: &str) -> String {
     format!("{provider}\0{model}")
 }
 
+/// Canonicalize `(requested_model, served_model)` when an upstream gateway strips a vendor prefix
+/// from the model id (e.g. requesting `"kimi-k3.1-pro"` while the response reports `"k3.1-pro"`),
+/// keeping `"auto"` and distinct sub-models (such as a separate guardian model) intact.
+fn canonical_model_id<'a>(requested: &'a str, served: &'a str) -> &'a str {
+    let req = requested.trim();
+    let srv = served.trim();
+    if srv.is_empty() {
+        return req;
+    }
+    if req.is_empty() || req.eq_ignore_ascii_case(crate::providers::AUTO_MODEL) {
+        return srv;
+    }
+    let bare = |m: &str| {
+        let lower = m.to_ascii_lowercase();
+        lower
+            .rsplit_once('/')
+            .map_or(lower.clone(), |(_, tail)| tail.to_string())
+    };
+    let req_bare = bare(req);
+    let srv_bare = bare(srv);
+    if req_bare == srv_bare || req_bare.ends_with(&format!("-{srv_bare}")) {
+        req
+    } else {
+        srv
+    }
+}
+
+fn estimate_turn_cost(
+    provider: &str,
+    canonical: &str,
+    served: &str,
+    requested: &str,
+    tokens: Tokens,
+) -> Option<crate::pricing::CostEstimate> {
+    crate::pricing::estimate_catalog_cost(provider, canonical, tokens)
+        .or_else(|| {
+            (!served.is_empty() && served != canonical)
+                .then(|| crate::pricing::estimate_catalog_cost(provider, served, tokens))
+                .flatten()
+        })
+        .or_else(|| {
+            (!requested.is_empty()
+                && !requested.eq_ignore_ascii_case(crate::providers::AUTO_MODEL)
+                && requested != canonical
+                && requested != served)
+                .then(|| crate::pricing::estimate_catalog_cost(provider, requested, tokens))
+                .flatten()
+        })
+}
+
 fn today_string() -> String {
     Local::now().format("%Y-%m-%d").to_string()
 }
@@ -328,11 +378,7 @@ impl ModelUsageStore {
         let provider = provider.trim();
         let served_model = served_model.trim();
         let requested_model = requested_model.trim();
-        let model = if served_model.is_empty() {
-            requested_model
-        } else {
-            served_model
-        };
+        let model = canonical_model_id(requested_model, served_model);
         if provider.is_empty() || model.is_empty() {
             return;
         }
@@ -342,7 +388,7 @@ impl ModelUsageStore {
         let cost_est = if billing_mode == BillingMode::Local {
             None
         } else {
-            crate::pricing::estimate_catalog_cost(provider, model, *tokens)
+            estimate_turn_cost(provider, model, served_model, requested_model, *tokens)
         };
         let cost_usd_delta = cost_est.map_or(0.0, |c| c.usd_equiv);
         {
@@ -524,8 +570,21 @@ impl ModelUsageStore {
                 continue;
             }
             let day_key = local_date.format("%Y-%m-%d").to_string();
-            let cost_usd = item.cost_usd.unwrap_or(0.0);
-            let native_cost = item.cost.unwrap_or(0.0);
+            let canonical_model = canonical_model_id(&item.requested_model, &item.served_model).to_string();
+            let backfill = (item.cost_usd.is_none() && item.billing_mode != BillingMode::Local)
+                .then(|| {
+                    estimate_turn_cost(
+                        &item.provider,
+                        &canonical_model,
+                        &item.served_model,
+                        &item.requested_model,
+                        item.tokens,
+                    )
+                })
+                .flatten();
+            let cost_usd = item.cost_usd.or_else(|| backfill.map(|c| c.usd_equiv)).unwrap_or(0.0);
+            let native_cost = item.cost.or_else(|| backfill.map(|c| c.amount)).unwrap_or(0.0);
+            let item_currency = item.currency.or_else(|| backfill.map(|c| c.currency));
 
             total_requests = total_requests.saturating_add(1);
             total_input_tokens = total_input_tokens.saturating_add(item.tokens.input);
@@ -535,7 +594,7 @@ impl ModelUsageStore {
 
             let (api_usd_delta, sub_usd_delta) = match item.billing_mode {
                 BillingMode::Api => {
-                    match item.currency {
+                    match item_currency {
                         Some(Currency::Cny) => api_cost_cny += native_cost,
                         Some(Currency::Usd) => api_cost_usd += native_cost,
                         None => {}
@@ -544,7 +603,7 @@ impl ModelUsageStore {
                     (cost_usd, 0.0)
                 }
                 BillingMode::Subscription => {
-                    match item.currency {
+                    match item_currency {
                         Some(Currency::Cny) => subscription_equiv_cny += native_cost,
                         Some(Currency::Usd) => subscription_equiv_usd += native_cost,
                         None => {}
@@ -576,7 +635,7 @@ impl ModelUsageStore {
             p_entry.cache_write_tokens = p_entry.cache_write_tokens.saturating_add(item.tokens.cache_write);
             p_entry.output_tokens = p_entry.output_tokens.saturating_add(item.tokens.output);
             if item.billing_mode == BillingMode::Api {
-                match item.currency {
+                match item_currency {
                     Some(Currency::Cny) => p_entry.api_cost_cny += native_cost,
                     Some(Currency::Usd) => p_entry.api_cost_usd += native_cost,
                     None => {}
@@ -585,10 +644,10 @@ impl ModelUsageStore {
             p_entry.api_total_usd_equiv += api_usd_delta;
             p_entry.subscription_equiv_usd += sub_usd_delta;
 
-            let m_key = entry_key(&item.provider, &item.served_model);
+            let m_key = entry_key(&item.provider, &canonical_model);
             let m_entry = by_model.entry(m_key).or_insert_with(|| UsageModelSummary {
                 provider: item.provider.clone(),
-                model: item.served_model.clone(),
+                model: canonical_model,
                 billing_mode: item.billing_mode,
                 requests: 0,
                 input_tokens: 0,
@@ -596,7 +655,7 @@ impl ModelUsageStore {
                 cache_write_tokens: 0,
                 output_tokens: 0,
                 native_cost: 0.0,
-                native_currency: item.currency,
+                native_currency: item_currency,
                 cost_usd_equiv: 0.0,
                 last_used_at: None,
             });
@@ -605,10 +664,10 @@ impl ModelUsageStore {
             m_entry.cached_tokens = m_entry.cached_tokens.saturating_add(item.tokens.cached);
             m_entry.cache_write_tokens = m_entry.cache_write_tokens.saturating_add(item.tokens.cache_write);
             m_entry.output_tokens = m_entry.output_tokens.saturating_add(item.tokens.output);
-            if m_entry.native_currency == item.currency {
+            if m_entry.native_currency == item_currency {
                 m_entry.native_cost += native_cost;
             } else if m_entry.native_currency.is_none() {
-                m_entry.native_currency = item.currency;
+                m_entry.native_currency = item_currency;
                 m_entry.native_cost += native_cost;
             } else {
                 // Mixed currencies for the same model: fall back to USD equivalent display.
@@ -1101,5 +1160,86 @@ mod tests {
         )
         .unwrap();
         assert_eq!((until - now).num_seconds(), 60);
+    }
+
+    #[test]
+    fn canonicalizes_stripped_vendor_prefix_models_and_backfills_missing_ledger_costs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model-usage.json");
+        let store = ModelUsageStore::at(&path);
+
+        // Streamed turn returns stripped `"k3.1-pro"` while compaction passes `"kimi-k3.1-pro"`.
+        store.record_turn_usage(
+            Some("sess-cpa"),
+            "cpa",
+            "kimi-k3.1-pro",
+            "k3.1-pro",
+            &Tokens {
+                input: 1_000_000,
+                cached: 800_000,
+                cache_write: 0,
+                output: 50_000,
+            },
+        );
+        store.record_turn_usage(
+            Some("sess-cpa"),
+            "cpa",
+            "kimi-k3.1-pro",
+            "kimi-k3.1-pro",
+            &Tokens {
+                input: 200_000,
+                cached: 100_000,
+                cache_write: 0,
+                output: 10_000,
+            },
+        );
+        // Separate guardian model stays distinct.
+        store.record_turn_usage(
+            Some("sess-cpa"),
+            "cpa",
+            "kimi-k3.1-pro",
+            "agy-cli/gemini-3.8-flash",
+            &Tokens {
+                input: 10_000,
+                cached: 0,
+                cache_write: 0,
+                output: 200,
+            },
+        );
+        store.flush_sync();
+
+        let listed = store.list();
+        assert_eq!(listed.len(), 2, "k3.1-pro and kimi-k3.1-pro must merge: {listed:?}");
+        let kimi = listed.iter().find(|e| e.model == "kimi-k3.1-pro").unwrap();
+        assert_eq!(kimi.requests, 2);
+        assert!(kimi.total_cost_usd > 0.0);
+
+        // Append a legacy ledger entry recorded before the fix (`served_model: "k3.1-pro"`, `cost_usd: None`).
+        append_ledger_entries(
+            &dir.path().join("usage-ledger.v1.jsonl"),
+            &[UsageLedgerEntry {
+                ts: Utc::now().to_rfc3339(),
+                session_id: Some("sess-legacy".into()),
+                provider: "cpa".into(),
+                requested_model: "kimi-k3.1-pro".into(),
+                served_model: "k3.1-pro".into(),
+                billing_mode: BillingMode::Subscription,
+                tokens: Tokens {
+                    input: 500_000,
+                    cached: 400_000,
+                    cache_write: 0,
+                    output: 20_000,
+                },
+                cost: None,
+                currency: None,
+                cost_usd: None,
+                price_source: None,
+            }],
+        );
+        let summary = ModelUsageStore::at(&path).summarize_ledger(Some(7));
+        assert_eq!(summary.by_model.len(), 2);
+        let merged = summary.by_model.iter().find(|m| m.model == "kimi-k3.1-pro").unwrap();
+        assert_eq!(merged.requests, 3);
+        assert!(merged.cost_usd_equiv > kimi.total_cost_usd);
     }
 }

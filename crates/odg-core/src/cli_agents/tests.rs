@@ -903,6 +903,7 @@ fn turn_recorder_computes_agy_edit_diffs_relativizes_paths_and_records_undo_snap
         extra_dirs: Vec::new(),
         image_paths: Vec::new(),
         mcp_servers: BTreeMap::new(),
+        prior_session_tokens: Tokens::default(),
     };
     let sink = TestSink(Mutex::new(Vec::new()));
     sink.log(Event::TurnStart { turn: 1 }).unwrap();
@@ -1057,6 +1058,7 @@ fn tracks_codex_multifile_patch_claude_multiedit_cursor_nested_result_and_grok_c
         extra_dirs: Vec::new(),
         image_paths: Vec::new(),
         mcp_servers: BTreeMap::new(),
+        prior_session_tokens: Tokens::default(),
     };
     let codex_sink = VecSink(Mutex::new(Vec::new()));
     let mut codex_rec = TurnRecorder::new(&codex_params, &codex_sink);
@@ -1183,6 +1185,7 @@ fn tracks_codex_multifile_patch_claude_multiedit_cursor_nested_result_and_grok_c
         extra_dirs: Vec::new(),
         image_paths: Vec::new(),
         mcp_servers: BTreeMap::new(),
+        prior_session_tokens: Tokens::default(),
     };
     let grok_sink = VecSink(Mutex::new(Vec::new()));
     let mut grok_rec = TurnRecorder::new(&grok_params, &grok_sink);
@@ -1481,6 +1484,7 @@ fn cli_read_file_on_external_screenshot_sets_picture_meta_and_tracks_artifact() 
         extra_dirs: Vec::new(),
         image_paths: Vec::new(),
         mcp_servers: std::collections::BTreeMap::new(),
+        prior_session_tokens: Tokens::default(),
     };
     let sink = Capture(std::sync::Mutex::new(Vec::new()));
     let mut recorder = TurnRecorder::new(&params, &sink);
@@ -1735,6 +1739,7 @@ async fn untrusted_workspace_detects_claude_mcp_codex_cursor_configs_and_isolate
             extra_dirs: Vec::new(),
             image_paths: Vec::new(),
             mcp_servers: BTreeMap::new(),
+            prior_session_tokens: Tokens::default(),
         };
         let err = run_turn(params, &NoopSink, &cancel).await.unwrap_err();
         assert!(
@@ -1824,6 +1829,7 @@ async fn antigravity_mcp_sync_is_skipped_in_plan_manual_and_edit_modes() {
                 extra_dirs: Vec::new(),
                 image_paths: Vec::new(),
                 mcp_servers: servers.clone(),
+                prior_session_tokens: Tokens::default(),
             };
             run_turn_with_limits(
                 params,
@@ -1896,6 +1902,7 @@ fn codex_cursor_and_claude_turns_preserve_end_of_turn_token_usage_after_flushed_
         extra_dirs: Vec::new(),
         image_paths: Vec::new(),
         mcp_servers: BTreeMap::new(),
+        prior_session_tokens: Tokens::default(),
     };
 
     // 1) Codex: `item.completed` flushes text without tokens, then `turn.completed` settles full usage without duplicating text.
@@ -2067,6 +2074,7 @@ async fn non_utf8_stdout_and_idle_timeout_are_handled_gracefully() {
         extra_dirs: Vec::new(),
         image_paths: Vec::new(),
         mcp_servers: BTreeMap::new(),
+        prior_session_tokens: Tokens::default(),
     };
     let outcome = run_turn_with_limits(params, Some(&noisy_bin), Duration::from_secs(5), 512, &sink, &cancel)
         .await
@@ -2101,6 +2109,7 @@ async fn non_utf8_stdout_and_idle_timeout_are_handled_gracefully() {
         extra_dirs: Vec::new(),
         image_paths: Vec::new(),
         mcp_servers: BTreeMap::new(),
+        prior_session_tokens: Tokens::default(),
     };
     let err = run_turn_with_limits(
         hang_params,
@@ -2220,4 +2229,184 @@ fn unwraps_windows_npm_and_exe_cmd_shims_without_cmd_exe() {
 
     // 3. Native `.exe` is returned as None (no unwrapping needed).
     assert!(super::unwrap_windows_cmd_shim_with(&real_exe, || None).is_none());
+}
+
+#[test]
+fn antigravity_resumed_turn_subtracts_prior_session_tokens_and_flags_soft_denied_commands() {
+    use std::sync::Mutex;
+
+    struct VecSink(Mutex<Vec<Event>>);
+    impl Sink for VecSink {
+        fn log(&self, event: Event) -> Result<(), String> {
+            self.0.lock().unwrap().push(event);
+            Ok(())
+        }
+        fn stream(&self, _delta: StreamDelta) {}
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("project");
+    let ext_skills = tmp.path().join("odg_skills");
+    std::fs::create_dir_all(ws.join(".odg/skills/local-doc")).unwrap();
+    std::fs::create_dir_all(ext_skills.join("writing-docs")).unwrap();
+    std::fs::write(
+        ws.join(".odg/skills/local-doc/SKILL.md"),
+        "---\nname: local-doc\ndescription: 项目内秘籍\n---\n内容\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ext_skills.join("writing-docs/SKILL.md"),
+        "---\nname: writing-docs\ndescription: 全局写文档秘籍\n---\n内容\n",
+    )
+    .unwrap();
+
+    // 1) In Edit mode, Antigravity cannot read `~/.odg/skills` via `read_file`: external paths are omitted.
+    assert!(!super::can_read_external_skill_dirs(
+        CliKind::Antigravity,
+        Mode::Edit,
+        false
+    ));
+    assert!(super::can_read_external_skill_dirs(
+        CliKind::Antigravity,
+        Mode::Auto,
+        false
+    ));
+    let roots = vec![ws.join(".odg/skills"), ext_skills];
+    let restricted_brief =
+        super::build_skills_brief_for_workspace(&roots, "读懂这个项目写 AGENTS.md", true, Some(&ws), false)
+            .expect("skills brief");
+    assert!(restricted_brief.contains("local-doc: 项目内秘籍 ("));
+    assert!(restricted_brief.contains("writing-docs: 全局写文档秘籍\n"));
+    assert!(!restricted_brief.contains("odg_skills"));
+
+    // 2) In Edit mode, an empty-output `agy` `run_command` `DONE` is flagged as soft-denied error.
+    let edit_params = TurnParams {
+        kind: CliKind::Antigravity,
+        workspace: &ws,
+        snapshots: None,
+        turn: 1,
+        prompt: "init".into(),
+        conversation_id: Some("agy-conv-edit".into()),
+        model: "gemini-4-neon".into(),
+        effort: "high".into(),
+        mode: Mode::Edit,
+        sandboxed: false,
+        read_only: false,
+        workspace_trusted: true,
+        extra_dirs: Vec::new(),
+        image_paths: Vec::new(),
+        mcp_servers: BTreeMap::new(),
+        prior_session_tokens: Tokens::default(),
+    };
+    let edit_sink = VecSink(Mutex::new(Vec::new()));
+    let mut edit_rec = TurnRecorder::new(&edit_params, &edit_sink);
+    edit_rec
+        .handle_event(CliEvent::ToolStart {
+            conversation_id: Some("agy-conv-edit".into()),
+            call_key: "3".into(),
+            name: "run_command".into(),
+            input: json!({ "command": "git status" }),
+        })
+        .unwrap();
+    edit_rec
+        .handle_event(CliEvent::ToolDone {
+            conversation_id: Some("agy-conv-edit".into()),
+            call_key: "3".into(),
+            name: Some("run_command".into()),
+            input: json!({ "command": "git status" }),
+            output: String::new(),
+            is_error: false,
+        })
+        .unwrap();
+    edit_rec.finish().unwrap();
+    let edit_events = edit_sink.0.lock().unwrap();
+    let cmd_res = edit_events
+        .iter()
+        .find_map(|ev| match ev {
+            Event::ToolResult { content, is_error, .. } => Some((content.clone(), *is_error)),
+            _ => None,
+        })
+        .unwrap();
+    assert!(cmd_res.1, "soft-denied empty run_command must be marked is_error");
+    assert!(cmd_res.0.contains("放手施为"), "got {}", cmd_res.0);
+
+    // 3) Resumed Turn 2 subtracts Turn 1's `prior_session_tokens` from `agy`'s cumulative `Result` summary.
+    let turn2_params = TurnParams {
+        kind: CliKind::Antigravity,
+        workspace: &ws,
+        snapshots: None,
+        turn: 2,
+        prompt: "init".into(),
+        conversation_id: Some("agy-conv-2".into()),
+        model: "gemini-4-neon".into(),
+        effort: "high".into(),
+        mode: Mode::Auto,
+        sandboxed: false,
+        read_only: false,
+        workspace_trusted: true,
+        extra_dirs: Vec::new(),
+        image_paths: Vec::new(),
+        mcp_servers: BTreeMap::new(),
+        prior_session_tokens: Tokens {
+            input: 11_030,
+            cached: 0,
+            cache_write: 0,
+            output: 370,
+        },
+    };
+    let turn2_sink = VecSink(Mutex::new(Vec::new()));
+    let mut turn2_rec = TurnRecorder::new(&turn2_params, &turn2_sink);
+    turn2_rec
+        .handle_event(CliEvent::AgentText {
+            conversation_id: Some("agy-conv-2".into()),
+            delta: "已生成 AGENTS.md".into(),
+            done: true,
+            usage: json!({ "input_tokens": 148_281, "cache_read_tokens": 1_374_101, "output_tokens": 14_749 }),
+            tokens: Some(Tokens {
+                input: 1_522_382,
+                cached: 1_374_101,
+                cache_write: 0,
+                output: 14_749,
+            }),
+        })
+        .unwrap();
+    turn2_rec
+        .handle_event(CliEvent::Result {
+            conversation_id: Some("agy-conv-2".into()),
+            success: true,
+            response: "已生成 AGENTS.md".into(),
+            error: None,
+            usage: json!({ "input_tokens": 159_311, "cache_read_tokens": 1_374_101, "output_tokens": 15_119 }),
+            tokens: Some(Tokens {
+                input: 1_533_412,
+                cached: 1_374_101,
+                cache_write: 0,
+                output: 15_119,
+            }),
+        })
+        .unwrap();
+    turn2_rec.finish().unwrap();
+
+    let t2_events = turn2_sink.0.lock().unwrap();
+    let assistant_msgs: Vec<_> = t2_events
+        .iter()
+        .filter_map(|ev| match ev {
+            Event::AssistantMessage { content, tokens, .. } => Some((content.clone(), *tokens)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        assistant_msgs.len(),
+        1,
+        "must not emit trailing empty AssistantMessage re-billing Turn 1: {assistant_msgs:?}"
+    );
+    assert_eq!(
+        assistant_msgs[0].1,
+        Some(Tokens {
+            input: 1_522_382,
+            cached: 1_374_101,
+            cache_write: 0,
+            output: 14_749,
+        })
+    );
 }

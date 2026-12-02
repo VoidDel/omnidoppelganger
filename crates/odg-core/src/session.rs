@@ -838,6 +838,9 @@ pub fn derive_messages(events: &[Envelope]) -> Vec<Value> {
                         .filter(|m| m["role"] == "user")
                         .and_then(|m| m["content"].as_array_mut())
                     {
+                        // Strip any orphaned `tool_result` carried over in `pending` from an earlier
+                        // cancelled/interrupted turn whose matching `assistant` `tool_use` was just compacted away.
+                        first_content.retain(|block| block["type"] != "tool_result");
                         header.append(first_content);
                         *first_content = header;
                         0usize
@@ -1168,6 +1171,75 @@ pub fn external_session<'a>(events: &'a [Envelope], backend: &str) -> Option<&'a
         } if kind == backend => Some(session_id.as_str()),
         _ => None,
     })
+}
+
+/// Sum of [`crate::llm::Tokens`] already logged on [`Event::AssistantMessage`] entries for the
+/// active external CLI `session_id` of `backend` (respecting fork boundaries just like
+/// [`external_session`]). Backends such as `agy` report cumulative conversation totals in their
+/// end-of-turn `result` event when resuming `--conversation <id>`, so subtracting prior turns'
+/// accounted tokens prevents re-billing earlier turns on every subsequent turn.
+pub fn external_session_tokens(events: &[Envelope], backend: &str, session_id: &str) -> crate::llm::Tokens {
+    let mut total = crate::llm::Tokens::default();
+    if session_id.is_empty() {
+        return total;
+    }
+    let matches_backend = |provider_id: &str| {
+        crate::providers::provider(provider_id).is_some_and(
+            |known| matches!(known.protocol, crate::providers::Protocol::Cli(kind) if kind.backend_key() == backend),
+        )
+    };
+    let fork_start = forked_from(events)
+        .and_then(|fork| {
+            events
+                .iter()
+                .position(|env| matches!(env.event, Event::TurnStart { turn } if turn > fork.turn))
+        })
+        .unwrap_or(0);
+    let mut on_backend = events.first().is_some_and(|first| match &first.event {
+        Event::SessionCreated { provider, .. } => matches_backend(provider.as_deref().unwrap_or(DEFAULT_PROVIDER)),
+        _ => false,
+    });
+    for env in &events[..fork_start] {
+        if let Event::ModelChanged {
+            provider: Some(provider),
+            ..
+        } = &env.event
+        {
+            on_backend = matches_backend(provider);
+        }
+    }
+    let own_events = if forked_from(events).is_some() && fork_start == 0 {
+        // Forked session that has not started any post-fork turn yet.
+        &[][..]
+    } else {
+        &events[fork_start..]
+    };
+    let mut active_conv: Option<&str> = None;
+    for envelope in own_events {
+        match &envelope.event {
+            Event::ExternalSession {
+                backend: kind,
+                session_id: sid,
+            } if kind == backend => {
+                active_conv = Some(sid.as_str());
+                on_backend = true;
+            }
+            Event::ModelChanged {
+                provider: Some(provider),
+                ..
+            } => {
+                on_backend = matches_backend(provider);
+            }
+            Event::AssistantMessage { tokens: Some(t), .. } if on_backend && active_conv == Some(session_id) => {
+                total.input = total.input.saturating_add(t.input);
+                total.cached = total.cached.saturating_add(t.cached);
+                total.cache_write = total.cache_write.saturating_add(t.cache_write);
+                total.output = total.output.saturating_add(t.output);
+            }
+            _ => {}
+        }
+    }
+    total
 }
 
 /// How a session's work came out, for the agent that delegated it: what its
@@ -3283,6 +3355,7 @@ Read a; it holds x."
                             .filter(|m| m["role"] == "user")
                             .and_then(|m| m["content"].as_array_mut())
                         {
+                            first_content.retain(|block| block["type"] != "tool_result");
                             header.append(first_content);
                             *first_content = header;
                             0usize
@@ -3778,6 +3851,216 @@ Read a; it holds x."
         assert_eq!(empty.workspace, "");
         assert_eq!(empty.provider, DEFAULT_PROVIDER);
         assert!(!empty.turn_open && !empty.awaiting_approval);
+    }
+
+    #[test]
+    fn compaction_after_cancelled_tool_turn_strips_orphaned_tool_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path());
+        let mut log = store.create(Path::new("/work"), "cpa", "kimi-k3.1-pro").unwrap();
+
+        // Turn 1: cancelled while `tool_cancelled` was pending, logging synthetic cancellation ToolResult.
+        log.append(Event::TurnStart { turn: 1 }).unwrap();
+        log.append(Event::UserMessage {
+            text: "open sign-in".into(),
+            steering: false,
+            mode: Mode::Auto,
+            images: vec![],
+            files: vec![],
+        })
+        .unwrap();
+        log.append(Event::AssistantMessage {
+            content: vec![json!({
+                "type": "tool_use",
+                "id": "tool_cancelled",
+                "name": "run_command",
+                "input": { "command": "echo auth" }
+            })],
+            stop_reason: Some("tool_use".into()),
+            model: "k3.1-pro".into(),
+            usage: Value::Null,
+            tokens: None,
+        })
+        .unwrap();
+        log.append(Event::ToolResult {
+            tool_use_id: "tool_cancelled".into(),
+            tool: "run_command".into(),
+            content: "The turn stopped before this tool ran.".into(),
+            is_error: true,
+            meta: Value::Null,
+            images: vec![],
+        })
+        .unwrap();
+        log.append(Event::TurnEnd {
+            turn: 1,
+            reason: "cancelled".into(),
+            error: None,
+        })
+        .unwrap();
+
+        // Turn 2: image-only user message (`text: ""`), active tool call + result, then compaction keeping turn 2.
+        log.append(Event::TurnStart { turn: 2 }).unwrap();
+        log.append(Event::UserMessage {
+            text: String::new(),
+            steering: false,
+            mode: Mode::Auto,
+            images: vec![crate::events::Image {
+                media_type: "image/png".into(),
+                data: "iVBORw0KGgo=".into(),
+            }],
+            files: vec![],
+        })
+        .unwrap();
+        log.append(Event::AssistantMessage {
+            content: vec![json!({
+                "type": "tool_use",
+                "id": "tool_turn2",
+                "name": "read_file",
+                "input": { "path": "a.txt" }
+            })],
+            stop_reason: Some("tool_use".into()),
+            model: "k3.1-pro".into(),
+            usage: Value::Null,
+            tokens: None,
+        })
+        .unwrap();
+        log.append(Event::ToolResult {
+            tool_use_id: "tool_turn2".into(),
+            tool: "read_file".into(),
+            content: "hello".into(),
+            is_error: false,
+            meta: Value::Null,
+            images: vec![],
+        })
+        .unwrap();
+        log.append(Event::ContextCompacted {
+            summary: "Summary of turn 1".into(),
+            focus: None,
+            tokens_before: 100_000,
+            kept_from_turn: Some(2),
+            tokens: None,
+        })
+        .unwrap();
+
+        let derived = derive_messages(log.events());
+        let naive = naive_derive_messages_for_test(log.events());
+        assert_eq!(derived, naive);
+
+        // First user message must NOT retain `tool_cancelled` whose AssistantMessage was compacted away.
+        let first_blocks = derived[0]["content"].as_array().unwrap();
+        assert!(
+            first_blocks.iter().all(|b| b["type"] != "tool_result"),
+            "orphaned tool_result must be stripped from compacted head: {first_blocks:?}"
+        );
+        assert!(first_blocks.iter().any(|b| b["type"] == "image"));
+
+        // Chat Completions serialization must have every `role: "tool"` preceded by a matching `tool_calls` id.
+        let chat = crate::openai_chat::chat_messages("sys", &derived);
+        let mut declared = HashSet::new();
+        for msg in &chat {
+            if msg["role"] == "assistant"
+                && let Some(calls) = msg["tool_calls"].as_array()
+            {
+                for call in calls {
+                    if let Some(id) = call["id"].as_str() {
+                        declared.insert(id.to_string());
+                    }
+                }
+            } else if msg["role"] == "tool" {
+                let tid = msg["tool_call_id"].as_str().unwrap_or("");
+                assert!(
+                    declared.contains(tid),
+                    "dangling tool_call_id {tid:?} in chat_messages: {chat:?}"
+                );
+            }
+        }
+        assert!(declared.contains("tool_turn2"));
+        assert!(!declared.contains("tool_cancelled"));
+    }
+
+    #[test]
+    fn external_session_tokens_tracks_same_conversation_across_turns_and_provider_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path());
+        let mut log = store
+            .create(Path::new("/work"), "antigravity", "gemini-4-neon")
+            .unwrap();
+
+        log.append(Event::TurnStart { turn: 1 }).unwrap();
+        log.append(Event::ExternalSession {
+            backend: "antigravity".into(),
+            session_id: "agy-conv-1".into(),
+        })
+        .unwrap();
+        log.append(Event::AssistantMessage {
+            content: vec![json!({ "type": "text", "text": "t1" })],
+            stop_reason: Some("end_turn".into()),
+            model: "gemini-4-neon".into(),
+            usage: Value::Null,
+            tokens: Some(crate::llm::Tokens {
+                input: 11_030,
+                cached: 0,
+                cache_write: 0,
+                output: 370,
+            }),
+        })
+        .unwrap();
+        log.append(Event::TurnEnd {
+            turn: 1,
+            reason: "completed".into(),
+            error: None,
+        })
+        .unwrap();
+
+        // Switch away to a cloud provider on turn 2, then back to Antigravity on turn 3.
+        log.append(Event::ModelChanged {
+            provider: Some("cpa".into()),
+            model: "kimi-k3.1-pro".into(),
+        })
+        .unwrap();
+        log.append(Event::TurnStart { turn: 2 }).unwrap();
+        log.append(Event::AssistantMessage {
+            content: vec![json!({ "type": "text", "text": "cloud" })],
+            stop_reason: Some("end_turn".into()),
+            model: "k3.1-pro".into(),
+            usage: Value::Null,
+            tokens: Some(crate::llm::Tokens {
+                input: 50_000,
+                cached: 40_000,
+                cache_write: 0,
+                output: 900,
+            }),
+        })
+        .unwrap();
+        log.append(Event::TurnEnd {
+            turn: 2,
+            reason: "completed".into(),
+            error: None,
+        })
+        .unwrap();
+
+        log.append(Event::ModelChanged {
+            provider: Some("antigravity".into()),
+            model: "gemini-4-neon".into(),
+        })
+        .unwrap();
+        let prior = external_session_tokens(log.events(), "antigravity", "agy-conv-1");
+        assert_eq!(
+            prior,
+            crate::llm::Tokens {
+                input: 11_030,
+                cached: 0,
+                cache_write: 0,
+                output: 370,
+            }
+        );
+
+        // Forked session before any post-fork turn reports zero external tokens.
+        let forked = store.fork(log.events(), None).unwrap();
+        assert_eq!(
+            external_session_tokens(forked.events(), "antigravity", "agy-conv-1"),
+            crate::llm::Tokens::default()
+        );
     }
 
     #[cfg(unix)]

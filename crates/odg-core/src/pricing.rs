@@ -377,22 +377,25 @@ pub fn builtin_rate_for(model: &str) -> Option<ModelRate> {
         ModelRate::usd(2.50, 0.25, 2.50, 10.0)
     } else if m.starts_with("gpt-6.2-sol") || m.starts_with("gpt-4.1-mini") || m.starts_with("o4-mini") {
         ModelRate::usd(0.60, 0.15, 0.60, 2.40)
-    } else if m.starts_with("gemini-2.5-pro") || m.starts_with("gemini-3-pro") {
+    } else if m.starts_with("gemini-2.5-pro") || m.starts_with("gemini-3-pro") || m.starts_with("gemini-4-") {
         ModelRate::usd(1.25, 0.31, 1.25, 10.0)
-    } else if m.starts_with("gemini-2.5-flash") || m.starts_with("gemini-3-flash") || m.starts_with("gemini-2.0-flash")
+    } else if m.starts_with("gemini-2.5-flash")
+        || m.starts_with("gemini-3-flash")
+        || m.starts_with("gemini-3.8-flash")
+        || m.starts_with("gemini-2.0-flash")
     {
         ModelRate::usd(0.30, 0.075, 0.30, 2.50)
     } else if m.starts_with("deepseek-v4") || m.starts_with("deepseek-chat") || m.starts_with("deepseek-reasoner") {
         ModelRate::usd(0.28, 0.028, 0.28, 1.10)
     } else if m.starts_with("deepseek-flash") {
         ModelRate::usd(0.14, 0.014, 0.14, 0.56)
-    } else if m.starts_with("kimi-k3.1-pro-highspeed") {
+    } else if m.starts_with("kimi-k3.1-pro-highspeed") || m.starts_with("k3.1-pro-highspeed") {
         ModelRate::cny(26.0, 1.30, 26.0, 136.0)
-    } else if m.starts_with("kimi-k3.1-pro") {
+    } else if m.starts_with("kimi-k3.1-pro") || m.starts_with("k3.1-pro") {
         ModelRate::cny(13.0, 1.30, 13.0, 68.0)
-    } else if m.starts_with("kimi-k3") {
+    } else if m.starts_with("kimi-k3") || m == "k3" || m.starts_with("k3-") || m.starts_with("k3.") {
         ModelRate::cny(20.0, 2.00, 20.0, 100.0)
-    } else if m.starts_with("kimi-k2") {
+    } else if m.starts_with("kimi-k2") || m.starts_with("k2.") || m.starts_with("k2-") {
         ModelRate::cny(6.50, 1.30, 6.50, 27.0)
     } else if m.starts_with("glm-5.3-flash") || m.contains("flash") {
         ModelRate::usd(0.15, 0.03, 0.15, 0.60)
@@ -551,12 +554,19 @@ impl PriceCatalogStore {
             }
         }
 
-        // 2. Synced models.dev cache (provider-scoped first, then bare slug across providers).
-        let synced_keys = [
+        // 2. Synced models.dev cache (provider-scoped first, then bare slug across providers,
+        //    plus `kimi-` prefixed alias when gateways return bare `k3.1-pro` / `k2.7-code`).
+        let prefixed_alias = ((slug.starts_with("k3") || slug.starts_with("k2")) && !slug.starts_with("kimi-"))
+            .then(|| format!("kimi-{slug}"));
+        let mut synced_keys = vec![
             format!("{kind}/{slug}"),
             format!("{kind}/{stripped}"),
             format!("openrouter/{slug}"),
         ];
+        if let Some(ref alias) = prefixed_alias {
+            synced_keys.push(format!("{kind}/{alias}"));
+            synced_keys.push(format!("moonshot/{alias}"));
+        }
         for key in &synced_keys {
             if let Some(entry) = guard.synced.models.get(key) {
                 let mut resolved = entry.rate;
@@ -564,12 +574,9 @@ impl PriceCatalogStore {
                 return Some(resolved);
             }
         }
-        if let Some(entry) = guard
-            .synced
-            .models
-            .values()
-            .find(|e| e.model == slug || e.model == stripped)
-        {
+        if let Some(entry) = guard.synced.models.values().find(|e| {
+            e.model == slug || e.model == stripped || prefixed_alias.as_deref().is_some_and(|alias| e.model == alias)
+        }) {
             let mut resolved = entry.rate;
             resolved.source = PriceSource::ModelsDev;
             return Some(resolved);

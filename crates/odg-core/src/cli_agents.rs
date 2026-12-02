@@ -40,7 +40,10 @@ use crate::providers::Listed;
 pub use args::{build_args, build_turn_args, detect_untrusted_cli_configs};
 pub use models::resolve_cursor_model_for_effort;
 pub use parser::{StreamParser, clean_tool_result, normalize_tool};
-pub use prompt::{TempImagesGuard, build_handoff_brief, build_prompt, build_skills_brief, materialize_cli_images};
+pub use prompt::{
+    TempImagesGuard, build_handoff_brief, build_prompt, build_skills_brief, build_skills_brief_for_workspace,
+    materialize_cli_images,
+};
 
 pub(crate) const CLI_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 pub(crate) const MAX_CLI_LINE_BYTES: usize = 16 * 1024 * 1024;
@@ -103,6 +106,17 @@ pub(crate) fn scrubbed_env_keys(kind: CliKind, model: &str) -> Vec<&'static str>
 
 pub(crate) fn should_bridge_mcp(mode: Mode, read_only: bool) -> bool {
     !read_only && matches!(mode, Mode::Auto | Mode::Bypass)
+}
+
+/// Whether `kind` can directly `read_file` out-of-workspace skill directories (`~/.odg/skills`)
+/// under `(mode, read_only)`. `Antigravity` cannot accept `--add-dir ~/.odg/skills` (it sorts
+/// Active Workspaces alphabetically and would hijack `Command Working Directory`), so outside-workspace
+/// reads only succeed when `--dangerously-skip-permissions` is active (`Auto` / `Bypass` and not `read_only`).
+pub(crate) fn can_read_external_skill_dirs(kind: CliKind, mode: Mode, read_only: bool) -> bool {
+    match kind {
+        CliKind::Antigravity => !read_only && matches!(mode, Mode::Auto | Mode::Bypass),
+        _ => true,
+    }
 }
 
 /// Which local coding-agent CLI backs a provider.
@@ -435,6 +449,9 @@ pub struct TurnParams<'a> {
     pub image_paths: Vec<PathBuf>,
     /// Enabled `odg` MCP servers (`~/.odg/mcp.json`) to bridge into CLIs supporting per-turn MCP config.
     pub mcp_servers: BTreeMap<String, crate::mcp::ServerConfig>,
+    /// Tokens already logged on earlier turns for the resumed external `conversation_id` so CLIs reporting
+    /// cumulative conversation totals (such as `agy`) do not double-count earlier turns.
+    pub prior_session_tokens: Tokens,
 }
 
 /// Callbacks bridging external CLI stream events into the owning `Session`.

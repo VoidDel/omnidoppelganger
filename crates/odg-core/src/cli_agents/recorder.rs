@@ -389,7 +389,7 @@ impl<'a, S: Sink> TurnRecorder<'a, S> {
                 {
                     self.known_files.insert(path.clone(), bytes);
                 }
-                let effective_output = if output.trim().is_empty() {
+                let (effective_output, effective_is_error) = if output.trim().is_empty() {
                     if is_error {
                         let from_transcript = if self.params.kind == CliKind::Antigravity {
                             self.logged_conv
@@ -399,25 +399,47 @@ impl<'a, S: Sink> TurnRecorder<'a, S> {
                         } else {
                             None
                         };
-                        from_transcript.unwrap_or_else(|| empty_tool_error_fallback(&started.name, self.params.mode))
+                        (
+                            from_transcript
+                                .unwrap_or_else(|| empty_tool_error_fallback(&started.name, self.params.mode)),
+                            true,
+                        )
                     } else if self.params.kind == CliKind::Antigravity
                         && matches!(started.name.as_str(), "web_search" | "fetch_url")
                     {
-                        self.logged_conv
+                        let recovered = self
+                            .logged_conv
                             .as_deref()
                             .zip(call_key.parse::<u64>().ok())
                             .and_then(|(conv, step)| crate::antigravity::lookup_step_content(conv, step))
-                            .unwrap_or(output)
+                            .unwrap_or(output);
+                        (recovered, false)
+                    } else if self.params.kind == CliKind::Antigravity
+                        && started.name == "run_command"
+                        && (self.params.read_only || !matches!(self.params.mode, Mode::Auto | Mode::Bypass))
+                    {
+                        // In headless `agy --print` without `--dangerously-skip-permissions` (`Plan`/`Edit`/`Manual`),
+                        // commands requiring interactive confirmation are soft-denied with `state: "DONE"` and an empty
+                        // output (while executed commands always carry the `"Command exited with code ..."` envelope).
+                        let recovered = self
+                            .logged_conv
+                            .as_deref()
+                            .zip(call_key.parse::<u64>().ok())
+                            .and_then(|(conv, step)| crate::antigravity::lookup_step_content(conv, step));
+                        match recovered {
+                            Some(text) => (text, false),
+                            None => (empty_tool_error_fallback("run_command", self.params.mode), true),
+                        }
                     } else {
-                        output
+                        (output, false)
                     }
                 } else {
-                    output
+                    (output, is_error)
                 };
                 let (mut clean_output, mut meta) =
-                    clean_tool_result(&started.name, &started.input, &effective_output, is_error);
+                    clean_tool_result(&started.name, &started.input, &effective_output, effective_is_error);
                 if started.name == "read_file"
-                    && !is_error
+                    && !effective_is_error
                     && let Some((ref path, _)) = started.target
                     && let Some(media_type) = image_media_type(path)
                     && path.is_file()
@@ -442,16 +464,16 @@ impl<'a, S: Sink> TurnRecorder<'a, S> {
                         self.external_artifacts.push(path.clone());
                     }
                 }
-                if matches!(started.name.as_str(), "edit_file" | "write_file") && !is_error {
+                if matches!(started.name.as_str(), "edit_file" | "write_file") && !effective_is_error {
                     self.enrich_file_edit(&call_key, &started, had_start, &mut clean_output, &mut meta);
-                } else if started.name == "delete_file" && !is_error {
+                } else if started.name == "delete_file" && !effective_is_error {
                     self.enrich_file_delete(&started, &mut clean_output, &mut meta);
                 }
                 self.sink.log(Event::ToolResult {
                     tool_use_id: started.id,
                     tool: started.name,
                     content: clean_output,
-                    is_error,
+                    is_error: effective_is_error,
                     meta,
                     images: Vec::new(),
                 })?;
@@ -466,16 +488,28 @@ impl<'a, S: Sink> TurnRecorder<'a, S> {
             } => {
                 self.record_conv(conversation_id)?;
                 // Compute unrecorded token remainder: if `Result` carries cumulative turn tokens, subtract
-                // `accounted_tokens` (and discard any unlogged `pending_usage` superseded by the summary);
+                // `accounted_tokens` (and for `Antigravity`, which reports conversation-wide cumulative totals
+                // across resumed `--conversation <id>` turns, also subtract `prior_session_tokens`);
                 // otherwise fall back to any unlogged `pending_usage`.
                 let (rem_usage, rem_tokens) = match tokens {
                     Some(total) => {
                         let _ = self.pending_usage.take();
+                        let turn_total = if self.params.kind == CliKind::Antigravity {
+                            let prior = &self.params.prior_session_tokens;
+                            Tokens {
+                                input: total.input.saturating_sub(prior.input),
+                                cached: total.cached.saturating_sub(prior.cached),
+                                cache_write: total.cache_write.saturating_sub(prior.cache_write),
+                                output: total.output.saturating_sub(prior.output),
+                            }
+                        } else {
+                            total
+                        };
                         let rem = Tokens {
-                            input: total.input.saturating_sub(self.accounted_tokens.input),
-                            cached: total.cached.saturating_sub(self.accounted_tokens.cached),
-                            cache_write: total.cache_write.saturating_sub(self.accounted_tokens.cache_write),
-                            output: total.output.saturating_sub(self.accounted_tokens.output),
+                            input: turn_total.input.saturating_sub(self.accounted_tokens.input),
+                            cached: turn_total.cached.saturating_sub(self.accounted_tokens.cached),
+                            cache_write: turn_total.cache_write.saturating_sub(self.accounted_tokens.cache_write),
+                            output: turn_total.output.saturating_sub(self.accounted_tokens.output),
                         };
                         let non_zero = rem.input > 0 || rem.cached > 0 || rem.output > 0;
                         (if non_zero { usage } else { Value::Null }, non_zero.then_some(rem))
