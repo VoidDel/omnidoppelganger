@@ -183,6 +183,12 @@ jobs:
           TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
         run: |
           set -euo pipefail
+          for VAR in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD TAURI_UPDATER_PUBKEY; do
+            if [ -n "${!VAR:-}" ]; then
+              CLEAN="$(node -e 'process.stdout.write((process.env[process.argv[1]] || "").replace(/^\uFEFF/, "").trim())' "$VAR")"
+              export "$VAR=$CLEAN"
+            fi
+          done
           for VAR in APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD TAURI_UPDATER_PUBKEY; do
             if [ -z "${!VAR:-}" ]; then
               unset "$VAR"
