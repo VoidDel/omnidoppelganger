@@ -43,6 +43,13 @@ export async function connect(port, timeoutMs = 60_000) {
       waiting.set(id, { resolve, reject });
       socket.send(JSON.stringify({ id, method, params }));
     });
+  // Keep a deterministic 1440x900 desktop viewport even on 1024x768 CI virtual displays (`windows-latest`).
+  await send("Emulation.setDeviceMetricsOverride", {
+    width: 1440,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
 
   /** Run an expression in the page and return its value. A thrown error rejects. */
   const evaluate = async (expression) => {

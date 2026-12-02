@@ -1105,7 +1105,13 @@ mod tests {
                 output: 10,
             },
         );
-        tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(6);
+        while tokio::time::Instant::now() < deadline {
+            if ModelUsageStore::at(&path).list()[0].input_tokens == 500 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
         assert_eq!(ModelUsageStore::at(&path).list()[0].input_tokens, 500);
     }
 
