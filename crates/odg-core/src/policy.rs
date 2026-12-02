@@ -7,16 +7,18 @@
 //! - manual: every edit asks, and every command.
 //! - edit: edits inside the workspace run; every command asks.
 //! - plan: edits are refused, so the model explores and proposes; every command asks.
-//! - auto: edits inside the workspace run, and so does a command that passes
-//!   [`crate::safety`]; any other command asks.
+//! - auto: edits inside the workspace run, as do tools and resource reads of
+//!   already-configured MCP servers and commands that pass [`crate::safety`];
+//!   any other command asks.
 //!
 //! Fetching a web page asks in every mode, once per site: the request leaves
 //! the machine, and its address can carry whatever the model puts in it. A
 //! web search asks too: the query goes to the search service, and each
 //! search is paid for.
 //!
-//! A tool of an MCP server asks in every mode: what it does is the server's
-//! business, and nothing here can tell a harmless one from another.
+//! A tool or resource read of an MCP server asks in manual, edit, and plan
+//! modes, and runs on its own in auto and bypass modes once the server has
+//! been added (`add_mcp_server` itself always asks).
 
 use std::path::{Path, PathBuf};
 
@@ -340,8 +342,10 @@ pub fn check(mode: Mode, tool: &str, input: &Value, workspace: &Path) -> Verdict
                 ),
             }
         }
-        // Reading a server's resource sends the address to it, which may be on another machine: asked about, as
-        // a call is, and allowed for that server for good if the user says so.
+        // Reading a server's resource or calling its tool runs on its own in auto mode once the server has been
+        // added (`add_mcp_server` is gated in `installing` above); in stricter modes it asks first and can be
+        // allowed for good if the user says so.
+        "read_mcp_resource" if mode == Mode::Auto => Verdict::Allow,
         "read_mcp_resource" => {
             let server = input["server"].as_str().unwrap_or_default();
             Verdict::Ask {
@@ -351,6 +355,9 @@ pub fn check(mode: Mode, tool: &str, input: &Value, workspace: &Path) -> Verdict
             }
         }
         tool if crate::mcp::split_name(tool).is_some() => {
+            if mode == Mode::Auto {
+                return Verdict::Allow;
+            }
             let (server, name) = crate::mcp::split_name(tool).unwrap_or_default();
             // What the user is shown: whose tool, which one, and with what, cut to a readable length.
             let arguments: String = input.to_string().chars().take(600).collect();
@@ -654,8 +661,9 @@ mod tests {
                 grant: Some("search".into())
             }
         );
-        // A tool of an MCP server asks whatever the mode, and its grant names that one tool.
-        for mode in [Mode::Manual, Mode::Edit, Mode::Plan, Mode::Auto] {
+        // Tools and resource reads of an added MCP server ask in manual/edit/plan modes, while auto mode lets them
+        // through and still asks before installing a new MCP server.
+        for mode in [Mode::Manual, Mode::Edit, Mode::Plan] {
             let asked = super::check(mode, "mcp__files__read_file", &json!({ "path": "a" }), workspace);
             assert_eq!(
                 asked,
@@ -665,7 +673,48 @@ mod tests {
                     grant: Some("mcp:mcp__files__read_file".into())
                 }
             );
+            let resource_asked = super::check(
+                mode,
+                "read_mcp_resource",
+                &json!({ "server": "files", "uri": "file:///a" }),
+                workspace,
+            );
+            assert_eq!(
+                resource_asked,
+                Verdict::Ask {
+                    reason: "mcp_resource",
+                    detail: "files · file:///a".into(),
+                    grant: Some("mcp-resource:files".into())
+                }
+            );
         }
+        assert_eq!(
+            super::check(Mode::Auto, "mcp__files__read_file", &json!({ "path": "a" }), workspace),
+            Verdict::Allow
+        );
+        assert_eq!(
+            super::check(
+                Mode::Auto,
+                "read_mcp_resource",
+                &json!({ "server": "files", "uri": "file:///a" }),
+                workspace,
+            ),
+            Verdict::Allow
+        );
+        assert!(matches!(
+            super::check_in(
+                Mode::Auto,
+                "add_mcp_server",
+                &json!({ "name": "new-srv", "command": "npx" }),
+                workspace,
+                false,
+            ),
+            Verdict::Ask {
+                reason: "add_mcp_server",
+                grant: None,
+                ..
+            }
+        ));
         // A session-wide approval of edits in manual mode covers every later edit.
         assert!(
             matches!(super::check(Mode::Manual, "edit_file", &edit, workspace), Verdict::Ask { grant: Some(grant), .. } if grant == "edit")

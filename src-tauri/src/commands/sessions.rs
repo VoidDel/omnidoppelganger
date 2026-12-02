@@ -439,12 +439,6 @@ pub async fn set_effort(app: State<'_, App>, id: String, effort: String) -> Resu
 pub async fn set_mode(app: State<'_, App>, id: String, mode: Mode) -> Result<SessionItem, String> {
     let core = app.0.clone();
     let session = core.live(&id).await?;
-    if mode == Mode::Bypass && session.summary().worktree.is_none() {
-        return Err(
-            "only a session in a worktree of its own can be left to ask about nothing; start one with the branch button beside the folder"
-                .to_string(),
-        );
-    }
     session.set_mode(mode);
     tokio::task::spawn_blocking(move || core.item(session.summary(), session.status()))
         .await

@@ -154,8 +154,8 @@ export interface ComposerProps {
   /** `files`: the paths of the files attached. */
   onSend: (text: string, images: Image[], files: string[]) => void;
   onStop: () => void;
-  /** Whether the session works in a worktree of its own, the only place 全权托付 may be switched on. */
-  trustable: boolean;
+  /** Whether 全权托付 (bypass mode) may be switched on in this composer. */
+  trustable?: boolean;
   /** Session id + shared draft map so moving between center chat and side chat keeps typed words and attachments intact. */
   sessionKey?: string;
   /** Session workspace directory for `@` file mention autocomplete and attachment resolution. */
@@ -260,7 +260,7 @@ export function Composer(props: ComposerProps) {
           : null;
   const agyQuota = useProviderQuota(quotaSource);
   const activeQuotaGroup = quotaSource ? quotaGroupForModel(agyQuota.quota, model) : undefined;
-  const { onLimit, onCompact, onModel, onEffort, listModels, onMode, onCarryOut, onSend, onStop, seed, onSeedConsumed, trustable, sessionKey, workspace, drafts, commands: given, placeholder, acceptDrops = true, aside = false } = props;
+  const { onLimit, onCompact, onModel, onEffort, listModels, onMode, onCarryOut, onSend, onStop, seed, onSeedConsumed, trustable = true, sessionKey, workspace, drafts, commands: given, placeholder, acceptDrops = true, aside = false } = props;
   const cli = cliOf(provider);
   const providerName = provider?.name ?? providerId;
   const limits = [...LIMITS.filter((limit) => limit < contextCeiling), contextCeiling];

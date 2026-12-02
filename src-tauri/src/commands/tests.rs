@@ -546,6 +546,13 @@ async fn app_core_worktree_session_allows_bypass_mode_and_delete_cleans_worktree
     let (_tmp, ws, _llm, core, _rx) = setup_core();
     init_git_repo(&ws);
 
+    // Direct non-worktree sessions also support Bypass mode without downgrading to Auto.
+    let plain_session = core.start(ws.clone(), false, None).unwrap();
+    assert!(plain_session.summary().worktree.is_none());
+    plain_session.set_mode(Mode::Bypass);
+    assert_eq!(plain_session.mode(), Mode::Bypass);
+    drop(plain_session);
+
     let wt_session = core.start(ws.clone(), true, None).unwrap();
     let wt_id = wt_session.id().to_string();
     let checkout_path = PathBuf::from(&wt_session.summary().worktree.unwrap().checkout);

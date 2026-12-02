@@ -628,7 +628,7 @@ pub(super) async fn add_mcp_server(input: &Value, context: &ToolContext) -> Resu
     match status {
         Some(status) if status.state == "ready" => Ok(ToolOutput::ok(
             format!(
-                "Added `{name}` to the user's MCP servers, and it is connected. Its tools, offered from your next step on as mcp__{name}__<tool>, each call asking the user first: {}.",
+                "Added `{name}` to the user's MCP servers, and it is connected. Its tools, offered from your next step on as mcp__{name}__<tool>, each call asking the user first unless auto or bypass mode is on: {}.",
                 if status.tools.is_empty() {
                     "none".to_string()
                 } else {

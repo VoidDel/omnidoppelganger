@@ -46,7 +46,7 @@
 | ~~语言服务按需下载~~ 已完成（Rust、TypeScript/JavaScript、Python）：没装时由应用经本尊同意下载，按内置版本和校验码核对后放进 `~/.odg/lsp`（分身通过 `language_server` 工具查看或下载，设置的「神通」里也能一键下载和移除）：Rust 下载 `rust-analyzer`（约 15 MB）；TypeScript/JavaScript 下载 TypeScript 7 原生包（约 9–10 MB，`tsc --lsp --stdio`，`runExternalCode` 关闭且 `npm_config_offline=true`，无需请示）；Python 下载 Astral `ty`（约 14–18 MB，`ty server`）。三者均为独立原生程序，不依赖本机 Node 或 Python。C/C++（`clangd`）与 Go（`gopls`）仍由用户自行安装 | 中 |
 | ~~给后台命令写输入（`command_input`）：交互式脚手架、REPL、要按 y 确认的命令现在只能绕开~~ 已完成。后台命令的标准输入留着不关，`command_input` 往里写一行（默认带回车），也可以结束输入，写完等一会儿把它的回应一并带回来；前台命令仍然没有输入，问话会立刻失败而不是卡住。每次输入都先请示，请示上写着是哪条命令、打进去什么，"之后都准"只管这一个后台命令，不能永准。写进去的是管道不是伪终端（完整交互式终端见右侧「终端」面板） | 中 |
 | ~~呈上计划（`present_plan`）：先谋后动用专门工具呈交方案卡片~~ 已完成。先谋后动下分身用它呈上计划（Markdown，可带标题），对话里单独成一张计划卡片，这一轮随之结束，不再多问模型一次；"照计划动手"的按钮以它为准。别的禁制下调用它会被告知直接动手。子分身不提供 | 小 |
-| ~~MCP 资源（`list_mcp_resources`、`read_mcp_resource`）~~ 已完成。有法器提供资源时才提供这两个工具。列出（含地址模板、分页）不用请示；读要先请示，因为地址会发给那个服务，可以对这个法器"之后都准"或"此府永准"。读到的文字照给，图片交给能看图的模型，别的二进制内容只说明是什么 | 小 |
+| ~~MCP 资源（`list_mcp_resources`、`read_mcp_resource`）~~ 已完成。有法器提供资源时才提供这两个工具。列出（含地址模板、分页）不用请示；读在放手施为与全权托付下自动放行，其余禁制下要先请示（因为地址会发给那个服务），可以对这个法器"之后都准"或"此府永准"。读到的文字照给，图片交给能看图的模型，别的二进制内容只说明是什么 | 小 |
 | ~~只读探查型子分身（`delegate` `read_only: true`）~~ 已完成。主分身调用 `delegate` 拆派任务时可为单个子任务指定 `"read_only": true`：该子分身的工具表自动剥离 `edit_file`、`write_file`、`delete_file`、`move_file`、`generate_image`、`install_skill`、`add_mcp_server` 等一切写操作工具，且执行 `run_command` 时强制经 `safety::check_read_only` 校验，即便父分身处于「全权托付」（`Mode::Bypass`）下也严禁修改任何文件，专用于并发代码走读、架构摸底与安全审计 | 小 |
 
 ## 第三优先

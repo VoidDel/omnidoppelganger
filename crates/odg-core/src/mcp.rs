@@ -5,14 +5,15 @@
 //! `mcpServers` shape most MCP servers document. One with a `command` is
 //! started as a process and spoken to over its standard streams; one with a
 //! `url` is spoken to over HTTP. Each server's tools reach the model as
-//! `mcp__<server>__<tool>`, and every call asks the user first (see
-//! [`crate::policy`]): what such a tool does is the server's business.
+//! `mcp__<server>__<tool>`, asking the user first in manual, edit, and plan
+//! modes and running automatically once configured in auto and bypass modes
+//! (see [`crate::policy`]).
 //!
 //! Tools are used, and resources: what a server offers to be read (files,
 //! documents, database schemas), listed and read with `list_mcp_resources`
-//! and `read_mcp_resource`, a read asked about as a call is. A server's
-//! prompts are not used, and its requests to the client (sampling, roots)
-//! are declined.
+//! and `read_mcp_resource`, a read governed by the same mode rules as a tool
+//! call. A server's prompts are not used, and its requests to the client
+//! (sampling, roots) are declined.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};

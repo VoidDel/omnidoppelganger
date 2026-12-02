@@ -560,12 +560,12 @@ try {
   check(thoughtNow.height < 30 && thoughtNow.full && thoughtNow.end && thoughtLater.full, "a long thought is one line, held at its newest words, and stays so");
   await page.waitForText("推演完了。");
 
-  // 全权托付 is offered only where a worktree keeps the work apart, after saying what it means, and shows in cinnabar.
+  // 全权托付 is offered in both direct folder sessions and isolated worktree sessions, after saying what it means, and shows in cinnabar.
   const modeButton = `[...document.querySelectorAll(".composer-row .select-button")].find((button) => button.querySelector(".label")?.textContent === "禁制")`;
   const bypassOption = `[...document.querySelectorAll(".mode-option.danger")][0]`;
   await page.evaluate(`${modeButton}.click()`);
   await page.waitFor("the 禁制 menu", `!!${bypassOption}`);
-  check(await page.evaluate(`${bypassOption}.disabled`), "全权托付 cannot be picked for a 分身 that works in the folder itself");
+  check(!(await page.evaluate(`${bypassOption}.disabled`)), "全权托付 can be picked directly for a 分身 in the folder itself");
   await page.evaluate(`${modeButton}.click()`);
   await page.evaluate(`document.querySelector(".group-add.apart").click()`);
   await page.waitFor("a session with a worktree of its own", `document.querySelector(".main-header .branch")?.textContent.trim().startsWith("odg/")`);

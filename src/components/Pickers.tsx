@@ -56,7 +56,7 @@ function BypassDialog({ onConfirm, onClose }: { onConfirm: () => void; onClose: 
         <h2 id={titleId}>全权托付这个分身？</h2>
         <p>托付之后，分身做什么都不再请示：跑任何命令、改洞府之外的文件、改 .git、上网、动用身外法器，一概自行放行。</p>
         <p>
-          <strong>Windows 上没有结界保护。</strong>它能删除、改写这台电脑上本尊能动的任何文件，也能把文件内容发到网上。它在独立工作树里改的东西，并回前不会进洞府；但洞府之外的一切不受保护。
+          <strong>Windows 上没有结界保护。</strong>它能直接改写、删除当前洞府及这台电脑上本尊能动的任何文件，也能把文件内容发到网上。
         </p>
         <p className="muted">只对这个分身生效，不会成为新分身的默认，功课也用不了。随时可以在禁制菜单里换回别的。</p>
         <div className="actions">
@@ -444,12 +444,12 @@ export const LIMITS = [50_000, 100_000, 200_000, 500_000];
 export function ModePicker({
   mode,
   onMode,
-  trustable,
+  trustable = true,
   cli = null,
 }: {
   mode: Mode;
   onMode: (mode: Mode) => void;
-  trustable: boolean;
+  trustable?: boolean;
   cli?: CliBackend | null;
 }) {
   const { locale, t } = useI18n();
@@ -530,7 +530,6 @@ export function ModePicker({
             aria-checked={mode === "bypass"}
             className="mode-option danger"
             disabled={!trustable}
-            title={trustable ? undefined : "只有独立工作树的分身才能全权托付：在洞府名旁点分支图标化一个"}
             onClick={() => {
               setOpen(false);
               if (mode !== "bypass") setConfirming(true);
@@ -539,7 +538,7 @@ export function ModePicker({
             <ModeIcon mode="bypass" />
             <span className="mode-text">
               <span className="name">{localizedBypass.name}</span>
-              <span className="hint">{trustable ? modeHintFor("bypass", cli, locale) : "只有独立工作树的分身才能托付"}</span>
+              <span className="hint">{modeHintFor("bypass", cli, locale)}</span>
             </span>
             {mode === "bypass" ? CHECK : <span className="check" aria-hidden="true" />}
           </button>

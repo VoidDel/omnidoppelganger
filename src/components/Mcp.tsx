@@ -540,7 +540,7 @@ export function McpPage({ config, servers, home, settingsView, onSave, onRefresh
           <h1>
             法器
             <Info>
-              法器是 MCP 服务：给分身添上内置工具之外的本事，查文档、搜网页、操控浏览器。启用后，它带来的工具交给每个分身；分身每次动用前都要请示，可以选之后都准。
+              法器是 MCP 服务：给分身添上内置工具之外的本事，查文档、搜网页、操控浏览器。启用后，它带来的工具交给每个分身；放手施为下已接入的法器自动放行，其余禁制下动用前会先请示，可以选之后都准。
             </Info>
           </h1>
         </section>

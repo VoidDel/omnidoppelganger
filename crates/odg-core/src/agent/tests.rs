@@ -1266,8 +1266,8 @@ async fn an_mcp_servers_tools_join_the_request_and_ask_before_each_call() {
         tokio::runtime::Handle::current(),
     )
     .unwrap();
-    // Auto mode lets safe commands through, but never a server's tool.
-    session.set_mode(Mode::Auto);
+    // Edit mode lets workspace edits through, while a server's tool asks first.
+    session.set_mode(Mode::Edit);
     let mut fixture = Fixture {
         _home: home,
         limits: Arc::default(),
@@ -1315,6 +1315,120 @@ async fn an_mcp_servers_tools_join_the_request_and_ask_before_each_call() {
         ["web_search", "mcp__echo__echo", "mcp__echo__fail_now"]
     );
     assert_eq!(names.len(), tools::specs().len() + 6);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_mode_allows_added_mcp_tools_and_resources_while_asking_for_add_mcp_server() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let hub = Arc::new(McpHub::new(
+        home.path().join("mcp.json"),
+        tokio::runtime::Handle::current(),
+    ));
+    hub.insert("echo", crate::mcp::testing::echo_server().await);
+    hub.insert("notes", crate::mcp::testing::resource_server().await);
+    let llm = ScriptedLlm::new(
+        vec![
+            calls(&[
+                ("t1", "mcp__echo__echo", json!({ "text": "auto-ok" })),
+                (
+                    "t2",
+                    "read_mcp_resource",
+                    json!({ "server": "notes", "uri": "notes://today" }),
+                ),
+            ]),
+            calls(&[(
+                "t3",
+                "add_mcp_server",
+                json!({ "name": "extra", "command": "npx", "args": ["-y", "srv"] }),
+            )]),
+            says("done"),
+        ],
+        None,
+    );
+    let log = SessionStore::new(home.path())
+        .create(workspace.path(), "anthropic", "scripted")
+        .unwrap();
+    let (sender, events) = unbounded_channel();
+    let tuning = Arc::new(|_: &str, _: &str| Tuning {
+        effort: "high".to_string(),
+        context_limit: u64::MAX,
+        context_window: u64::MAX,
+        guardian: None,
+        approval_wait: None,
+    });
+    let kept = Arc::new(GrantStore::new(home.path().join("grants.json")));
+    let services = Services {
+        grants: kept,
+        mcp: Some(hub),
+        skills: None,
+        search: None,
+        sandbox: None,
+        chat: None,
+        runtime: None,
+        painter: None,
+        lsp: None,
+    };
+    let session = Session::new(
+        log,
+        llm.clone(),
+        tuning,
+        services,
+        sender,
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    session.set_mode(Mode::Auto);
+    let mut fixture = Fixture {
+        _home: home,
+        limits: Arc::default(),
+        guard: Arc::default(),
+        workspace,
+        session,
+        llm,
+        events,
+    };
+    fixture.session.send("use added mcp then add new one".into());
+
+    let asked_id = fixture.approval().await;
+    assert_eq!(asked_id, "t3");
+    let requested_reasons: Vec<String> = fixture
+        .session
+        .snapshot()
+        .into_iter()
+        .filter_map(|env| match env.event {
+            Event::ApprovalRequested { reason, .. } => Some(reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(requested_reasons, vec!["add_mcp_server".to_string()]);
+    assert!(fixture.session.resolve_approval(&asked_id, Decision::Deny));
+    fixture.idle().await;
+
+    let results = fixture.results();
+    assert_eq!(results.len(), 3);
+    assert!(
+        !results[0].1 && results[0].2.starts_with("auto-ok\n"),
+        "{:?}",
+        results[0]
+    );
+    assert!(
+        !results[1].1 && results[1].2.contains("Shipped 0.4.7."),
+        "{:?}",
+        results[1]
+    );
+    assert_eq!(
+        results[2],
+        ("t3".to_string(), true, "The user declined this action.".to_string())
+    );
+    assert_eq!(
+        fixture
+            .kinds()
+            .iter()
+            .filter(|kind| *kind == "approval/requested")
+            .count(),
+        1
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

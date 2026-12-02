@@ -45,7 +45,7 @@ Options:
       --export <id>       Export a stored session as Markdown to standard output.
       --provider <id>     The model provider. Default: the one chosen in settings.
       --model <id>        The model. Default: the one chosen in settings.
-      --mode <mode>       manual, edit, plan, auto, or bypass (-w). Default: from settings.
+      --mode <mode>       manual, edit, plan, auto, or bypass. Default: from settings.
       --yes               Approve everything the agent asks for. It will run any command.
       --no                Decline everything the agent asks for. The default when
                           standard input is not a terminal.
@@ -138,9 +138,6 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Options, String>
     }
     if options.worktree && (options.continue_latest || options.resume.is_some()) {
         return Err("--worktree starts a new session and cannot be combined with --continue or --resume".to_string());
-    }
-    if options.mode == Some(Mode::Bypass) && !options.worktree && !options.continue_latest && options.resume.is_none() {
-        return Err("--mode bypass requires --worktree (-w) or resuming a worktree session".to_string());
     }
     options.task = words.join(" ").trim().to_string();
     if options.export.is_none() && options.land.is_none() && options.task.is_empty() {
@@ -362,7 +359,6 @@ enum ExitOutcome {
 }
 
 enum RunError {
-    Usage(String),
     Runtime(String),
 }
 
@@ -563,14 +559,6 @@ async fn run(options: Options) -> Result<ExitOutcome, RunError> {
         Some(id) => Some(session_store.peek(id).map_err(|e| e.to_string())?),
         None => None,
     };
-    if options.mode == Some(Mode::Bypass)
-        && !options.worktree
-        && existing_summary.as_ref().and_then(|s| s.worktree.as_ref()).is_none()
-    {
-        return Err(RunError::Usage(
-            "--mode bypass requires --worktree (-w) or resuming a worktree session".to_string(),
-        ));
-    }
 
     let provider_id = options
         .provider
@@ -1243,7 +1231,7 @@ async fn run_daemon(subcommand: &str) -> ExitCode {
                                     session: None,
                                     error: Some("scheduled run interrupted".to_string()),
                                 },
-                                Err(RunError::Usage(e) | RunError::Runtime(e)) => odg_core::schedule::Run {
+                                Err(RunError::Runtime(e)) => odg_core::schedule::Run {
                                     at,
                                     session: None,
                                     error: Some(e),
@@ -1285,10 +1273,6 @@ async fn runtime_main() -> ExitCode {
         Ok(ExitOutcome::Completed) => ExitCode::SUCCESS,
         Ok(ExitOutcome::Failed) => ExitCode::FAILURE,
         Ok(ExitOutcome::Interrupted) => ExitCode::from(130),
-        Err(RunError::Usage(message)) => {
-            eprintln!("odg: {message}");
-            ExitCode::from(2)
-        }
         Err(RunError::Runtime(message)) => {
             eprintln!("odg: {message}");
             ExitCode::FAILURE
@@ -1395,11 +1379,7 @@ mod tests {
                 .unwrap_err()
                 .contains("manual, edit, plan, auto, or bypass")
         );
-        assert!(
-            parsed(&["--mode", "bypass", "x"])
-                .unwrap_err()
-                .contains("requires --worktree")
-        );
+        assert_eq!(parsed(&["--mode", "bypass", "x"]).unwrap().mode, Some(Mode::Bypass));
         let wt_bypass = parsed(&["-w", "--mode", "bypass", "ship", "it"]).unwrap();
         assert_eq!((wt_bypass.worktree, wt_bypass.mode), (true, Some(Mode::Bypass)));
         assert_eq!(

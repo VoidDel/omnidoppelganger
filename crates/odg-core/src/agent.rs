@@ -1067,13 +1067,9 @@ impl<L: Llm> Inner<L> {
         Ok(())
     }
 
-    /// The mode the next tool call is decided by. Asking about nothing holds only in a worktree of the
-    /// session's own: anywhere else, as in a log left in it and opened where no worktree is, it is auto.
+    /// The mode the next tool call is decided by.
     fn mode(&self) -> Mode {
-        match self.state.lock_unpoisoned().mode {
-            Mode::Bypass if self.worktree.is_none() => Mode::Auto,
-            mode => mode,
-        }
+        self.state.lock_unpoisoned().mode
     }
 
     fn model(&self) -> String {

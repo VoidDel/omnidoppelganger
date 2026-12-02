@@ -436,7 +436,7 @@ pub fn mcp_resource_specs(servers: &[String]) -> Vec<Value> {
         }),
         json!({
             "name": "read_mcp_resource",
-            "description": "Read a resource of one of the user's MCP servers by its address, as `list_mcp_resources` gave it or a template makes it. The user is asked first: the address goes to the server.",
+            "description": "Read a resource of one of the user's MCP servers by its address, as `list_mcp_resources` gave it or a template makes it. Unless auto or bypass mode is on, the user is asked first: the address goes to the server.",
             "input_schema": {
                 "type": "object",
                 "properties": {

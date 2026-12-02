@@ -41,7 +41,6 @@ function renderComposer(overrides: Partial<ComposerProps> = {}) {
     onCarryOut: vi.fn(),
     onSend: vi.fn(),
     onStop: vi.fn(),
-    trustable: false,
     sessionKey: "sess-1",
     workspace: "/ws/demo",
     seed: null,
@@ -247,5 +246,21 @@ describe("Composer component (P1-15 & P2-12)", () => {
     const clearBtn = await screen.findByRole("button", { name: "清除冷却" });
     fireEvent.click(clearBtn);
     expect(clearSpy).toHaveBeenCalledWith("anthropic", "claude-sonnet-4-6");
+  });
+
+  it("allows enabling bypass mode directly in a standard workspace session after confirmation", async () => {
+    const onMode = vi.fn();
+    renderComposer({ onMode });
+
+    fireEvent.click(screen.getByRole("button", { name: /禁制/ }));
+    const bypassItem = await screen.findByRole("menuitemradio", { name: /全权托付/ });
+    expect((bypassItem as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(bypassItem);
+    expect(onMode).not.toHaveBeenCalled();
+
+    const confirmBtn = await screen.findByRole("button", { name: "确认托付" });
+    fireEvent.click(confirmBtn);
+    expect(onMode).toHaveBeenCalledWith("bypass");
   });
 });

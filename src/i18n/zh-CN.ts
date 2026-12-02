@@ -121,7 +121,7 @@ export const zhCN = {
   "mode.plan.name": "先谋后动",
   "mode.plan.hint": "只看不改，摸清之后呈上计划，本尊点头再动手",
   "mode.auto.name": "放手施为",
-  "mode.auto.hint": "只读、构建、测试类命令自行放行，有风险的才停下请示",
+  "mode.auto.hint": "只读、构建、测试命令与已接入的身外法器自行放行，有风险的才停下请示",
   "mode.bypass.name": "全权托付",
   "mode.bypass.hint": "什么都不请示：任何命令、洞府之外、.git、上网、身外法器，一概自行放行",
   "mode.cli.manual": "无头 CLI 不弹逐条审批卡，此档下只读不改、不跑命令",
