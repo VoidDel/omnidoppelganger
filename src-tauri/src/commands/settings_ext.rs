@@ -473,11 +473,17 @@ pub async fn remove_skill(app: State<'_, App>, name: String) -> Result<SkillsVie
 pub async fn list_plugins(
     app: State<'_, App>,
     session_id: Option<String>,
+    reconnect: Option<bool>,
 ) -> Result<odg_core::plugins::PluginsView, String> {
     let core = app.0.clone();
-    tokio::task::spawn_blocking(move || core.plugins_view(session_id.as_deref()))
-        .await
-        .map_err(|e| e.to_string())
+    tokio::task::spawn_blocking(move || {
+        if reconnect == Some(true) {
+            core.mcp.reload_retrying_failed();
+        }
+        core.plugins_view(session_id.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -568,10 +574,27 @@ pub async fn install_plugin(
     } else {
         core.plugins_dir()
     };
-    let local = expand_tilde_path(&source);
     let cancel = tokio_util::sync::CancellationToken::new();
-    let (manifest, _) =
-        odg_core::plugins::fetch(&source, local, within.as_deref(), &into, replace == Some(true), &cancel).await?;
+    let (manifest, _) = if odg_core::plugins::parse_marketplace_spec(&source).is_some() {
+        let sources = core.settings.load().plugin_sources;
+        let target = odg_core::plugins::resolve_marketplace_spec(&core.home, &sources, &source)?;
+        let effective_within = within.as_deref().or(target.subpath.as_deref());
+        let local = expand_tilde_path(&target.install_source);
+        odg_core::plugins::fetch_pinned(
+            &target.install_source,
+            local,
+            effective_within,
+            target.git_ref.as_deref(),
+            target.commit_sha.as_deref(),
+            &into,
+            replace == Some(true),
+            &cancel,
+        )
+        .await?
+    } else {
+        let local = expand_tilde_path(&source);
+        odg_core::plugins::fetch(&source, local, within.as_deref(), &into, replace == Some(true), &cancel).await?
+    };
     tokio::task::spawn_blocking(move || {
         if manifest.disabled {
             let mut cur = core.settings.load();
@@ -583,6 +606,131 @@ pub async fn install_plugin(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn list_plugin_marketplace(
+    app: State<'_, App>,
+    session_id: Option<String>,
+) -> Result<odg_core::plugins::MarketplaceView, String> {
+    let core = app.0.clone();
+    tokio::task::spawn_blocking(move || core.marketplace_view(session_id.as_deref()))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn add_plugin_source(
+    app: State<'_, App>,
+    url: String,
+    name: Option<String>,
+    branch: Option<String>,
+    session_id: Option<String>,
+) -> Result<odg_core::plugins::MarketplaceView, String> {
+    let core = app.0.clone();
+    let expanded_url = {
+        let trimmed = url.trim();
+        let expanded = expand_tilde_path(trimmed);
+        if expanded.as_path() != std::path::Path::new(trimmed) {
+            expanded.to_string_lossy().into_owned()
+        } else {
+            trimmed.to_string()
+        }
+    };
+    let custom_name = name.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let mut entry = {
+        let cur = core.settings.load();
+        odg_core::plugins::prepare_source_entry(&expanded_url, custom_name, branch.as_deref(), &cur.plugin_sources)?
+    };
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let synced = match odg_core::plugins::sync_plugin_source(&core.home, &entry, &cancel).await {
+        Ok(cat) => cat,
+        Err(err) => {
+            odg_core::plugins::remove_cached_catalog(&core.home, &entry.id);
+            return Err(err);
+        }
+    };
+    if custom_name.is_none()
+        && let Some(cat_title) = synced.catalog_name.filter(|t| !t.trim().is_empty())
+    {
+        entry.name = cat_title;
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut cur = core.settings.load();
+        if !cur.plugin_sources.iter().any(|e| e.id.eq_ignore_ascii_case(&entry.id)) {
+            cur.plugin_sources.push(entry);
+            core.settings.save(cur).map_err(|e| e.to_string())?;
+        }
+        Ok(core.marketplace_view(session_id.as_deref()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn remove_plugin_source(
+    app: State<'_, App>,
+    id: String,
+    session_id: Option<String>,
+) -> Result<odg_core::plugins::MarketplaceView, String> {
+    let core = app.0.clone();
+    tokio::task::spawn_blocking(move || {
+        let target = id.trim();
+        let mut cur = core.settings.load();
+        let before = cur.plugin_sources.len();
+        cur.plugin_sources.retain(|e| !e.id.eq_ignore_ascii_case(target));
+        if cur.plugin_sources.len() == before {
+            return Err(format!(
+                "[{}] Plugin source `{target}` is not configured.",
+                odg_core::plugins::ERR_PLUGIN_SOURCE_NOT_FOUND
+            ));
+        }
+        core.settings.save(cur).map_err(|e| e.to_string())?;
+        odg_core::plugins::remove_cached_catalog(&core.home, target);
+        Ok(core.marketplace_view(session_id.as_deref()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn refresh_plugin_sources(
+    app: State<'_, App>,
+    id: Option<String>,
+    session_id: Option<String>,
+) -> Result<odg_core::plugins::MarketplaceView, String> {
+    let core = app.0.clone();
+    let wanted = id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let sources: Vec<odg_core::plugins::PluginSourceEntry> = {
+        let cur = core.settings.load();
+        if let Some(target_id) = wanted {
+            let found = cur
+                .plugin_sources
+                .into_iter()
+                .find(|s| s.id.eq_ignore_ascii_case(target_id))
+                .ok_or_else(|| {
+                    format!(
+                        "[{}] Plugin source `{target_id}` is not configured.",
+                        odg_core::plugins::ERR_PLUGIN_SOURCE_NOT_FOUND
+                    )
+                })?;
+            vec![found]
+        } else {
+            cur.plugin_sources.into_iter().filter(|s| s.enabled).collect()
+        }
+    };
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let single = wanted.is_some();
+    for src in &sources {
+        if let Err(err) = odg_core::plugins::sync_plugin_source(&core.home, src, &cancel).await
+            && single
+        {
+            return Err(err);
+        }
+    }
+    tokio::task::spawn_blocking(move || core.marketplace_view(session_id.as_deref()))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

@@ -69,6 +69,8 @@ pub struct ToolContext {
     pub memory_root: Option<PathBuf>,
     /// User-level plugins directory (`~/.odg/plugins`). `None` when global plugin installation is unavailable.
     pub user_plugins: Option<PathBuf>,
+    /// Configured third-party plugin marketplaces (`Settings.plugin_sources`) for `<plugin>@<source>` installs.
+    pub plugin_sources: Vec<crate::plugins::PluginSourceEntry>,
     /// Callback persisting `enabled = Some(true)` when `install_plugin` installs a bundle with `disabled: true`.
     pub enable_plugin: Option<crate::plugins::PluginEnabler>,
     /// Trusted workspace grant root for scoping project-local plugin MCP servers (`None` when untrusted or chatting).
@@ -294,6 +296,7 @@ fn blocking_context(context: &ToolContext) -> ToolContext {
         can_install_lsp: false,
         memory_root: context.memory_root.clone(),
         user_plugins: context.user_plugins.clone(),
+        plugin_sources: context.plugin_sources.clone(),
         enable_plugin: None,
         trusted_workspace: context.trusted_workspace.clone(),
     }

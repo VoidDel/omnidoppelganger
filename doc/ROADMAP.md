@@ -6,7 +6,7 @@ OmniDoppelganger 从 v0.1 到 v1.0 分五个阶段，阶段名借用五层境界
 
 ## 现状（v1.0.0）
 
-已全面定版落地：agent 循环（回合、步骤、审批、传音与立即传音、收回、带尾保留压缩、异常中断状态自愈守卫）、内置 28 种工具（含 `batch_inspect` 批量探查，另有 MCP 服务带来的）、五种禁制、护法模型审核、项目信任门禁与通行符（长期许可）、追加式会话日志（`session.v1.jsonl`）与逐步回溯分叉、七家云端 HTTP 供应商（Anthropic、OpenAI、Google Gemini、OpenRouter、DeepSeek、Kimi、GLM）与本机免密服务（Ollama、Magpie）及两类兼容服务、六家本机编码 CLI 无头流式引擎（Antigravity `agy`、Codex、Claude Code、Cursor、Grok、OpenCode，支持宗门启用开关与五档权限映射）、MCP 法器（工具与资源）、十五部内置秘籍与参数化提示词模板、代码导航（Rust、TypeScript、Python 的独立语言服务可由应用按校验码下载）、子分身（含 `read_only: true` 只读探查型子分身）、独立工作树（桌面与 `odg --land` 一键并回）、功课（定时任务）与后台系统桌面通知、命令沙箱（Linux Landlock 与 macOS `sandbox-exec`，含 `.git/{hooks,config}` 写保护）及 Unix `~/.odg` `0700`/`0600` 私有权限保护、文房文档运行时、画图与丹青、代码工作台（侧边文件树、多标签虚拟滚动代码查看器、Git 管理与分块 Diff 对照、旁聊只读会话、侧边交互式本地 PTY 终端）、流式渲染与长会话性能优化（后端 12ms 流合并、前端 `rAF` 批处理与增量 `fold()`）、三套界面语言切换（雅言中文 / 现代中文 / English）与键盘无障碍支持、三平台商业签名公证安装包与 `tauri-plugin-updater` 应用内自动更新、三平台独立分发的命令行 `odg`（支持 `--version`、续聊、`-w --mode bypass`、`--land`、NDJSON 流与 Markdown 导出），以及覆盖 Windows、macOS、Linux 三端的 CI 静态检查、单测、回归评测集、版本/文档一致性门禁与 Windows 真实窗口端到端测试。
+已全面定版落地：agent 循环（回合、步骤、审批、传音与立即传音、收回、带尾保留压缩、异常中断状态自愈守卫）、内置 29 种工具（含 `batch_inspect` 批量探查与 `install_plugin` 灵宝安装，另有 MCP 服务带来的）、五种禁制、护法模型审核、项目信任门禁与通行符（长期许可）、追加式会话日志（`session.v1.jsonl`）与逐步回溯分叉、七家云端 HTTP 供应商（Anthropic、OpenAI、Google Gemini、OpenRouter、DeepSeek、Kimi、GLM）与本机免密服务（Ollama、Magpie）及两类兼容服务、六家本机编码 CLI 无头流式引擎（Antigravity `agy`、Codex、Claude Code、Cursor、Grok、OpenCode，支持宗门启用开关与五档权限映射）、灵宝通用插件包与 MCP 法器（工具与资源）、十六部内置秘籍与参数化提示词模板、代码导航（Rust、TypeScript、Python 的独立语言服务可由应用按校验码下载）、子分身（含 `read_only: true` 只读探查型子分身与灵宝专属角色子分身）、独立工作树（桌面与 `odg --land` 一键并回）、功课（定时任务）与后台系统桌面通知、命令沙箱（Linux Landlock 与 macOS `sandbox-exec`，含 `.git/{hooks,config}` 写保护）及 Unix `~/.odg` `0700`/`0600` 私有权限保护、文房文档运行时、画图与丹青、代码工作台（侧边文件树、多标签虚拟滚动代码查看器、Git 管理与分块 Diff 对照、旁聊只读会话、侧边交互式本地 PTY 终端）、流式渲染与长会话性能优化（后端 12ms 流合并、前端 `rAF` 批处理与增量 `fold()`）、三套界面语言切换（雅言中文 / 现代中文 / English）与键盘无障碍支持、三平台商业签名公证安装包与 `tauri-plugin-updater` 应用内自动更新、三平台独立分发的命令行 `odg`（支持 `--version`、续聊、`-w --mode bypass`、`--land`、NDJSON 流与 Markdown 导出），以及覆盖 Windows、macOS、Linux 三端的 CI 静态检查、单测、回归评测集、版本/文档一致性门禁与 Windows 真实窗口端到端测试。
 
 后续持续演进方向：
 
@@ -46,7 +46,7 @@ OmniDoppelganger 从 v0.1 到 v1.0 分五个阶段，阶段名借用五层境界
 |---|---|
 | ~~多家心法：加 OpenAI 兼容协议，接入 DeepSeek、Kimi、GLM 和自建网关~~ 已完成，并扩展支持 Google Gemini、OpenRouter、Ollama、Magpie 及六家本机编码 CLI 无头引擎 | 大 |
 | ~~MCP 客户端，外部工具并入现有审批体系~~ 已完成：本机程序和 HTTP 两种连接，工具与资源都能用（`list_mcp_resources`、`read_mcp_resource`）。还没做：需要登录授权（OAuth）的远程服务、服务自带的提示词（prompts）、项目自带的 `.mcp.json` | 大 |
-| ~~秘籍：按需加载的专项说明~~ 已完成（内置十五部专项秘籍，支持全局与项目级 `SKILL.md` 及 Git 仓库安装） | 中 |
+| ~~秘籍：按需加载的专项说明~~ 已完成（内置十六部专项秘籍，支持全局与项目级 `SKILL.md` 及 Git 仓库安装） | 中 |
 | ~~联网搜索和网页抓取~~ 已完成：`fetch_url` 按网站审批并防御协议降级与本地回环绕过；`web_search` 走智谱的搜索接口，没存 GLM 密钥时改用 Anthropic、OpenAI 自带的搜索（`provider_search.rs`） | 中 |
 | ~~命令行版 `odg`：复用核心库，不开界面跑一次任务，方便脚本调用~~ 已完成：支持 `-V`/`--version`、`-c`/`--continue` 续聊、`-r`/`--resume` 恢复指定会话、`-w`/`--worktree` 独立工作树（含 `-w --mode bypass`）、`--land <id>` 一键并回工作树、`--json` NDJSON 事件流与 `--export` 导出 Markdown | 中 |
 

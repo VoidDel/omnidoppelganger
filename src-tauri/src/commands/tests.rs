@@ -432,14 +432,18 @@ fn invoke_handler_registers_all_102_frontend_api_commands() {
 
     assert_eq!(
         frontend_cmds.len(),
-        126,
-        "expected 126 invoke commands in api.ts, got: {frontend_cmds:?}"
+        130,
+        "expected 130 invoke commands in api.ts, got: {frontend_cmds:?}"
     );
     assert!(frontend_cmds.contains("list_plugins"));
     assert!(frontend_cmds.contains("switch_plugin"));
     assert!(frontend_cmds.contains("save_plugin_env"));
     assert!(frontend_cmds.contains("install_plugin"));
     assert!(frontend_cmds.contains("remove_plugin"));
+    assert!(frontend_cmds.contains("list_plugin_marketplace"));
+    assert!(frontend_cmds.contains("add_plugin_source"));
+    assert!(frontend_cmds.contains("remove_plugin_source"));
+    assert!(frontend_cmds.contains("refresh_plugin_sources"));
     assert!(frontend_cmds.contains("daemon_status"));
     assert!(frontend_cmds.contains("install_daemon"));
     assert!(frontend_cmds.contains("uninstall_daemon"));
@@ -1676,4 +1680,58 @@ async fn app_core_plugins_view_gates_project_plugins_on_trust_and_merges_mcp_env
     // 6. Remove `cad-suite` from user plugins folder cleanly.
     odg_core::plugins::remove(&core.plugins_dir(), "cad-suite").unwrap();
     assert_eq!(core.plugins_view(Some(&sid)).plugins.len(), 1);
+}
+
+#[tokio::test]
+async fn app_core_marketplace_view_syncs_local_catalog_and_tracks_installed_state() {
+    let (temp, _ws, _llm, core, _rx) = setup_core();
+
+    let market_dir = temp.path().join("local-market");
+    std::fs::create_dir_all(market_dir.join("plugins/sec-guard")).unwrap();
+    std::fs::write(
+        market_dir.join("plugins/sec-guard/plugin.json"),
+        r#"{"name":"sec-guard","displayName":"Sec Guard","version":"0.2.0","description":"Security rules"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        market_dir.join("marketplace.json"),
+        r#"{"name":"Local Market","plugins":[{"name":"sec-guard","displayName":"Sec Guard","version":"0.2.0","source":"./plugins/sec-guard"}]}"#,
+    )
+    .unwrap();
+
+    let entry =
+        odg_core::plugins::prepare_source_entry(&market_dir.to_string_lossy(), Some("Team Market"), None, &[]).unwrap();
+    let cancel = CancellationToken::new();
+    odg_core::plugins::sync_plugin_source(&core.home, &entry, &cancel)
+        .await
+        .unwrap();
+
+    let mut cur = core.settings.load();
+    cur.plugin_sources.push(entry.clone());
+    core.settings.save(cur).unwrap();
+
+    let before = core.marketplace_view(None);
+    assert_eq!(before.sources.len(), 1);
+    assert_eq!(before.items.len(), 1);
+    assert!(!before.items[0].installed);
+
+    let target =
+        odg_core::plugins::resolve_marketplace_spec(&core.home, std::slice::from_ref(&entry), &before.items[0].spec)
+            .unwrap();
+    odg_core::plugins::fetch_pinned(
+        &target.install_source,
+        PathBuf::from(&target.install_source),
+        target.subpath.as_deref(),
+        None,
+        None,
+        &core.plugins_dir(),
+        false,
+        &cancel,
+    )
+    .await
+    .unwrap();
+
+    let after = core.marketplace_view(None);
+    assert!(after.items[0].installed);
+    assert_eq!(after.items[0].installed_version.as_deref(), Some("0.2.0"));
 }

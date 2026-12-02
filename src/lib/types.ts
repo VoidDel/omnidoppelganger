@@ -593,6 +593,8 @@ export interface Settings {
   memory_enabled?: boolean;
   /** Per-plugin enable/disable state and environment variable overrides. */
   plugins?: Record<string, PluginConfig>;
+  /** Configured third-party plugin marketplaces (`灵宝坊`). */
+  plugin_sources?: PluginSourceEntry[];
 }
 
 export type MemoryScope = "global" | "project";
@@ -787,6 +789,56 @@ export interface ListedPlugin {
 export interface PluginsView {
   plugins: ListedPlugin[];
   folder: string;
+}
+
+export interface PluginSourceEntry {
+  id: string;
+  name: string;
+  url: string;
+  branch?: string | null;
+  enabled: boolean;
+}
+
+export interface MarketplaceSourceStatus {
+  id: string;
+  name: string;
+  url: string;
+  branch: string | null;
+  enabled: boolean;
+  description: string | null;
+  plugin_count: number;
+  updated_at: string | null;
+  last_error: string | null;
+}
+
+export interface MarketplacePluginView {
+  source_id: string;
+  source_name: string;
+  spec: string;
+  name: string;
+  display_name: string;
+  version: string | null;
+  description: string;
+  author: string | null;
+  category: string | null;
+  homepage: string | null;
+  install_source: string;
+  subpath: string | null;
+  git_ref: string | null;
+  commit_sha: string | null;
+  mcp_count: number;
+  skill_count: number;
+  agent_count: number;
+  rule_count: number;
+  prompt_count: number;
+  installed: boolean;
+  installed_version: string | null;
+  has_update: boolean;
+}
+
+export interface MarketplaceView {
+  sources: MarketplaceSourceStatus[];
+  items: MarketplacePluginView[];
 }
 
 /** An MCP server from the user's list and whether it is connected. */

@@ -24,7 +24,7 @@ OmniDoppelganger 是一个本地优先（local-first）的编码 Agent 桌面应
 
 | 路径 | 职责与边界 |
 |---|---|
-| `crates/odg-core/` | 纯核心引擎，**严禁依赖 Tauri**。包含追加式会话日志（`session.rs`、`events.rs`）、Agent 循环（`agent.rs`、`agent/`）、协议流式客户端、CLI 驱动（`cli_agents.rs`、`cli_agents/`）、工具集（`tools.rs`、`tools/`）、审批与命令安全（`policy.rs`、`safety.rs`、`sandbox.rs`、`grants.rs`）、Plugins/LSP/MCP/Skills/Memory/Documents/Worktree/Daemon，以及内置 15 部秘籍（`crates/odg-core/skills/`） |
+| `crates/odg-core/` | 纯核心引擎，**严禁依赖 Tauri**。包含追加式会话日志（`session.rs`、`events.rs`）、Agent 循环（`agent.rs`、`agent/`）、协议流式客户端、CLI 驱动（`cli_agents.rs`、`cli_agents/`）、工具集（`tools.rs`、`tools/`）、审批与命令安全（`policy.rs`、`safety.rs`、`sandbox.rs`、`grants.rs`）、Plugins/LSP/MCP/Skills/Memory/Documents/Worktree/Daemon，以及内置 16 部秘籍（`crates/odg-core/skills/`，含 `plugin-authoring` 灵宝开发规范） |
 | `crates/odg-cli/` | 命令行入口 `odg`（含 `odg daemon`），与桌面端共享 `$ODG_HOME` 状态和核心循环 |
 | `src-tauri/` | Tauri v2 桌面壳：`AppCore`（`state.rs`）刻意与 `tauri::State`/窗口解耦以支持无头单测；`commands/` 按域拆分为 `sessions`、`workbench`、`git`、`runtime_lsp`、`settings_ext` 并统一注册于 `commands/mod.rs`；另含 `pty.rs`、`watcher.rs`、`notify.rs`、`tray.rs`、`window_state.rs` |
 | `src/` | React 19 + TS 前端：`lib/fold.ts` 从事件日志纯函数折叠出对话视图，`lib/streamStore.ts` 承接高频流式块，`lib/api.ts` 与 `lib/types.ts` 对接 Tauri IPC，`hooks/` 封装会话/斜杠命令/工作台状态，`i18n/` 三套词典，`styles/` 设计令牌与样式 |
@@ -104,7 +104,7 @@ pnpm run eval                                          # 确定性 Agent 场景�
 
 - **忘记先 `pnpm build` 导致 Cargo 报错或测到旧前端**：`src-tauri` 直接打包 `dist/`，改过前端或刚拉新分支时先跑 `pnpm build`。
 - **改动内置秘籍/斜杠命令触发 `check-docs.mjs` 失败**：
-  - `scripts/check-docs.mjs` 会解析 `crates/odg-core/src/skills.rs` 中的 `pub const BUILTINS`，要求 `README.md` 和 `doc/user-guide.md` 同时包含每个秘籍的 `` `id` `` 以及对应的中文总数词（例如 15 部须写“十五部”，并禁止残留“十四部”等旧词）。
+  - `scripts/check-docs.mjs` 会解析 `crates/odg-core/src/skills.rs` 中的 `pub const BUILTINS`，要求 `README.md` 和 `doc/user-guide.md` 同时包含每个秘籍的 `` `id` `` 以及对应的中文总数词（例如 16 部须写“十六部”，并禁止残留“十四部”、“十五部”等旧词）。
   - 同时强校验 `/usage`、`/files`、`/git`、`/terminal`、`/init` 别名（`/立规矩`、`/规矩`）、“30 秒”超时说明、`doc/TOOLS.md`（`batch_inspect`、`read_only`、`v1.0.0`）与 `doc/privacy.md`（`auto_update_runtime`、`/v1/models`、`agy`）。
 - **手改版本号漏掉清单**：发版改版本号不要手改单个文件，使用：
   ```bash

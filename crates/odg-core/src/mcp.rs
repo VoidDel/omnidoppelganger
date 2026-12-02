@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -82,8 +82,8 @@ pub struct ServerConfig {
     /// Environment variables for the program, added to the app's own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
-    /// The address, for a server spoken to over HTTP.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The address, for a server spoken to over HTTP (also accepts Gemini CLI `httpUrl`).
+    #[serde(default, alias = "httpUrl", skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// Headers sent with every HTTP request, such as `Authorization`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -207,16 +207,59 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock_unpoisoned()
 }
 
-/// A connection that carries JSON-RPC messages one per line, as a server
-/// started as a process does on its standard streams.
+async fn read_rpc_frame<R: AsyncRead + Unpin>(reader: &mut BufReader<R>, buf: &mut Vec<u8>) -> Option<Value> {
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', buf).await {
+            Ok(0) | Err(_) => return None,
+            Ok(_) => {}
+        }
+        let line = String::from_utf8_lossy(buf);
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("Content-Length:")
+            .or_else(|| trimmed.strip_prefix("content-length:"))
+            && let Ok(len) = rest.trim().parse::<usize>()
+            && len <= 64 * 1024 * 1024
+        {
+            loop {
+                buf.clear();
+                match reader.read_until(b'\n', buf).await {
+                    Ok(0) | Err(_) => return None,
+                    Ok(_) => {
+                        if buf == b"\r\n" || buf == b"\n" {
+                            break;
+                        }
+                    }
+                }
+            }
+            let mut body = vec![0u8; len];
+            if reader.read_exact(&mut body).await.is_err() {
+                return None;
+            }
+            if let Ok(msg) = serde_json::from_slice::<Value>(&body) {
+                return Some(msg);
+            }
+            continue;
+        }
+        let no_bom = trimmed.strip_prefix('\u{feff}').unwrap_or(trimmed);
+        if let Ok(msg) = serde_json::from_str::<Value>(no_bom) {
+            return Some(msg);
+        }
+    }
+}
+
+/// A connection that carries JSON-RPC messages over a subprocess's standard streams
+/// (supporting both newline-delimited JSON-RPC and `Content-Length` framing).
 struct LineWire {
     writer: Arc<tokio::sync::Mutex<Box<dyn AsyncWrite + Send + Unpin>>>,
     pending: Pending,
-    /// The last of what the process wrote to stderr, for explaining a failure.
-    stderr: Arc<Mutex<String>>,
-    /// Why the connection ended, once it has: the server closed it, and what it said as it went.
+    /// Why the connection ended, once it has: the server closed it, and what it said on stderr as it went.
     closed: Arc<Mutex<Option<String>>>,
-    /// Kept so the process ends when the connection is dropped.
+    /// Kept solely on `LineWire` so `kill_on_drop(true)` terminates the subprocess immediately when dropped.
     _child: Option<tokio::process::Child>,
 }
 
@@ -224,6 +267,7 @@ impl LineWire {
     fn new(
         reader: impl AsyncRead + Send + Unpin + 'static,
         writer: impl AsyncWrite + Send + Unpin + 'static,
+        errors: Option<tokio::process::ChildStderr>,
         child: Option<tokio::process::Child>,
     ) -> Self {
         let writer: Arc<tokio::sync::Mutex<Box<dyn AsyncWrite + Send + Unpin>>> =
@@ -231,14 +275,38 @@ impl LineWire {
         let pending: Pending = Arc::default();
         let stderr = Arc::new(Mutex::new(String::new()));
         let closed: Arc<Mutex<Option<String>>> = Arc::default();
-        let (waiting, answering, noted, ended) = (pending.clone(), writer.clone(), stderr.clone(), closed.clone());
+        let stderr_task = errors.map(|err_stream| {
+            let noted = stderr.clone();
+            tokio::spawn(async move {
+                let mut err_reader = BufReader::new(err_stream);
+                let mut err_buf = Vec::with_capacity(256);
+                loop {
+                    err_buf.clear();
+                    match err_reader.read_until(b'\n', &mut err_buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let decoded = String::from_utf8_lossy(&err_buf);
+                            let line = decoded.trim_end_matches(['\r', '\n']);
+                            if line.is_empty() {
+                                continue;
+                            }
+                            let mut tail = lock(&noted);
+                            tail.push_str(line);
+                            tail.push('\n');
+                            let excess = tail.chars().count().saturating_sub(800);
+                            if excess > 0 {
+                                *tail = tail.chars().skip(excess).collect();
+                            }
+                        }
+                    }
+                }
+            })
+        });
+        let (waiting, answering, noted, ended) = (pending.clone(), writer.clone(), stderr, closed.clone());
         tokio::spawn(async move {
-            let mut lines = BufReader::new(reader).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                // Anything that is not a JSON-RPC message (a stray log line) is skipped.
-                let Ok(message) = serde_json::from_str::<Value>(&line) else {
-                    continue;
-                };
+            let mut buffered = BufReader::new(reader);
+            let mut line_buf = Vec::with_capacity(1024);
+            while let Some(message) = read_rpc_frame(&mut buffered, &mut line_buf).await {
                 let id = message["id"].as_u64();
                 if message.get("method").is_some() {
                     // The server asks the client something. Only a ping is answered; this client offers nothing else.
@@ -257,7 +325,10 @@ impl LineWire {
                     let _ = sender.send(outcome(&message));
                 }
             }
-            // The stream ended: nobody will answer what is still waiting.
+            // Wait briefly for stderr to finish draining so immediate startup crashes always include their diagnostic.
+            if let Some(handle) = stderr_task {
+                let _ = tokio::time::timeout(Duration::from_millis(300), handle).await;
+            }
             let tail = lock(&noted).trim().to_string();
             let why = if tail.is_empty() {
                 "the server closed the connection".to_string()
@@ -273,7 +344,6 @@ impl LineWire {
         Self {
             writer,
             pending,
-            stderr,
             closed,
             _child: child,
         }
@@ -514,7 +584,7 @@ impl Server {
         writer: impl AsyncWrite + Send + Unpin + 'static,
     ) -> Result<Self, String> {
         Self::open(
-            Wire::Lines(LineWire::new(reader, writer, None)),
+            Wire::Lines(LineWire::new(reader, writer, None, None)),
             CONNECT_TIMEOUT,
             CALL_TIMEOUT,
         )
@@ -539,10 +609,19 @@ impl Server {
             return Self::open(Wire::Http(wire), CONNECT_TIMEOUT, call_timeout).await;
         }
         let program = config.command.as_deref().unwrap_or_default();
-        let resolved = find_program(program);
+        let resolved = resolve_mcp_program(program, config.cwd.as_deref()).await?;
         let mut command = crate::cli_agents::cli_command(&resolved);
         if let Some(cwd) = config.cwd.as_deref().filter(|c| !c.trim().is_empty()) {
             command.current_dir(cwd);
+        }
+        if !config.env.contains_key("PYTHONUTF8") {
+            command.env("PYTHONUTF8", "1");
+        }
+        if !config.env.contains_key("PYTHONIOENCODING") {
+            command.env("PYTHONIOENCODING", "utf-8");
+        }
+        if !config.env.contains_key("PYTHONUNBUFFERED") {
+            command.env("PYTHONUNBUFFERED", "1");
         }
         command
             .args(&config.args)
@@ -566,21 +645,7 @@ impl Server {
             .stderr
             .take()
             .ok_or_else(|| format!("cannot attach stderr for `{program}`"))?;
-        let wire = LineWire::new(stdout, stdin, Some(child));
-        // Servers log to stderr; the last of it explains a server that exits at once.
-        let noted = wire.stderr.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(errors).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let mut tail = lock(&noted);
-                tail.push_str(&line);
-                tail.push('\n');
-                let excess = tail.chars().count().saturating_sub(600);
-                if excess > 0 {
-                    *tail = tail.chars().skip(excess).collect();
-                }
-            }
-        });
+        let wire = LineWire::new(stdout, stdin, Some(errors), Some(child));
         Self::open(Wire::Lines(wire), START_TIMEOUT, call_timeout).await
     }
 
@@ -743,8 +808,18 @@ impl Server {
     }
 }
 
+fn is_windows_apps_dir(path: &Path) -> bool {
+    cfg!(windows)
+        && path
+            .to_string_lossy()
+            .replace('/', "\\")
+            .to_ascii_lowercase()
+            .contains("\\microsoft\\windowsapps")
+}
+
 /// On Windows a command such as `npx` is `npx.cmd`, which is only found when
-/// its extension is spelled out; this finds the file the name stands for.
+/// its extension is spelled out; this finds the file the name stands for while
+/// avoiding 0-byte `Microsoft\WindowsApps` Store execution-alias stubs.
 fn find_program(name: &str) -> PathBuf {
     let given = Path::new(name);
     if !cfg!(windows) || given.components().count() > 1 || given.extension().is_some() {
@@ -756,6 +831,7 @@ fn find_program(name: &str) -> PathBuf {
         .unwrap_or_default();
     directories
         .iter()
+        .filter(|dir| !is_windows_apps_dir(dir))
         .flat_map(|directory| {
             extensions
                 .split(';')
@@ -764,6 +840,172 @@ fn find_program(name: &str) -> PathBuf {
         })
         .find(|candidate| candidate.is_file())
         .unwrap_or_else(|| given.to_path_buf())
+}
+
+fn is_python_command_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "python" | "python3" | "python.exe" | "python3.exe"
+        )
+}
+
+#[cfg(windows)]
+fn collect_sorted_sub_pythons(parent: &Path, prefix: &str, exe_rel: &str, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    let mut subs: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.is_dir()
+                && (prefix.is_empty()
+                    || p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.to_ascii_lowercase().starts_with(prefix)))
+        })
+        .collect();
+    subs.sort_by(|a, b| b.cmp(a));
+    for sub in subs {
+        out.push(sub.join(exe_rel));
+    }
+}
+
+fn python_candidates_on_disk(cwd: Option<&str>) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let names: &[&str] = if cfg!(windows) {
+        &["python.exe", "python3.exe"]
+    } else {
+        &["python3", "python"]
+    };
+    for dir in path_dirs.into_iter().filter(|d| !is_windows_apps_dir(d)) {
+        for bin in names {
+            candidates.push(dir.join(bin));
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            collect_sorted_sub_pythons(
+                &local.join("Programs").join("Python"),
+                "python3",
+                "python.exe",
+                &mut candidates,
+            );
+            collect_sorted_sub_pythons(&local.join("uv").join("python"), "", "python.exe", &mut candidates);
+        }
+        if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
+            collect_sorted_sub_pythons(&appdata.join("uv").join("python"), "", "python.exe", &mut candidates);
+        }
+        if let Some(pf) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
+            collect_sorted_sub_pythons(&pf, "python3", "python.exe", &mut candidates);
+        }
+        collect_sorted_sub_pythons(Path::new(r"C:\"), "python3", "python.exe", &mut candidates);
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join("scoop/apps/python/current/python.exe"));
+            candidates.push(home.join("miniconda3/python.exe"));
+            candidates.push(home.join("anaconda3/python.exe"));
+            candidates.push(home.join("miniforge3/python.exe"));
+        }
+    }
+
+    let runtime_rel = if cfg!(windows) {
+        "runtime/python/python.exe"
+    } else {
+        "runtime/python/bin/python3"
+    };
+    if let Some(cwd_str) = cwd
+        && let Some(grandparent) = Path::new(cwd_str).parent().and_then(Path::parent)
+    {
+        candidates.push(grandparent.join(runtime_rel));
+    }
+    candidates.push(crate::settings::home().join(runtime_rel));
+
+    #[cfg(not(windows))]
+    for p in [
+        "/opt/homebrew/bin/python3",
+        "/usr/local/bin/python3",
+        "/usr/bin/python3",
+    ] {
+        candidates.push(PathBuf::from(p));
+    }
+
+    candidates
+}
+
+#[cfg(windows)]
+async fn probe_python_executable(bin: &Path, lead_args: &[&str]) -> Option<PathBuf> {
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.args(lead_args)
+        .args(["-c", "import sys; print(sys.executable)"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000);
+    let out = tokio::time::timeout(Duration::from_secs(3), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let path = PathBuf::from(text.lines().next()?.trim());
+    path.is_file().then_some(path)
+}
+
+async fn resolve_mcp_program(program: &str, cwd: Option<&str>) -> Result<PathBuf, String> {
+    if !is_python_command_name(program) {
+        return Ok(find_program(program));
+    }
+    if let Some(found) = python_candidates_on_disk(cwd)
+        .into_iter()
+        .find(|p| p.is_file() && (!cfg!(windows) || std::fs::metadata(p).map(|m| m.len() > 0).unwrap_or(false)))
+    {
+        return Ok(found);
+    }
+
+    #[cfg(windows)]
+    {
+        // Try the official Windows Python Launcher (`py.exe -3`) when installed.
+        for py_launcher in [find_program("py"), PathBuf::from(r"C:\Windows\py.exe")] {
+            if py_launcher.is_file()
+                && let Some(real_py) = probe_python_executable(&py_launcher, &["-3"]).await
+            {
+                return Ok(real_py);
+            }
+        }
+        // Finally, if the user installed Python genuinely through the Microsoft Store,
+        // `WindowsApps\python.exe` exits 0 and resolves `sys.executable`; if it is the
+        // uninstalled Store stub (exit 9009), reject it with an actionable message.
+        let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+        for dir in path_dirs.into_iter().filter(|d| is_windows_apps_dir(d)) {
+            for stub_name in ["python.exe", "python3.exe"] {
+                let candidate = dir.join(stub_name);
+                if candidate.exists()
+                    && let Some(real_py) = probe_python_executable(&candidate, &[]).await
+                {
+                    return Ok(real_py);
+                }
+            }
+        }
+        Err(format!(
+            "cannot start `{program}`: Python 3 is not installed on this machine (only the Windows Store stub was found). Install Python 3 or set up the built-in Python runtime in Settings › Tools (设置 › 神通 › 文房), then click Refresh."
+        ))
+    }
+
+    #[cfg(not(windows))]
+    {
+        Ok(PathBuf::from(program))
+    }
 }
 
 /// How a configured server stands.
@@ -914,13 +1156,25 @@ impl McpHub {
     /// stands, connected, connecting or failed; one new or changed is connected afresh, and one gone or switched off
     /// is dropped, which ends it if it was started as a process. Returns at once; servers connect in the background.
     pub fn reload(&self) {
+        self.reload_inner(false);
+    }
+
+    /// Like [`McpHub::reload`], and also retries any server currently in [`Slot::Failed`]
+    /// (for example when the user clicks Refresh after installing Python / Node or starting a worker).
+    pub fn reload_retrying_failed(&self) {
+        self.reload_inner(true);
+    }
+
+    fn reload_inner(&self, retry_failed: bool) {
         // One switched off stays in the list, and is neither connected to nor shown as standing anywhere.
         let servers = self.all_configured_servers();
         let dropped: Vec<Entry> = {
             let mut slots = lock(&self.slots);
             let gone: Vec<String> = slots
                 .iter()
-                .filter(|(name, entry)| servers.get(*name) != Some(&entry.config))
+                .filter(|(name, entry)| {
+                    servers.get(*name) != Some(&entry.config) || (retry_failed && matches!(entry.slot, Slot::Failed(_)))
+                })
                 .map(|(name, _)| name.clone())
                 .collect();
             gone.iter().filter_map(|name| slots.remove(name)).collect()
@@ -1564,7 +1818,94 @@ mod tests {
             ..Default::default()
         };
         let error = Server::connect(&dies).await.err().unwrap();
-        assert!(error.starts_with("the server closed the connection"), "{error}");
+        assert!(
+            error.starts_with("the server closed the connection") && error.contains("no such module"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn line_wire_accepts_content_length_framed_responses_and_skips_non_utf8_noise() {
+        let (client_read, mut server_write) = tokio::io::duplex(4096);
+        let (mut server_read, client_write) = tokio::io::duplex(4096);
+
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(&mut server_read);
+            let mut buf = Vec::new();
+            let send_framed = |out: &Value| {
+                let bytes = serde_json::to_vec(out).unwrap();
+                let mut packet = format!("Content-Length: {}\r\n\r\n", bytes.len()).into_bytes();
+                packet.extend_from_slice(&bytes);
+                packet
+            };
+
+            // Emit stray non-UTF-8 GBK bytes before JSON-RPC handshake: must not break LineWire!
+            let _ = server_write.write_all(b"\xd5\xd2\xb2\xbb\xb5\xbd banner\r\n").await;
+            let _ = server_write.flush().await;
+
+            while reader.read_until(b'\n', &mut buf).await.unwrap_or(0) > 0 {
+                let Ok(req) = serde_json::from_slice::<Value>(&buf) else {
+                    buf.clear();
+                    continue;
+                };
+                buf.clear();
+                let method = req["method"].as_str().unwrap_or_default();
+                let reply = match method {
+                    "initialize" => Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": req["id"],
+                        "result": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": { "tools": {} }
+                        }
+                    })),
+                    "tools/list" => Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": req["id"],
+                        "result": {
+                            "tools": [{ "name": "sw_health_check", "description": "CAD health ↔ ok" }]
+                        }
+                    })),
+                    "tools/call" => Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": req["id"],
+                        "result": {
+                            "content": [{ "type": "text", "text": "healthy ✓" }],
+                            "isError": false
+                        }
+                    })),
+                    _ => None,
+                };
+                if let Some(resp) = reply {
+                    let _ = server_write.write_all(&send_framed(&resp)).await;
+                    let _ = server_write.flush().await;
+                }
+            }
+        });
+
+        let server = Server::over(client_read, client_write).await.unwrap();
+        assert_eq!(server.tools.len(), 1);
+        assert_eq!(server.tools[0].name, "sw_health_check");
+        let res = server
+            .call("sw_health_check", &json!({}), &CancellationToken::new())
+            .await;
+        assert!(!res.is_error);
+        assert_eq!(res.content, "healthy ✓");
+    }
+
+    #[test]
+    fn windows_apps_dir_filter_identifies_microsoft_store_stub_folder() {
+        let win_stub = Path::new(r"C:\Users\haideng.yin\AppData\Local\Microsoft\WindowsApps");
+        let real_py = Path::new(r"C:\Users\haideng.yin\AppData\Local\Programs\Python\Python312");
+        if cfg!(windows) {
+            assert!(is_windows_apps_dir(win_stub));
+            assert!(!is_windows_apps_dir(real_py));
+        }
+        assert!(is_python_command_name("python"));
+        assert!(is_python_command_name("python3"));
+        assert!(is_python_command_name("python.exe"));
+        assert!(!is_python_command_name("C:\\Python312\\python.exe"));
+        assert!(!is_python_command_name("node"));
     }
 
     #[tokio::test]

@@ -26,6 +26,7 @@ import type {
   KimiOAuthStart,
   KimiRegion,
   LanguageServerView,
+  MarketplaceView,
   MemoryScope,
   MemorySnapshot,
   Mode,
@@ -133,7 +134,8 @@ export const api = {
   installSkill: (source: string, path: string | null, replace = false) => invoke<SkillsView>("install_skill", { source, path, replace }),
   writeSkill: (name: string, description: string, body: string, replace = false) => invoke<SkillsView>("write_skill", { name, description, body, replace }),
   /** Universal plugin bundles (`灵宝` / `Plugins`). */
-  listPlugins: (sessionId?: string | null) => invoke<PluginsView>("list_plugins", { sessionId: sessionId ?? null }),
+  listPlugins: (sessionId?: string | null, reconnect = false) =>
+    invoke<PluginsView>("list_plugins", reconnect ? { sessionId: sessionId ?? null, reconnect: true } : { sessionId: sessionId ?? null }),
   switchPlugin: (name: string, enabled: boolean, sessionId?: string | null) =>
     invoke<PluginsView>("switch_plugin", { name, enabled, sessionId: sessionId ?? null }),
   savePluginEnv: (name: string, env: Record<string, string>, sessionId?: string | null) =>
@@ -147,6 +149,20 @@ export const api = {
   ) => invoke<PluginsView>("install_plugin", { source, path, scope, sessionId: sessionId ?? null, replace }),
   removePlugin: (name: string, scope: "user" | "project" = "user", sessionId?: string | null) =>
     invoke<PluginsView>("remove_plugin", { name, scope, sessionId: sessionId ?? null }),
+  /** Third-party plugin marketplaces (`灵宝坊` / `Plugin Marketplaces`). */
+  listPluginMarketplace: (sessionId?: string | null) =>
+    invoke<MarketplaceView>("list_plugin_marketplace", { sessionId: sessionId ?? null }),
+  addPluginSource: (url: string, name?: string | null, branch?: string | null, sessionId?: string | null) =>
+    invoke<MarketplaceView>("add_plugin_source", {
+      url,
+      name: name ?? null,
+      branch: branch ?? null,
+      sessionId: sessionId ?? null,
+    }),
+  removePluginSource: (id: string, sessionId?: string | null) =>
+    invoke<MarketplaceView>("remove_plugin_source", { id, sessionId: sessionId ?? null }),
+  refreshPluginSources: (id?: string | null, sessionId?: string | null) =>
+    invoke<MarketplaceView>("refresh_plugin_sources", { id: id ?? null, sessionId: sessionId ?? null }),
   /** The models a provider serves with the saved key, asked from the provider itself. */
   listModels: (provider: string) => invoke<RawListedModel[]>("list_models", { provider }),
   /** Undo the agent's file edits from `turn` on. Rejects while a turn is running. */

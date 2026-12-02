@@ -273,12 +273,12 @@ pub fn specs() -> Vec<Value> {
         }),
         json!({
             "name": "install_plugin",
-            "description": "Install an Antigravity-compatible plugin bundle (a folder holding `plugin.json` plus optional `mcp_config.json`, `skills/`, `rules/`, `agents/`, and `prompts/`) from a folder on this computer or a Git repository URL. Always asks the user for approval first, showing the plugin's bundled MCP servers, skills, rules, and subagent personas. With `scope` `user` (default), installs into `~/.odg/plugins` for every session; with `project`, installs into `.odg/plugins` for this workspace.",
+            "description": "Install a plugin bundle (Antigravity `plugin.json`, Claude Code `.claude-plugin/plugin.json`, or Gemini CLI `gemini-extension.json`, with optional MCP servers, `skills/`, `rules/`, `agents/`, and `prompts/`/`commands/`) from a local folder, a Git repository URL, or a configured marketplace specifier `<plugin>@<source>`. Always asks the user for approval first, showing the plugin's bundled MCP servers, skills, rules, and subagent personas. With `scope` `user` (default), installs into `~/.odg/plugins` for every session; with `project`, installs into `.odg/plugins` for this workspace. To author or package a new plugin bundle first, call `load_skill` with `\"plugin-authoring\"` and follow its specification.",
             "input_schema": {
                 "type": "object",
                 "properties": {
-                    "source": { "type": "string", "description": "A local folder path (absolute or relative to the workspace) or a Git repository URL." },
-                    "path": { "type": "string", "description": "Subfolder within `source` holding `plugin.json` when the repository contains multiple plugins." },
+                    "source": { "type": "string", "description": "A local folder path (absolute or relative to the workspace), a Git repository URL, or `<plugin>@<source>` from a configured plugin marketplace." },
+                    "path": { "type": "string", "description": "Subfolder within `source` holding the plugin manifest when the repository contains multiple plugins." },
                     "scope": { "type": "string", "enum": ["user", "project"], "description": "Where to install the plugin. Default `user`." },
                     "replace": { "type": "boolean", "description": "Overwrite an existing installed plugin with the same name. Default false." }
                 },

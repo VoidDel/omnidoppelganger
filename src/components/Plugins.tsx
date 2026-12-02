@@ -3,7 +3,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { type Locale, useI18n } from "../i18n";
 import { api } from "../lib/api";
 import { type LocalizedSkillError, localizeBackendError, localizePluginError } from "../lib/errorCode";
-import type { ListedPlugin, PluginMcpServerInfo, PluginsView } from "../lib/types";
+import type {
+  ListedPlugin,
+  MarketplacePluginView,
+  MarketplaceSourceStatus,
+  MarketplaceView,
+  PluginMcpServerInfo,
+  PluginsView,
+} from "../lib/types";
 import { ConfirmBubble } from "./ConfirmBubble";
 import { FormDialog, Row } from "./FormDialog";
 import { Info } from "./Hint";
@@ -11,8 +18,13 @@ import { Icon } from "./Icon";
 
 interface Copy {
   leadInfo: string;
+  tabInstalled: string;
+  tabMarketplace: string;
   installBtn: string;
   refreshBtn: string;
+  syncAllBtn: string;
+  syncingBtn: string;
+  addSourceBtn: string;
   emptyNote: string;
   scopeUser: string;
   scopeLinked: string;
@@ -59,16 +71,48 @@ interface Copy {
   cancelBtn: string;
   missingFolder: string;
   tryPromptTitle: string;
+  sourceDialogTitle: string;
+  sourceWayRemote: string;
+  sourceWayFolder: string;
+  sourceUrlLabel: string;
+  sourceUrlHint: string;
+  sourceFolderHint: string;
+  sourcePickDialogTitle: string;
+  sourceNameLabel: string;
+  sourceNamePlaceholder: string;
+  sourceBranchLabel: string;
+  sourceBranchHint: string;
+  sourceAddSubmit: string;
+  sourceAddingBtn: string;
+  allSourcesChip: string;
+  allCategoriesChip: string;
+  syncSourceTitle: (name: string) => string;
+  removeSourceTitle: (name: string) => string;
+  removeSourceConfirmBody: (name: string) => string;
+  marketSearchPlaceholder: string;
+  marketSearchAria: string;
+  marketEmptySourcesTitle: string;
+  marketEmptySourcesBody: string;
+  marketEmptyResults: string;
+  marketInstallBtn: string;
+  marketInstalledBadge: string;
+  marketUpdateBtn: (fromVer: string, toVer: string) => string;
+  marketPinnedTitle: (sha: string) => string;
 }
 
 function copyFor(locale: Locale): Copy {
   if (locale === "en") {
     return {
       leadInfo:
-        "A plugin bundle (compatible with Antigravity plugin.json) packages MCP servers, skills, domain rules, subagents, and prompt templates in one directory. You can install into ~/.odg/plugins or link external folders via ~/.odg/plugins.json.",
+        "A plugin bundle (compatible with Antigravity plugin.json, Claude Code .claude-plugin/plugin.json, and Gemini CLI gemini-extension.json) packages MCP servers, skills, domain rules, subagents, and prompt templates in one directory. You can install into ~/.odg/plugins, link external folders via ~/.odg/plugins.json, or add third-party marketplaces.",
+      tabInstalled: "Installed",
+      tabMarketplace: "Marketplaces",
       installBtn: "Install Plugin",
       refreshBtn: "Refresh",
-      emptyNote: "No plugins installed yet. Click “Install Plugin” to add one from a local folder or Git repository.",
+      syncAllBtn: "Sync All",
+      syncingBtn: "Syncing…",
+      addSourceBtn: "Add Source",
+      emptyNote: "No plugins installed yet. Click “Install Plugin” or browse “Marketplaces” to add one.",
       scopeUser: "Global",
       scopeLinked: "Linked",
       scopeProject: "Workspace",
@@ -95,13 +139,13 @@ function copyFor(locale: Locale): Copy {
       switchOffTitle: (name) => `Disable ${name}`,
       dialogTitle: "Install Plugin",
       wayFolder: "From Folder",
-      wayGit: "From Git",
+      wayGit: "From Git / Spec",
       folderLabel: "Folder",
-      folderHint: "Select a directory containing plugin.json (the original folder is copied and left untouched).",
+      folderHint: "Select a directory containing plugin.json, .claude-plugin/plugin.json, or gemini-extension.json.",
       pickBtn: "Browse…",
-      pickDialogTitle: "Select a folder with plugin.json",
-      gitUrlLabel: "Repository URL",
-      gitUrlHint: "HTTPS or SSH Git URL, or a GitHub tree URL pointing to a subfolder.",
+      pickDialogTitle: "Select a plugin folder",
+      gitUrlLabel: "Repository or Spec",
+      gitUrlHint: "HTTPS / SSH Git URL, GitHub tree URL, or <plugin>@<source> from a configured marketplace.",
       subpathLabel: "Subfolder",
       subpathHint: "Optional relative path when the plugin lives inside a monorepo (e.g. plugins/solidworks-cad-suite).",
       scopeLabel: "Install Scope",
@@ -112,17 +156,50 @@ function copyFor(locale: Locale): Copy {
       downloadingBtn: "Cloning…",
       installingBtn: "Installing…",
       cancelBtn: "Cancel",
-      missingFolder: "Select a folder containing plugin.json.",
+      missingFolder: "Select a folder containing a plugin manifest.",
       tryPromptTitle: "Send or fill this suggested prompt in chat",
+      sourceDialogTitle: "Add Marketplace Source",
+      sourceWayRemote: "GitHub / Git / JSON",
+      sourceWayFolder: "Local Directory",
+      sourceUrlLabel: "Source",
+      sourceUrlHint: "Enter owner/repo (e.g. anthropics/claude-plugins-official), a Git URL, or an HTTPS marketplace.json URL.",
+      sourceFolderHint: "Select a local directory containing marketplace.json, .claude-plugin/marketplace.json, or plugin subfolders.",
+      sourcePickDialogTitle: "Select a local marketplace folder",
+      sourceNameLabel: "Display Name",
+      sourceNamePlaceholder: "Optional (inferred from catalog or repository)",
+      sourceBranchLabel: "Branch / Tag",
+      sourceBranchHint: "Optional Git branch or tag (defaults to the repository's default branch).",
+      sourceAddSubmit: "Add & Sync",
+      sourceAddingBtn: "Syncing…",
+      allSourcesChip: "All Sources",
+      allCategoriesChip: "All Categories",
+      syncSourceTitle: (name) => `Sync marketplace ${name}`,
+      removeSourceTitle: (name) => `Remove marketplace ${name}`,
+      removeSourceConfirmBody: (name) => `Remove marketplace source “${name}” and clear its cached catalog? Installed plugins are kept.`,
+      marketSearchPlaceholder: "Search plugins by name, category, or description…",
+      marketSearchAria: "Search marketplace plugins",
+      marketEmptySourcesTitle: "No plugin marketplaces configured yet",
+      marketEmptySourcesBody:
+        "Add a third-party marketplace repository (Claude Code .claude-plugin/marketplace.json, Antigravity marketplace.json, standalone HTTPS JSON catalog, or multi-plugin Git repo). Catalogs are only fetched when you add or sync them.",
+      marketEmptyResults: "No marketplace plugins match the current filter.",
+      marketInstallBtn: "Install",
+      marketInstalledBadge: "Installed",
+      marketUpdateBtn: (fromVer, toVer) => `Update ${fromVer} → ${toVer}`,
+      marketPinnedTitle: (sha) => `Pinned to Git commit ${sha}`,
     };
   }
   if (locale === "zh-plain") {
     return {
       leadInfo:
-        "插件包（兼容 Antigravity plugin.json 规范）可将 MCP 服务、技能（SKILL.md）、领域规则（rules/）、专属子代理（agents/）与提示词模板打包在同一目录中统一启停。既可安装至 ~/.odg/plugins，也可通过 ~/.odg/plugins.json 外挂本地目录。",
+        "插件包（兼容 Antigravity plugin.json、Claude Code .claude-plugin/plugin.json 与 Gemini CLI gemini-extension.json）可将 MCP 服务、技能、领域规则、专属子代理与命令模板打包统一管理。支持导入本地目录、Git 仓库，或添加第三方插件市场源。",
+      tabInstalled: "已安装",
+      tabMarketplace: "插件市场",
       installBtn: "安装插件",
       refreshBtn: "刷新",
-      emptyNote: "尚未安装任何插件。点击右上角「安装插件」可从本地文件夹或 Git 仓库导入。",
+      syncAllBtn: "同步全部",
+      syncingBtn: "同步中…",
+      addSourceBtn: "添加插件源",
+      emptyNote: "尚未安装任何插件。点击右上角「安装插件」，或切换至「插件市场」浏览安装。",
       scopeUser: "全局",
       scopeLinked: "外挂",
       scopeProject: "工作区",
@@ -149,13 +226,13 @@ function copyFor(locale: Locale): Copy {
       switchOffTitle: (name) => `停用「${name}」`,
       dialogTitle: "安装插件",
       wayFolder: "从本地文件夹",
-      wayGit: "从 Git 仓库",
+      wayGit: "从 Git / 市场标识",
       folderLabel: "文件夹",
-      folderHint: "含 plugin.json 的目录，会复制进插件目录，原文件夹保持不变。",
+      folderHint: "含 plugin.json、.claude-plugin/plugin.json 或 gemini-extension.json 的目录，原文件夹保持不变。",
       pickBtn: "选择…",
-      pickDialogTitle: "选择含 plugin.json 的插件文件夹",
-      gitUrlLabel: "仓库地址",
-      gitUrlHint: "支持 HTTPS / SSH 仓库地址，或 GitHub 上指向子目录的 tree 链接。",
+      pickDialogTitle: "选择插件文件夹",
+      gitUrlLabel: "仓库地址或标识",
+      gitUrlHint: "支持 HTTPS / SSH 仓库地址、GitHub 子目录链接，或已添加市场的 <plugin>@<source> 标识。",
       subpathLabel: "子目录",
       subpathHint: "可选。当插件位于多包仓库子目录时填写（例如 plugins/solidworks-cad-suite）。",
       scopeLabel: "安装范围",
@@ -166,16 +243,49 @@ function copyFor(locale: Locale): Copy {
       downloadingBtn: "正在克隆…",
       installingBtn: "正在安装…",
       cancelBtn: "取消",
-      missingFolder: "请选择一个含 plugin.json 的文件夹。",
+      missingFolder: "请选择一个有效的插件文件夹。",
       tryPromptTitle: "填入对话输入框试用此示例指令",
+      sourceDialogTitle: "添加插件市场源",
+      sourceWayRemote: "GitHub / Git / JSON",
+      sourceWayFolder: "本地目录",
+      sourceUrlLabel: "源地址",
+      sourceUrlHint: "填写 owner/repo（如 anthropics/claude-plugins-official）、Git 仓库地址或 HTTPS marketplace.json 链接。",
+      sourceFolderHint: "选择包含 marketplace.json、.claude-plugin/marketplace.json 或多个插件子目录的本地文件夹。",
+      sourcePickDialogTitle: "选择本地插件市场目录",
+      sourceNameLabel: "显示名称",
+      sourceNamePlaceholder: "可选（默认从索引清单或仓库名自动提取）",
+      sourceBranchLabel: "分支 / 标签",
+      sourceBranchHint: "可选 Git 分支或 Tag（留空使用仓库默认分支）。",
+      sourceAddSubmit: "添加并同步",
+      sourceAddingBtn: "正在同步…",
+      allSourcesChip: "全部来源",
+      allCategoriesChip: "全部分类",
+      syncSourceTitle: (name) => `同步插件源「${name}」`,
+      removeSourceTitle: (name) => `移除插件源「${name}」`,
+      removeSourceConfirmBody: (name) => `确定移除插件市场源「${name}」并清理本地索引缓存？已安装的插件不受影响。`,
+      marketSearchPlaceholder: "搜索插件名称、分类或功能说明…",
+      marketSearchAria: "搜索市场插件",
+      marketEmptySourcesTitle: "尚未添加第三方插件市场源",
+      marketEmptySourcesBody:
+        "支持接入 Claude Code（.claude-plugin/marketplace.json）、Antigravity（marketplace.json）、独立 HTTPS JSON 索引或多插件 Git 仓库。仅在添加或点击同步时联网拉取目录，无后台静默请求。",
+      marketEmptyResults: "没有匹配当前筛选条件的市场插件。",
+      marketInstallBtn: "安装",
+      marketInstalledBadge: "已安装",
+      marketUpdateBtn: (fromVer, toVer) => `更新 ${fromVer} → ${toVer}`,
+      marketPinnedTitle: (sha) => `已锁定 Git 提交哈希 ${sha}`,
     };
   }
   return {
     leadInfo:
-      "灵宝（通用插件包，兼容 Antigravity plugin.json 规范）可将 MCP 法器、秘籍（SKILL.md）、洞府规矩（rules/）、专属子分身（agents/）与指令模板收于一囊，一键启停。既可收入 ~/.odg/plugins，亦可在 ~/.odg/plugins.json 中外挂本地目录。",
+      "灵宝（通用插件包，兼容 Antigravity plugin.json、Claude Code .claude-plugin/plugin.json 与 Gemini CLI gemini-extension.json）可将 MCP 法器、秘籍、洞府规矩、专属子分身与口诀模板收于一囊，一键启停。既可收入 ~/.odg/plugins 或外挂目录，亦可接入第三方「灵宝坊」按需采买收入。",
+    tabInstalled: "已收入",
+    tabMarketplace: "灵宝坊",
     installBtn: "收入灵宝",
     refreshBtn: "刷新",
-    emptyNote: "尚未收入任何灵宝。点右上角「收入灵宝」，可从本机目录或 Git 仓库纳入。",
+    syncAllBtn: "同步诸坊",
+    syncingBtn: "同步中…",
+    addSourceBtn: "添置灵宝源",
+    emptyNote: "尚未收入任何灵宝。点右上角「收入灵宝」，或移步「灵宝坊」寻访收入。",
     scopeUser: "全局",
     scopeLinked: "外挂",
     scopeProject: "洞府",
@@ -202,13 +312,13 @@ function copyFor(locale: Locale): Copy {
     switchOffTitle: (name) => `收起「${name}」`,
     dialogTitle: "收入灵宝",
     wayFolder: "从文件夹",
-    wayGit: "从 Git 仓库",
+    wayGit: "从 Git / 坊市谱名",
     folderLabel: "文件夹",
-    folderHint: "含 plugin.json 的目录，会整份复制进灵宝目录，原目录不动。",
+    folderHint: "含 plugin.json、.claude-plugin/plugin.json 或 gemini-extension.json 的目录，原目录不动。",
     pickBtn: "选择…",
-    pickDialogTitle: "选一个带 plugin.json 的灵宝文件夹",
-    gitUrlLabel: "地址",
-    gitUrlHint: "仓库地址，或 GitHub 上指向子目录的链接（需已装 Git，浅克隆最新一次提交）。",
+    pickDialogTitle: "选一个灵宝文件夹",
+    gitUrlLabel: "地址或谱名",
+    gitUrlHint: "Git 仓库地址、GitHub 子目录链接，或已添灵宝坊中的 <灵宝>@<源名> 谱名。",
     subpathLabel: "子文件夹",
     subpathHint: "可选。灵宝不在仓库顶层时填写（例如 plugins/solidworks-cad-suite）。",
     scopeLabel: "收入何处",
@@ -219,9 +329,58 @@ function copyFor(locale: Locale): Copy {
     downloadingBtn: "正在下载…",
     installingBtn: "正在收入…",
     cancelBtn: "算了",
-    missingFolder: "选一个带 plugin.json 的文件夹。",
+    missingFolder: "选一个含灵宝清单的文件夹。",
     tryPromptTitle: "将此条示例口诀填入对话输入框",
+    sourceDialogTitle: "添置灵宝源",
+    sourceWayRemote: "GitHub / Git / JSON",
+    sourceWayFolder: "本机目录",
+    sourceUrlLabel: "源址",
+    sourceUrlHint: "可填 owner/repo（如 anthropics/claude-plugins-official）、Git 仓库地址或 HTTPS marketplace.json 链接。",
+    sourceFolderHint: "选择含 marketplace.json、.claude-plugin/marketplace.json 或多件灵宝子目录的本机文件夹。",
+    sourcePickDialogTitle: "选一个本机灵宝坊目录",
+    sourceNameLabel: "坊市名号",
+    sourceNamePlaceholder: "可选（留空则取谱录名或仓库名）",
+    sourceBranchLabel: "分支 / 标签",
+    sourceBranchHint: "可选 Git 分支或 Tag（留空则随仓库默认分支）。",
+    sourceAddSubmit: "添置并同步",
+    sourceAddingBtn: "正在同步…",
+    allSourcesChip: "诸坊全览",
+    allCategoriesChip: "诸般品类",
+    syncSourceTitle: (name) => `同步灵宝源「${name}」`,
+    removeSourceTitle: (name) => `撤去灵宝源「${name}」`,
+    removeSourceConfirmBody: (name) => `撤去灵宝源「${name}」并清掉本地缓存谱录？已收入囊中的灵宝不会受影响。`,
+    marketSearchPlaceholder: "按名称、品类或功用寻访灵宝…",
+    marketSearchAria: "搜索灵宝坊目录",
+    marketEmptySourcesTitle: "尚未添置任何灵宝坊源址",
+    marketEmptySourcesBody:
+      "可接入 Claude Code（.claude-plugin/marketplace.json）、Antigravity（marketplace.json）、HTTPS JSON 谱录或多灵宝 Git 仓库。唯有添置或手动点「同步」时方才联网取谱，绝无后台暗自通联。",
+    marketEmptyResults: "未寻得契合当前筛选的灵宝。",
+    marketInstallBtn: "收入",
+    marketInstalledBadge: "已收入",
+    marketUpdateBtn: (fromVer, toVer) => `升炼 ${fromVer} → ${toVer}`,
+    marketPinnedTitle: (sha) => `已锁定 Git 提交指纹 ${sha}`,
   };
+}
+
+function formatPluginMcpError(error: string, locale: Locale): string {
+  if (/Python 3 is not installed/i.test(error)) {
+    if (locale === "en") return error;
+    if (locale === "zh-plain") {
+      return "启动失败：未在本机检测到可用的 Python 3（仅发现 Windows 应用商店占位符）。请安装 Python 3，或在「设置 › 扩展能力」中一键安装内置 Python 文档环境后点击右上角「刷新」。";
+    }
+    return "启动不了：这台电脑上未寻得可用的 Python 3（仅有 Windows 应用商店空壳占位）。请先装好 Python 3，或移步「设置 › 神通 › 文房」一键备好内置 Python 环境，再点右上角「刷新」。";
+  }
+  if (error.startsWith("cannot start `npx`")) {
+    if (locale === "en") return `${error} — Install Node.js (nodejs.org) and click Refresh.`;
+    if (locale === "zh-plain") return "启动失败：未检测到 npx，请先安装 Node.js（nodejs.org）后点击「刷新」。";
+    return "启动不了：这台电脑上找不到 npx。先装好 Node.js（nodejs.org），再点右上角「刷新」。";
+  }
+  if (error.startsWith("cannot start `uvx`")) {
+    if (locale === "en") return `${error} — Install uv (docs.astral.sh/uv) and click Refresh.`;
+    if (locale === "zh-plain") return "启动失败：未检测到 uvx，请先安装 uv（docs.astral.sh/uv）后点击「刷新」。";
+    return "启动不了：这台电脑上找不到 uvx。先装好 uv（docs.astral.sh/uv），再点右上角「刷新」。";
+  }
+  return error;
 }
 
 function overallMcpLamp(servers: PluginMcpServerInfo[], enabled: boolean): "ready" | "connecting" | "failed" | null {
@@ -266,6 +425,7 @@ interface PluginCardProps {
 }
 
 function PluginCard({ plugin, held, copy, enMode, onToggle, onSaveEnv, onRemove, onUsePrompt }: PluginCardProps) {
+  const { locale } = useI18n();
   const [confirming, setConfirming] = useState(false);
   const [envOpen, setEnvOpen] = useState(false);
   const [envRows, setEnvRows] = useState<EnvRow[]>(() => initialEnvRows(plugin));
@@ -383,7 +543,7 @@ function PluginCard({ plugin, held, copy, enMode, onToggle, onSaveEnv, onRemove,
 
         {failedServers.map((srv) => (
           <p key={srv.name} className="hint failed" role="alert">
-            {srv.name}: {srv.error}
+            {srv.name}: {formatPluginMcpError(srv.error ?? "", locale)}
           </p>
         ))}
 
@@ -581,11 +741,14 @@ function PluginDialog({
   );
 
   const put = (close: () => void, replace = false, inside?: string) => {
+    const trimmedAddr = address.trim();
+    const isSpec = /^[A-Za-z0-9][A-Za-z0-9_-]*@[A-Za-z0-9][A-Za-z0-9_-]*$/.test(trimmedAddr);
     const missing =
       way === "folder"
         ? !folder.trim() && copy.missingFolder
-        : !/^(https?:\/\/|git@|ssh:\/\/)/.test(address.trim()) &&
-          !address.trim().endsWith(".git") &&
+        : !isSpec &&
+          !/^(https?:\/\/|git@|ssh:\/\/)/.test(trimmedAddr) &&
+          !trimmedAddr.endsWith(".git") &&
           t("err.skillInvalidSource");
     if (missing) {
       setWrong({ text: missing });
@@ -593,7 +756,7 @@ function PluginDialog({
     }
     setSaving(true);
     setWrong(null);
-    const source = way === "folder" ? folder.trim() : address.trim();
+    const source = way === "folder" ? folder.trim() : trimmedAddr;
     const subpath = (inside ?? within).trim() || null;
     api.installPlugin(source, subpath, canInstallProject ? scope : "user", sessionId, replace).then(
       (view) => {
@@ -750,6 +913,345 @@ function PluginDialog({
   );
 }
 
+type SourceWay = "remote" | "folder";
+
+function SourceDialog({
+  sessionId,
+  copy,
+  enMode,
+  onDone,
+  onClose,
+}: {
+  sessionId: string | null;
+  copy: Copy;
+  enMode: boolean;
+  onDone: (view: MarketplaceView) => void;
+  onClose: () => void;
+}) {
+  const { locale, t } = useI18n();
+  const [way, setWay] = useState<SourceWay>("remote");
+  const [url, setUrl] = useState("");
+  const [folder, setFolder] = useState("");
+  const [name, setName] = useState("");
+  const [branch, setBranch] = useState("");
+  const [wrong, setWrong] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const modes = useMemo<[SourceWay, string][]>(
+    () => [
+      ["remote", copy.sourceWayRemote],
+      ["folder", copy.sourceWayFolder],
+    ],
+    [copy.sourceWayRemote, copy.sourceWayFolder],
+  );
+
+  const submit = (close: () => void) => {
+    const locator = way === "folder" ? folder.trim() : url.trim();
+    if (!locator) {
+      setWrong(way === "folder" ? copy.missingFolder : t("err.pluginSourceInvalid"));
+      return;
+    }
+    setSaving(true);
+    setWrong(null);
+    api
+      .addPluginSource(
+        locator,
+        name.trim() || null,
+        way === "remote" ? branch.trim() || null : null,
+        sessionId,
+      )
+      .then(
+        (view) => {
+          setSaving(false);
+          onDone(view);
+          close();
+        },
+        (err) => {
+          setSaving(false);
+          setWrong(localizeBackendError(err, locale));
+        },
+      );
+  };
+
+  return (
+    <FormDialog
+      seal={enMode ? "MK" : "坊"}
+      title={copy.sourceDialogTitle}
+      modes={modes}
+      mode={way}
+      onMode={(next) => {
+        setWay(next);
+        setWrong(null);
+      }}
+      wrong={wrong ? () => <>{wrong}</> : null}
+      onClose={onClose}
+      onSubmit={(close) => submit(close)}
+      actions={(close) => (
+        <>
+          <button type="submit" className="button primary" disabled={saving}>
+            {saving ? copy.sourceAddingBtn : copy.sourceAddSubmit}
+          </button>
+          <button type="button" className="button text" onClick={close}>
+            {copy.cancelBtn}
+          </button>
+        </>
+      )}
+    >
+      {way === "folder" ? (
+        <Row label={copy.folderLabel} htmlFor="plugin-source-folder" hint={copy.sourceFolderHint}>
+          <div className="inline wide">
+            <input
+              id="plugin-source-folder"
+              className="input mono"
+              autoFocus
+              spellCheck={false}
+              placeholder="D:\marketplaces\team-plugins"
+              value={folder}
+              onChange={(e) => {
+                setFolder(e.target.value);
+                setWrong(null);
+              }}
+            />
+            <button
+              type="button"
+              className="button outline"
+              onClick={() =>
+                void api.pickFolder(copy.sourcePickDialogTitle).then((picked) => {
+                  if (picked) {
+                    setFolder(picked);
+                    setWrong(null);
+                  }
+                })
+              }
+            >
+              {copy.pickBtn}
+            </button>
+          </div>
+        </Row>
+      ) : (
+        <>
+          <Row label={copy.sourceUrlLabel} htmlFor="plugin-source-url" hint={copy.sourceUrlHint}>
+            <input
+              id="plugin-source-url"
+              className="input mono"
+              autoFocus
+              spellCheck={false}
+              placeholder="anthropics/claude-plugins-official"
+              value={url}
+              onChange={(e) => {
+                setUrl(e.target.value);
+                setWrong(null);
+              }}
+            />
+          </Row>
+          <Row label={copy.sourceBranchLabel} htmlFor="plugin-source-branch" hint={copy.sourceBranchHint}>
+            <input
+              id="plugin-source-branch"
+              className="input mono"
+              spellCheck={false}
+              placeholder="main"
+              value={branch}
+              onChange={(e) => {
+                setBranch(e.target.value);
+                setWrong(null);
+              }}
+            />
+          </Row>
+        </>
+      )}
+      <Row label={copy.sourceNameLabel} htmlFor="plugin-source-name">
+        <input
+          id="plugin-source-name"
+          className="input"
+          placeholder={copy.sourceNamePlaceholder}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+      </Row>
+    </FormDialog>
+  );
+}
+
+function SourcePill({
+  source,
+  active,
+  held,
+  copy,
+  onSelect,
+  onSync,
+  onRemove,
+}: {
+  source: MarketplaceSourceStatus;
+  active: boolean;
+  held: boolean;
+  copy: Copy;
+  onSelect: () => void;
+  onSync: () => void;
+  onRemove: () => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+
+  return (
+    <span
+      className={`marketplace-source-pill ${active ? "active" : ""} ${source.last_error ? "failed" : ""}`}
+      title={source.last_error ? `${source.url}\n${source.last_error}` : source.url}
+    >
+      <button type="button" className="marketplace-source-select" onClick={onSelect}>
+        {source.last_error && <span className="mcp-lamp failed" aria-hidden="true" />}
+        <span>{source.name}</span>
+        <span className="mono">({source.plugin_count})</span>
+      </button>
+      <button
+        type="button"
+        className="icon-button"
+        title={copy.syncSourceTitle(source.name)}
+        aria-label={copy.syncSourceTitle(source.name)}
+        disabled={held}
+        onClick={onSync}
+      >
+        <Icon name="arrow-repeat" size={12} />
+      </button>
+      <span className="bubble-anchor">
+        <button
+          type="button"
+          className="icon-button danger"
+          aria-expanded={confirming}
+          title={copy.removeSourceTitle(source.name)}
+          aria-label={copy.removeSourceTitle(source.name)}
+          disabled={held}
+          onClick={() => setConfirming((v) => !v)}
+        >
+          <Icon name="trash3" size={12} />
+        </button>
+        {confirming && (
+          <ConfirmBubble
+            label={copy.removeSourceTitle(source.name)}
+            confirm={copy.removeConfirmBtn}
+            onConfirm={() => {
+              setConfirming(false);
+              onRemove();
+            }}
+            onCancel={() => setConfirming(false)}
+          >
+            <p>{copy.removeSourceConfirmBody(source.name)}</p>
+          </ConfirmBubble>
+        )}
+      </span>
+    </span>
+  );
+}
+
+function MarketplaceCard({
+  item,
+  held,
+  installingSpec,
+  copy,
+  enMode,
+  onInstall,
+}: {
+  item: MarketplacePluginView;
+  held: boolean;
+  installingSpec: string | null;
+  copy: Copy;
+  enMode: boolean;
+  onInstall: (item: MarketplacePluginView, replace: boolean) => void;
+}) {
+  const busy = installingSpec === item.spec;
+  const shortSha = item.commit_sha ? item.commit_sha.slice(0, 8) : null;
+
+  return (
+    <div className={`mcp-card ${item.installed ? "on" : ""}`}>
+      <span className={`seal mcp-seal ${item.installed ? "lit" : ""}`} aria-hidden="true">
+        {enMode ? "MK" : "坊"}
+      </span>
+      <div className="mcp-body">
+        <div className="mcp-head">
+          <strong>{item.display_name}</strong>
+          <span className="mcp-runs mono">
+            {item.spec}
+            {item.version ? ` · v${item.version}` : ""}
+          </span>
+          {item.category && <span className="chip kin">{item.category}</span>}
+          {shortSha && (
+            <span className="chip kin mono" title={copy.marketPinnedTitle(item.commit_sha!)}>
+              #{shortSha}
+            </span>
+          )}
+          {item.author && <span className="mcp-runs">· {item.author}</span>}
+        </div>
+        {item.description && (
+          <p className="mcp-summary" title={item.description}>
+            {item.description}
+          </p>
+        )}
+        <p className="mcp-launch mono" title={item.install_source}>
+          {item.source_name} · {item.install_source}
+          {item.subpath ? ` (${item.subpath})` : ""}
+        </p>
+
+        {(item.mcp_count > 0 ||
+          item.skill_count > 0 ||
+          item.agent_count > 0 ||
+          item.rule_count > 0 ||
+          item.prompt_count > 0) && (
+          <div className="plugin-badges">
+            {item.mcp_count > 0 && <span className="chip kin mono">MCP ×{item.mcp_count}</span>}
+            {item.skill_count > 0 && <span className="chip kin mono">SKILL ×{item.skill_count}</span>}
+            {item.agent_count > 0 && <span className="chip kin mono">AGENT ×{item.agent_count}</span>}
+            {item.rule_count > 0 && <span className="chip kin mono">RULE ×{item.rule_count}</span>}
+            {item.prompt_count > 0 && <span className="chip kin mono">CMD ×{item.prompt_count}</span>}
+          </div>
+        )}
+      </div>
+
+      <div className="mcp-side">
+        {item.homepage?.startsWith("https://") && (
+          <button
+            type="button"
+            className="icon-button"
+            title={copy.openRepoTitle}
+            onClick={() => void api.openExternal(item.homepage!)}
+          >
+            <Icon name="box-arrow-up-right" size={14} />
+          </button>
+        )}
+        {item.has_update ? (
+          <button
+            type="button"
+            className="button primary small"
+            disabled={held}
+            onClick={() => onInstall(item, true)}
+          >
+            <Icon name="arrow-repeat" size={12} />
+            {busy
+              ? copy.installingBtn
+              : copy.marketUpdateBtn(
+                  item.installed_version ? `v${item.installed_version}` : "?",
+                  item.version ? `v${item.version}` : "?",
+                )}
+          </button>
+        ) : item.installed ? (
+          <span className="chip done">
+            <Icon name="check-lg" size={12} />
+            {copy.marketInstalledBadge}
+          </span>
+        ) : (
+          <button
+            type="button"
+            className="button primary small"
+            disabled={held}
+            aria-label={`${copy.marketInstallBtn} ${item.display_name}`}
+            onClick={() => onInstall(item, false)}
+          >
+            <Icon name="download" size={12} />
+            {busy ? copy.installingBtn : copy.marketInstallBtn}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export interface PluginsPageProps {
   onChanged: () => void;
   embedded?: boolean;
@@ -757,6 +1259,8 @@ export interface PluginsPageProps {
   canInstallProject?: boolean;
   onUsePrompt?: (prompt: string) => void;
 }
+
+type PluginsTab = "installed" | "marketplace";
 
 export function PluginsPage({
   onChanged,
@@ -768,19 +1272,58 @@ export function PluginsPage({
   const { locale, t } = useI18n();
   const copy = useMemo(() => copyFor(locale), [locale]);
   const enMode = locale === "en";
+  const [tab, setTab] = useState<PluginsTab>("installed");
   const [view, setView] = useState<PluginsView | null>(null);
+  const [marketView, setMarketView] = useState<MarketplaceView | null>(null);
   const [wrong, setWrong] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [syncingMarket, setSyncingMarket] = useState(false);
+  const [installingSpec, setInstallingSpec] = useState<string | null>(null);
   const [adding, setAdding] = useState<number | null>(null);
+  const [addingSource, setAddingSource] = useState<number | null>(null);
+  const [selectedSource, setSelectedSource] = useState<string>("all");
+  const [selectedCategory, setSelectedCategory] = useState<string>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [marketScope, setMarketScope] = useState<"user" | "project">("user");
 
-  const load = useCallback(() => {
+  const load = useCallback(
+    (reconnect = false) => {
+      setWrong(null);
+      api.listPlugins(sessionId, reconnect).then(setView, (err) => setWrong(localizeBackendError(err, locale)));
+    },
+    [sessionId, locale],
+  );
+
+  const loadMarketplace = useCallback(() => {
     setWrong(null);
-    api.listPlugins(sessionId).then(setView, (err) => setWrong(localizeBackendError(err, locale)));
+    api.listPluginMarketplace(sessionId).then(setMarketView, (err) => setWrong(localizeBackendError(err, locale)));
   }, [sessionId, locale]);
 
   useEffect(() => {
-    load();
+    load(false);
   }, [load]);
+
+  const anyMcpConnecting = useMemo(
+    () =>
+      (view?.plugins ?? []).some(
+        (p) => p.enabled && p.mcp_servers.some((s) => !s.disabled_in_bundle && s.state === "connecting"),
+      ),
+    [view],
+  );
+
+  useEffect(() => {
+    if (!anyMcpConnecting) return;
+    const timer = setInterval(() => {
+      void api.listPlugins(sessionId).then(setView, () => {});
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [anyMcpConnecting, sessionId]);
+
+  useEffect(() => {
+    if (tab === "marketplace" && marketView === null) {
+      loadMarketplace();
+    }
+  }, [tab, marketView, loadMarketplace]);
 
   const handleToggle = (plugin: ListedPlugin, enabled: boolean): Promise<string | null> => {
     setSaving(true);
@@ -821,6 +1364,9 @@ export function PluginsPage({
       (next) => {
         setSaving(false);
         setView(next);
+        if (marketView !== null) {
+          void api.listPluginMarketplace(sessionId).then(setMarketView, () => {});
+        }
         onChanged();
         return null;
       },
@@ -831,7 +1377,100 @@ export function PluginsPage({
     );
   };
 
+  const handleSyncSources = (sourceId: string | null) => {
+    setSyncingMarket(true);
+    setWrong(null);
+    api.refreshPluginSources(sourceId, sessionId).then(
+      (next) => {
+        setSyncingMarket(false);
+        setMarketView(next);
+      },
+      (err) => {
+        setSyncingMarket(false);
+        setWrong(localizeBackendError(err, locale));
+      },
+    );
+  };
+
+  const handleRemoveSource = (sourceId: string) => {
+    setSaving(true);
+    setWrong(null);
+    api.removePluginSource(sourceId, sessionId).then(
+      (next) => {
+        setSaving(false);
+        setMarketView(next);
+        if (selectedSource === sourceId) {
+          setSelectedSource("all");
+        }
+      },
+      (err) => {
+        setSaving(false);
+        setWrong(localizeBackendError(err, locale));
+      },
+    );
+  };
+
+  const handleInstallFromMarket = (item: MarketplacePluginView, replace: boolean) => {
+    setSaving(true);
+    setInstallingSpec(item.spec);
+    setWrong(null);
+    const effectiveScope = canInstallProject ? marketScope : "user";
+    api.installPlugin(item.spec, null, effectiveScope, sessionId, replace).then(
+      (nextPlugins) => {
+        setView(nextPlugins);
+        onChanged();
+        return api.listPluginMarketplace(sessionId).then(
+          (nextMarket) => {
+            setSaving(false);
+            setInstallingSpec(null);
+            setMarketView(nextMarket);
+          },
+          () => {
+            setSaving(false);
+            setInstallingSpec(null);
+          },
+        );
+      },
+      (err) => {
+        setSaving(false);
+        setInstallingSpec(null);
+        setWrong(localizeBackendError(err, locale));
+      },
+    );
+  };
+
   const plugins = view?.plugins ?? [];
+  const marketSources = marketView?.sources ?? [];
+  const marketItems = marketView?.items ?? [];
+
+  const categories = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of marketItems) {
+      if (selectedSource !== "all" && item.source_id !== selectedSource) continue;
+      if (item.category) set.add(item.category);
+    }
+    return [...set].sort();
+  }, [marketItems, selectedSource]);
+
+  const filteredMarketItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return marketItems.filter((item) => {
+      if (selectedSource !== "all" && item.source_id !== selectedSource) return false;
+      if (selectedCategory !== "all" && item.category !== selectedCategory) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.display_name.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q) ||
+        (item.author?.toLowerCase().includes(q) ?? false) ||
+        (item.category?.toLowerCase().includes(q) ?? false) ||
+        item.source_name.toLowerCase().includes(q)
+      );
+    });
+  }, [marketItems, selectedSource, selectedCategory, searchQuery]);
+
+  const held = saving || syncingMarket;
+
   const body = (
     <>
       <section>
@@ -841,22 +1480,77 @@ export function PluginsPage({
             <Info>{copy.leadInfo}</Info>
           </h1>
           <div className="actions">
-            <button type="button" className="button outline small" disabled={saving} onClick={load}>
-              <Icon name="arrow-repeat" size={13} />
-              {copy.refreshBtn}
-            </button>
-            <button
-              type="button"
-              className="button primary small"
-              disabled={saving}
-              onClick={() => setAdding((n) => (n ?? 0) + 1)}
-            >
-              <Icon name="plus-lg" size={13} />
-              {copy.installBtn}
-            </button>
+            {tab === "installed" ? (
+              <>
+                <button type="button" className="button outline small" disabled={held} onClick={() => load(true)}>
+                  <Icon name="arrow-repeat" size={13} />
+                  {copy.refreshBtn}
+                </button>
+                <button
+                  type="button"
+                  className="button primary small"
+                  disabled={held}
+                  onClick={() => setAdding((n) => (n ?? 0) + 1)}
+                >
+                  <Icon name="plus-lg" size={13} />
+                  {copy.installBtn}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="button outline small"
+                  disabled={held || marketSources.length === 0}
+                  onClick={() => handleSyncSources(null)}
+                >
+                  <Icon name="arrow-repeat" size={13} />
+                  {syncingMarket ? copy.syncingBtn : copy.syncAllBtn}
+                </button>
+                <button
+                  type="button"
+                  className="button primary small"
+                  disabled={held}
+                  onClick={() => setAddingSource((n) => (n ?? 0) + 1)}
+                >
+                  <Icon name="plus-lg" size={13} />
+                  {copy.addSourceBtn}
+                </button>
+              </>
+            )}
           </div>
         </div>
-        {view?.folder && <p className="mcp-launch mono">{view.folder}</p>}
+
+        <div className="plugin-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "installed"}
+            className={`plugin-tab ${tab === "installed" ? "active" : ""}`}
+            onClick={() => {
+              setWrong(null);
+              setTab("installed");
+            }}
+          >
+            <span>{copy.tabInstalled}</span>
+            <span className="plugin-tab-count mono">{plugins.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "marketplace"}
+            className={`plugin-tab ${tab === "marketplace" ? "active" : ""}`}
+            onClick={() => {
+              setWrong(null);
+              setTab("marketplace");
+            }}
+          >
+            <span>{copy.tabMarketplace}</span>
+            {marketView !== null && <span className="plugin-tab-count mono">{marketItems.length}</span>}
+          </button>
+        </div>
+
+        {tab === "installed" && view?.folder && <p className="mcp-launch mono">{view.folder}</p>}
         {wrong && (
           <p className="hint failed" role="alert">
             {wrong}
@@ -864,43 +1558,190 @@ export function PluginsPage({
         )}
       </section>
 
-      <section>
-        {plugins.length === 0 ? (
-          <p className="muted">{copy.emptyNote}</p>
-        ) : (
-          <div className="plugin-list">
-            {plugins.map((plugin) => (
-              <PluginCard
-                key={`${plugin.scope}:${plugin.name}`}
-                plugin={plugin}
-                held={saving}
-                copy={copy}
-                enMode={enMode}
-                onToggle={handleToggle}
-                onSaveEnv={handleSaveEnv}
-                onRemove={handleRemove}
-                onUsePrompt={onUsePrompt}
-              />
-            ))}
-          </div>
-        )}
-      </section>
+      {tab === "installed" ? (
+        <section>
+          {plugins.length === 0 ? (
+            <p className="muted">{copy.emptyNote}</p>
+          ) : (
+            <div className="plugin-list">
+              {plugins.map((plugin) => (
+                <PluginCard
+                  key={`${plugin.scope}:${plugin.name}`}
+                  plugin={plugin}
+                  held={held}
+                  copy={copy}
+                  enMode={enMode}
+                  onToggle={handleToggle}
+                  onSaveEnv={handleSaveEnv}
+                  onRemove={handleRemove}
+                  onUsePrompt={onUsePrompt}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+      ) : (
+        <section>
+          {marketSources.length === 0 ? (
+            <div className="marketplace-empty">
+              <strong>{copy.marketEmptySourcesTitle}</strong>
+              <p className="muted">{copy.marketEmptySourcesBody}</p>
+              <button
+                type="button"
+                className="button primary small"
+                disabled={held}
+                onClick={() => setAddingSource((n) => (n ?? 0) + 1)}
+              >
+                <Icon name="plus-lg" size={13} />
+                {copy.addSourceBtn}
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="marketplace-sources">
+                <span className={`marketplace-source-pill ${selectedSource === "all" ? "active" : ""}`}>
+                  <button
+                    type="button"
+                    className="marketplace-source-select"
+                    onClick={() => {
+                      setSelectedSource("all");
+                      setSelectedCategory("all");
+                    }}
+                  >
+                    <span>{copy.allSourcesChip}</span>
+                    <span className="mono">({marketItems.length})</span>
+                  </button>
+                </span>
+                {marketSources.map((src) => (
+                  <SourcePill
+                    key={src.id}
+                    source={src}
+                    active={selectedSource === src.id}
+                    held={held}
+                    copy={copy}
+                    onSelect={() => {
+                      setSelectedSource(src.id);
+                      setSelectedCategory("all");
+                    }}
+                    onSync={() => handleSyncSources(src.id)}
+                    onRemove={() => handleRemoveSource(src.id)}
+                  />
+                ))}
+              </div>
+
+              {marketSources
+                .filter((src) => src.last_error && (selectedSource === "all" || selectedSource === src.id))
+                .map((src) => (
+                  <p key={src.id} className="hint failed" role="alert">
+                    {src.name}: {localizeBackendError(src.last_error, locale)}
+                  </p>
+                ))}
+
+              <div className="marketplace-toolbar">
+                <div className="marketplace-search-wrap">
+                  <Icon name="search" size={14} />
+                  <input
+                    type="search"
+                    className="input"
+                    aria-label={copy.marketSearchAria}
+                    placeholder={copy.marketSearchPlaceholder}
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                  />
+                </div>
+                {canInstallProject && (
+                  <select
+                    className="input"
+                    aria-label={copy.scopeLabel}
+                    value={marketScope}
+                    onChange={(e) => setMarketScope(e.target.value === "project" ? "project" : "user")}
+                  >
+                    <option value="user">{copy.scopeUser}</option>
+                    <option value="project">{copy.scopeProject}</option>
+                  </select>
+                )}
+              </div>
+
+              {categories.length > 0 && (
+                <div className="marketplace-categories">
+                  <button
+                    type="button"
+                    className={`plugin-prompt-chip ${selectedCategory === "all" ? "active" : ""}`}
+                    onClick={() => setSelectedCategory("all")}
+                  >
+                    {copy.allCategoriesChip}
+                  </button>
+                  {categories.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      className={`plugin-prompt-chip ${selectedCategory === cat ? "active" : ""}`}
+                      onClick={() => setSelectedCategory(cat)}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {filteredMarketItems.length === 0 ? (
+                <p className="muted" style={{ marginTop: "var(--s-3)" }}>
+                  {copy.marketEmptyResults}
+                </p>
+              ) : (
+                <div className="plugin-list">
+                  {filteredMarketItems.map((item) => (
+                    <MarketplaceCard
+                      key={item.spec}
+                      item={item}
+                      held={held}
+                      installingSpec={installingSpec}
+                      copy={copy}
+                      enMode={enMode}
+                      onInstall={handleInstallFromMarket}
+                    />
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
     </>
   );
 
-  const modal = adding !== null && (
-    <PluginDialog
-      key={adding}
-      sessionId={sessionId}
-      canInstallProject={canInstallProject}
-      copy={copy}
-      enMode={enMode}
-      onDone={(next) => {
-        setView(next);
-        onChanged();
-      }}
-      onClose={() => setAdding((now) => (now === adding ? null : now))}
-    />
+  const modal = (
+    <>
+      {adding !== null && (
+        <PluginDialog
+          key={`plugin-${adding}`}
+          sessionId={sessionId}
+          canInstallProject={canInstallProject}
+          copy={copy}
+          enMode={enMode}
+          onDone={(next) => {
+            setView(next);
+            if (marketView !== null) {
+              void api.listPluginMarketplace(sessionId).then(setMarketView, () => {});
+            }
+            onChanged();
+          }}
+          onClose={() => setAdding((now) => (now === adding ? null : now))}
+        />
+      )}
+      {addingSource !== null && (
+        <SourceDialog
+          key={`source-${addingSource}`}
+          sessionId={sessionId}
+          copy={copy}
+          enMode={enMode}
+          onDone={(nextMarket) => {
+            setMarketView(nextMarket);
+          }}
+          onClose={() => setAddingSource((now) => (now === addingSource ? null : now))}
+        />
+      )}
+    </>
   );
 
   if (embedded) {

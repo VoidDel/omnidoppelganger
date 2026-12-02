@@ -94,6 +94,7 @@ fn shell_command_strips_provider_api_keys_from_child_env() {
         can_install_lsp: false,
         memory_root: None,
         user_plugins: None,
+        plugin_sources: Vec::new(),
         enable_plugin: None,
         trusted_workspace: None,
     };

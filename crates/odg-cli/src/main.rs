@@ -721,9 +721,11 @@ async fn run(options: Options) -> Result<ExitOutcome, RunError> {
         let plugin_home = home.clone();
         let plugin_store = store.clone();
         session.set_plugin_source(Arc::new(move || {
+            let loaded = plugin_store.load();
             Some(odg_core::plugins::PluginStateSnapshot {
                 home: plugin_home.clone(),
-                settings: plugin_store.load().plugins,
+                settings: loaded.plugins,
+                sources: loaded.plugin_sources,
             })
         }));
         let enabler_store = store.clone();
@@ -1303,14 +1305,191 @@ async fn run_daemon(subcommand: &str) -> ExitCode {
 }
 
 const PLUGIN_USAGE: &str = "\
-odg plugin: manage Antigravity-compatible OmniDoppelganger plugins.
+odg plugin: manage Antigravity / Claude Code / Gemini CLI compatible OmniDoppelganger plugins and marketplaces.
 
 Usage:
   odg plugin list [-C <workspace>] [--connect] [--json]
-  odg plugin install <source> [--path <subfolder>] [--project] [-C <workspace>] [--replace]
+  odg plugin search [<query>] [--source <id>] [-C <workspace>] [--json]
+  odg plugin install <source|plugin@source> [--path <subfolder>] [--project] [-C <workspace>] [--replace]
   odg plugin enable <name>
   odg plugin disable <name>
-  odg plugin remove <name> [--project] [-C <workspace>]";
+  odg plugin remove <name> [--project] [-C <workspace>]
+  odg plugin source list [--json]
+  odg plugin source add <url|owner/repo|dir> [--name <display>] [--branch <ref>]
+  odg plugin source remove <id>
+  odg plugin source refresh [<id>]";
+
+async fn run_plugin_source(args: &[String], home: &std::path::Path, store: &SettingsStore) -> ExitCode {
+    let action = args.first().map(String::as_str).unwrap_or("list");
+    if matches!(action, "-h" | "--help" | "help") {
+        println!("{PLUGIN_USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let mut json_out = false;
+    let mut custom_name: Option<String> = None;
+    let mut custom_branch: Option<String> = None;
+    let mut positional: Vec<String> = Vec::new();
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("{PLUGIN_USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            "--json" => json_out = true,
+            "--name" => {
+                let Some(val) = iter.next() else {
+                    eprintln!("odg plugin source: --name needs a value");
+                    return ExitCode::from(2);
+                };
+                custom_name = Some(val.clone());
+            }
+            "--branch" | "--ref" => {
+                let Some(val) = iter.next() else {
+                    eprintln!("odg plugin source: --branch needs a value");
+                    return ExitCode::from(2);
+                };
+                custom_branch = Some(val.clone());
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!("odg plugin source: unknown option `{flag}`");
+                return ExitCode::from(2);
+            }
+            other => positional.push(other.to_string()),
+        }
+    }
+
+    match action {
+        "list" | "ls" => {
+            let cur = store.load();
+            let view = odg_core::plugins::marketplace_view(home, None, &cur.plugins, &cur.plugin_sources);
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&view.sources).unwrap_or_default());
+            } else if view.sources.is_empty() {
+                println!("No plugin sources configured. Add one with `odg plugin source add <owner/repo|url>`.");
+            } else {
+                for src in &view.sources {
+                    let branch_note = src.branch.as_deref().map(|b| format!(" @{b}")).unwrap_or_default();
+                    let status = if let Some(err) = &src.last_error {
+                        format!("error: {err}")
+                    } else if let Some(ts) = &src.updated_at {
+                        format!("{} plugins · synced {ts}", src.plugin_count)
+                    } else {
+                        "not synced".to_string()
+                    };
+                    println!("{} ({}) -> {}{} [{}]", src.id, src.name, src.url, branch_note, status);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        "add" => {
+            let Some(raw_url) = positional.first() else {
+                eprintln!("odg plugin source add: missing <url|owner/repo|dir>");
+                return ExitCode::from(2);
+            };
+            let cur = store.load();
+            let mut entry = match odg_core::plugins::prepare_source_entry(
+                raw_url,
+                custom_name.as_deref(),
+                custom_branch.as_deref(),
+                &cur.plugin_sources,
+            ) {
+                Ok(entry) => entry,
+                Err(err) => {
+                    eprintln!("odg plugin source add: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let cancel = odg_core::plugins::CancellationToken::new();
+            match odg_core::plugins::sync_plugin_source(home, &entry, &cancel).await {
+                Ok(cat) => {
+                    if custom_name.is_none()
+                        && let Some(cat_title) = cat.catalog_name.filter(|t| !t.trim().is_empty())
+                    {
+                        entry.name = cat_title;
+                    }
+                    let mut cur = store.load();
+                    cur.plugin_sources.push(entry.clone());
+                    if let Err(err) = store.save(cur) {
+                        eprintln!("odg plugin source add: {err}");
+                        return ExitCode::FAILURE;
+                    }
+                    println!(
+                        "Added plugin source `{}` ({}) -> {} ({} plugins synced).",
+                        entry.id,
+                        entry.name,
+                        entry.url,
+                        cat.items.len()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    odg_core::plugins::remove_cached_catalog(home, &entry.id);
+                    eprintln!("odg plugin source add: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "remove" | "rm" => {
+            let Some(target_id) = positional.first() else {
+                eprintln!("odg plugin source remove: missing <id>");
+                return ExitCode::from(2);
+            };
+            let mut cur = store.load();
+            let before = cur.plugin_sources.len();
+            cur.plugin_sources.retain(|e| !e.id.eq_ignore_ascii_case(target_id));
+            if cur.plugin_sources.len() == before {
+                eprintln!("odg plugin source remove: source `{target_id}` not found");
+                return ExitCode::FAILURE;
+            }
+            if let Err(err) = store.save(cur) {
+                eprintln!("odg plugin source remove: {err}");
+                return ExitCode::FAILURE;
+            }
+            odg_core::plugins::remove_cached_catalog(home, target_id);
+            println!("Removed plugin source `{target_id}`.");
+            ExitCode::SUCCESS
+        }
+        "refresh" | "sync" | "update" => {
+            let cur = store.load();
+            let targets: Vec<odg_core::plugins::PluginSourceEntry> = if let Some(target_id) = positional.first() {
+                match cur
+                    .plugin_sources
+                    .into_iter()
+                    .find(|e| e.id.eq_ignore_ascii_case(target_id))
+                {
+                    Some(found) => vec![found],
+                    None => {
+                        eprintln!("odg plugin source refresh: source `{target_id}` not found");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            } else {
+                cur.plugin_sources.into_iter().filter(|e| e.enabled).collect()
+            };
+            if targets.is_empty() {
+                println!("No plugin sources configured.");
+                return ExitCode::SUCCESS;
+            }
+            let cancel = odg_core::plugins::CancellationToken::new();
+            let mut failed = false;
+            for src in &targets {
+                match odg_core::plugins::sync_plugin_source(home, src, &cancel).await {
+                    Ok(cat) => println!("Synced `{}` ({}): {} plugins.", src.id, src.name, cat.items.len()),
+                    Err(err) => {
+                        eprintln!("Failed to sync `{}`: {err}", src.id);
+                        failed = true;
+                    }
+                }
+            }
+            if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+        }
+        other => {
+            eprintln!("odg plugin source: unknown action `{other}` (expected list, add, remove, or refresh)");
+            ExitCode::from(2)
+        }
+    }
+}
 
 async fn run_plugin(args: &[String]) -> ExitCode {
     let sub = args.first().map(String::as_str).unwrap_or("list");
@@ -1320,6 +1499,9 @@ async fn run_plugin(args: &[String]) -> ExitCode {
     }
     let home = settings::home();
     let store = SettingsStore::at_home();
+    if matches!(sub, "source" | "sources" | "marketplace") {
+        return run_plugin_source(&args[1..], &home, &store).await;
+    }
     let grants = GrantStore::new(home.join("grants.json"));
 
     let mut workspace = PathBuf::from(".");
@@ -1328,6 +1510,7 @@ async fn run_plugin(args: &[String]) -> ExitCode {
     let mut project_scope = false;
     let mut replace = false;
     let mut within: Option<String> = None;
+    let mut source_filter: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
 
     let mut iter = args.iter().skip(1);
@@ -1351,6 +1534,13 @@ async fn run_plugin(args: &[String]) -> ExitCode {
                 };
                 within = Some(val.clone());
             }
+            "--source" => {
+                let Some(val) = iter.next() else {
+                    eprintln!("odg plugin: --source needs a source id");
+                    return ExitCode::from(2);
+                };
+                source_filter = Some(val.clone());
+            }
             "--json" => json_out = true,
             "--connect" => connect_mcp = true,
             "--project" => project_scope = true,
@@ -1365,6 +1555,60 @@ async fn run_plugin(args: &[String]) -> ExitCode {
 
     let ws_norm = normalize_dir(&workspace);
     match sub {
+        "search" => {
+            let trusted = grants.is_trusted_workspace(&ws_norm).then_some(ws_norm.as_path());
+            let cur = store.load();
+            let view = odg_core::plugins::marketplace_view(&home, trusted, &cur.plugins, &cur.plugin_sources);
+            let query = positional.join(" ").trim().to_ascii_lowercase();
+            let matched: Vec<_> = view
+                .items
+                .into_iter()
+                .filter(|item| {
+                    source_filter
+                        .as_deref()
+                        .is_none_or(|sf| item.source_id.eq_ignore_ascii_case(sf))
+                })
+                .filter(|item| {
+                    query.is_empty()
+                        || item.name.to_ascii_lowercase().contains(&query)
+                        || item.display_name.to_ascii_lowercase().contains(&query)
+                        || item.description.to_ascii_lowercase().contains(&query)
+                        || item
+                            .category
+                            .as_deref()
+                            .is_some_and(|c| c.to_ascii_lowercase().contains(&query))
+                })
+                .collect();
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&matched).unwrap_or_default());
+            } else if matched.is_empty() {
+                if cur.plugin_sources.is_empty() {
+                    println!("No plugin sources configured. Add one with `odg plugin source add <owner/repo|url>`.");
+                } else {
+                    println!("No matching marketplace plugins found.");
+                }
+            } else {
+                for item in &matched {
+                    let ver = item.version.as_deref().map(|v| format!(" v{v}")).unwrap_or_default();
+                    let state = if item.has_update {
+                        format!(
+                            " [update: {} -> {}]",
+                            item.installed_version.as_deref().unwrap_or("?"),
+                            item.version.as_deref().unwrap_or("?")
+                        )
+                    } else if item.installed {
+                        " [installed]".to_string()
+                    } else {
+                        String::new()
+                    };
+                    println!(
+                        "{}{}{} — {} ({})",
+                        item.spec, ver, state, item.display_name, item.description
+                    );
+                }
+            }
+            ExitCode::SUCCESS
+        }
         "list" | "ls" => {
             let trusted = grants.is_trusted_workspace(&ws_norm).then_some(ws_norm.as_path());
             let plugin_settings = store.load().plugins;
@@ -1428,9 +1672,32 @@ async fn run_plugin(args: &[String]) -> ExitCode {
             } else {
                 odg_core::plugins::user_plugins_dir(&home)
             };
-            let local = odg_core::tools::resolve(&ws_norm, source);
             let cancel = odg_core::plugins::CancellationToken::new();
-            match odg_core::plugins::fetch(source, local, within.as_deref(), &into, replace, &cancel).await {
+            let fetched = if odg_core::plugins::parse_marketplace_spec(source).is_some() {
+                let sources = store.load().plugin_sources;
+                match odg_core::plugins::resolve_marketplace_spec(&home, &sources, source) {
+                    Ok(target) => {
+                        let effective_within = within.as_deref().or(target.subpath.as_deref());
+                        let local = PathBuf::from(&target.install_source);
+                        odg_core::plugins::fetch_pinned(
+                            &target.install_source,
+                            local,
+                            effective_within,
+                            target.git_ref.as_deref(),
+                            target.commit_sha.as_deref(),
+                            &into,
+                            replace,
+                            &cancel,
+                        )
+                        .await
+                    }
+                    Err(err) => Err(err),
+                }
+            } else {
+                let local = odg_core::tools::resolve(&ws_norm, source);
+                odg_core::plugins::fetch(source, local, within.as_deref(), &into, replace, &cancel).await
+            };
+            match fetched {
                 Ok((manifest, dest)) => {
                     if manifest.disabled {
                         let mut cur = store.load();
@@ -1491,7 +1758,9 @@ async fn run_plugin(args: &[String]) -> ExitCode {
             }
         }
         other => {
-            eprintln!("odg plugin: unknown subcommand `{other}` (expected list, install, enable, disable, or remove)");
+            eprintln!(
+                "odg plugin: unknown subcommand `{other}` (expected list, search, install, enable, disable, remove, or source)"
+            );
             ExitCode::from(2)
         }
     }

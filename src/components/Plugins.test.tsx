@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n";
-import type { PluginsView } from "../lib/types";
+import type { MarketplaceView, PluginsView } from "../lib/types";
 import { mockApiMethod } from "../test/mockApi";
 import { PluginsPage } from "./Plugins";
 
@@ -121,6 +121,13 @@ describe("PluginsPage component", () => {
     await waitFor(() => {
       expect(switchSpy).toHaveBeenCalledWith("solidworks-cad-suite", false, "sess-1");
     });
+
+    // Clicking Refresh passes `reconnect = true` so failed MCP servers retry
+    const listReconnectSpy = mockApiMethod("listPlugins", async () => sampleView);
+    fireEvent.click(screen.getByText("刷新"));
+    await waitFor(() => {
+      expect(listReconnectSpy).toHaveBeenCalledWith("sess-1", true);
+    });
   });
 
   it("clears subfolder selection when changing local folder in install dialog", async () => {
@@ -170,6 +177,154 @@ describe("PluginsPage component", () => {
 
     await waitFor(() => {
       expect(installSpy).toHaveBeenLastCalledWith("D:\\standalone-plugin", null, "user", "sess-1", false);
+    });
+  });
+
+  it("browses third-party marketplaces, adds a source, filters items, and installs or updates plugins", async () => {
+    const emptyMarket: MarketplaceView = { sources: [], items: [] };
+    const populatedMarket: MarketplaceView = {
+      sources: [
+        {
+          id: "claude-plugins-official",
+          name: "Claude Official",
+          url: "https://github.com/anthropics/claude-plugins-official.git",
+          branch: null,
+          enabled: true,
+          description: "Official plugin marketplace",
+          plugin_count: 2,
+          updated_at: "2026-12-02T10:00:00Z",
+          last_error: null,
+        },
+      ],
+      items: [
+        {
+          source_id: "claude-plugins-official",
+          source_name: "Claude Official",
+          spec: "pr-review-toolkit@claude-plugins-official",
+          name: "pr-review-toolkit",
+          display_name: "PR Review Toolkit",
+          version: "1.1.0",
+          description: "Automated pull request review commands and agents",
+          author: "Anthropic",
+          category: "review",
+          homepage: "https://github.com/anthropics/claude-plugins-official",
+          install_source: "https://github.com/anthropics/claude-plugins-official.git",
+          subpath: "plugins/pr-review-toolkit",
+          git_ref: null,
+          commit_sha: "a1b2c3d4e5f60718",
+          mcp_count: 0,
+          skill_count: 1,
+          agent_count: 2,
+          rule_count: 0,
+          prompt_count: 1,
+          installed: false,
+          installed_version: null,
+          has_update: false,
+        },
+        {
+          source_id: "claude-plugins-official",
+          source_name: "Claude Official",
+          spec: "solidworks-cad-suite@claude-plugins-official",
+          name: "solidworks-cad-suite",
+          display_name: "SolidWorks 3D/2D 智能工程套件",
+          version: "1.4.0",
+          description: "CAD modeling & 2D drawing suite",
+          author: "3D22D",
+          category: "cad",
+          homepage: null,
+          install_source: "https://github.com/example/3D22D.git",
+          subpath: null,
+          git_ref: "main",
+          commit_sha: null,
+          mcp_count: 1,
+          skill_count: 2,
+          agent_count: 1,
+          rule_count: 1,
+          prompt_count: 0,
+          installed: true,
+          installed_version: "1.3.0",
+          has_update: true,
+        },
+      ],
+    };
+
+    mockApiMethod("listPlugins", async () => sampleView);
+    let currentMarket = emptyMarket;
+    mockApiMethod("listPluginMarketplace", async () => currentMarket);
+    const addSourceSpy = mockApiMethod("addPluginSource", async () => {
+      currentMarket = populatedMarket;
+      return populatedMarket;
+    });
+    const installSpy = mockApiMethod("installPlugin", async () => sampleView);
+
+    const onChanged = vi.fn();
+    render(
+      createElement(I18nProvider, {
+        locale: "zh-CN",
+        children: createElement(PluginsPage, {
+          onChanged,
+          sessionId: "sess-1",
+          canInstallProject: true,
+        }),
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: /灵宝坊/ })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /灵宝坊/ }));
+
+    await waitFor(() => {
+      expect(screen.getByText("尚未添置任何灵宝坊源址")).toBeTruthy();
+    });
+
+    // Open Add Source dialog and add `anthropics/claude-plugins-official`
+    fireEvent.click(screen.getAllByText("添置灵宝源")[0]);
+    const urlInput = screen.getByLabelText("源址");
+    fireEvent.change(urlInput, { target: { value: "anthropics/claude-plugins-official" } });
+    fireEvent.click(screen.getByText("添置并同步"));
+
+    await waitFor(() => {
+      expect(addSourceSpy).toHaveBeenCalledWith(
+        "anthropics/claude-plugins-official",
+        null,
+        null,
+        "sess-1",
+      );
+      expect(screen.getByText("PR Review Toolkit")).toBeTruthy();
+      expect(screen.getByText("#a1b2c3d4")).toBeTruthy();
+      expect(screen.getByText("升炼 v1.3.0 → v1.4.0")).toBeTruthy();
+    });
+
+    // Filter by search query
+    const searchInput = screen.getByLabelText("搜索灵宝坊目录");
+    fireEvent.change(searchInput, { target: { value: "review" } });
+    expect(screen.getByText("PR Review Toolkit")).toBeTruthy();
+    expect(screen.queryByText("升炼 v1.3.0 → v1.4.0")).toBeNull();
+
+    // Install from marketplace (`replace = false`)
+    fireEvent.click(screen.getByLabelText("收入 PR Review Toolkit"));
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenCalledWith(
+        "pr-review-toolkit@claude-plugins-official",
+        null,
+        "user",
+        "sess-1",
+        false,
+      );
+    });
+
+    // Clear search and click update (`replace = true`)
+    fireEvent.change(searchInput, { target: { value: "" } });
+    fireEvent.click(screen.getByText("升炼 v1.3.0 → v1.4.0"));
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenCalledWith(
+        "solidworks-cad-suite@claude-plugins-official",
+        null,
+        "user",
+        "sess-1",
+        true,
+      );
     });
   });
 });

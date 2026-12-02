@@ -184,31 +184,46 @@ pub fn listing(skills: &[Skill]) -> Vec<SkillInfo> {
 }
 
 /// The instructions of the skill called `name`, as `load_skill` returns them.
+/// Checks user/project/plugin `roots` first (honoring any user edits), then falls back to
+/// embedded [`BUILTINS`] (such as `plugin-authoring`) so built-in authoring specs work on demand
+/// even before the user toggles them onto disk.
 pub fn load(roots: &[PathBuf], name: &str) -> Result<String, String> {
     let skills = discover(roots);
-    let Some(skill) = skills.iter().find(|skill| skill.name == name) else {
-        let known: Vec<&str> = skills.iter().map(|skill| skill.name.as_str()).collect();
-        return Err(if known.is_empty() {
-            format!("There is no skill `{name}`: no skills are installed.")
+    if let Some(skill) = skills.iter().find(|skill| skill.name == name) {
+        let (_, body) = read(&skill.directory).ok_or_else(|| format!("The skill `{name}` can no longer be read."))?;
+        let mut body: String = if body.chars().count() > BODY_CHARS {
+            format!(
+                "{}\n[... the skill's instructions are cut at {BODY_CHARS} characters ...]",
+                body.chars().take(BODY_CHARS).collect::<String>()
+            )
         } else {
-            format!("There is no skill `{name}`. The skills are: {}.", known.join(", "))
-        });
-    };
-    let (_, body) = read(&skill.directory).ok_or_else(|| format!("The skill `{name}` can no longer be read."))?;
-    let mut body: String = if body.chars().count() > BODY_CHARS {
-        format!(
-            "{}\n[... the skill's instructions are cut at {BODY_CHARS} characters ...]",
-            body.chars().take(BODY_CHARS).collect::<String>()
-        )
+            body
+        };
+        // Instructions often point at files beside them; the model needs to know where that is.
+        body.push_str(&format!(
+            "\n\n[This skill's files are in {}. Read the ones it refers to from there.]",
+            skill.directory.display()
+        ));
+        return Ok(body);
+    }
+    if let Some((_, builtin_text)) = BUILTINS.iter().find(|(builtin, _)| *builtin == name) {
+        let (_, _, raw_body) = parse(builtin_text);
+        let body: String = if raw_body.chars().count() > BODY_CHARS {
+            format!(
+                "{}\n[... the skill's instructions are cut at {BODY_CHARS} characters ...]",
+                raw_body.chars().take(BODY_CHARS).collect::<String>()
+            )
+        } else {
+            raw_body.to_string()
+        };
+        return Ok(body);
+    }
+    let known: Vec<&str> = skills.iter().map(|skill| skill.name.as_str()).collect();
+    Err(if known.is_empty() {
+        format!("There is no skill `{name}`: no skills are installed.")
     } else {
-        body
-    };
-    // Instructions often point at files beside them; the model needs to know where that is.
-    body.push_str(&format!(
-        "\n\n[This skill's files are in {}. Read the ones it refers to from there.]",
-        skill.directory.display()
-    ));
-    Ok(body)
+        format!("There is no skill `{name}`. The skills are: {}.", known.join(", "))
+    })
 }
 
 /// The skills that come with the app, by name, as their `SKILL.md`. None is
@@ -225,6 +240,7 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ("frontend-design", include_str!("../skills/frontend-design/SKILL.md")),
     ("release-notes", include_str!("../skills/release-notes/SKILL.md")),
     ("security-review", include_str!("../skills/security-review/SKILL.md")),
+    ("plugin-authoring", include_str!("../skills/plugin-authoring/SKILL.md")),
     // Documents, made with the document runtime's Python; see `crate::runtime`.
     ("docx", include_str!("../skills/docx/SKILL.md")),
     ("xlsx", include_str!("../skills/xlsx/SKILL.md")),
@@ -1144,5 +1160,25 @@ mod tests {
             found[0].description,
             "Build parametric SolidWorks 3D models from DWG layouts and STEP assemblies."
         );
+    }
+
+    #[test]
+    fn load_falls_back_to_embedded_plugin_authoring_until_user_customizes_on_disk() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("skills");
+
+        // Even before the user toggles `plugin-authoring` onto disk, `load_skill` can read the embedded spec.
+        let embedded = load(std::slice::from_ref(&root), "plugin-authoring").unwrap();
+        assert!(embedded.contains("plugin.json") && embedded.contains("mcp_config.json"));
+
+        // Once switched on and customized on disk, the user's edited copy takes precedence.
+        switch(&root, "plugin-authoring", true, false).unwrap();
+        std::fs::write(
+            root.join("plugin-authoring").join(FILE_NAME),
+            "---\nname: plugin-authoring\ndescription: Custom authoring guide\n---\nCustom team plugin policy.\n",
+        )
+        .unwrap();
+        let customized = load(std::slice::from_ref(&root), "plugin-authoring").unwrap();
+        assert!(customized.starts_with("Custom team plugin policy."));
     }
 }

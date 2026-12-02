@@ -1496,6 +1496,7 @@ mod size_gate_tests {
             can_install_lsp: true,
             memory_root: None,
             user_plugins: None,
+            plugin_sources: Vec::new(),
             enable_plugin: None,
             trusted_workspace: None,
         };
@@ -1528,6 +1529,7 @@ mod size_gate_tests {
             can_install_lsp: true,
             memory_root: None,
             user_plugins: None,
+            plugin_sources: Vec::new(),
             enable_plugin: None,
             trusted_workspace: None,
         }

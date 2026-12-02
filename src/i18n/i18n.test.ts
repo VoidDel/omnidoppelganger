@@ -153,6 +153,12 @@ describe("Compile-time strong i18n dictionaries & decoupling contracts (P2-13)",
     expect(localizeBackendError("[ERR_WORKTREE_BUSY] busy", "zh-CN")).toBe(
       "共享此独立工作树的分身尚在运功中，请先收回或等它收功后再合入。",
     );
+    expect(localizeBackendError("[ERR_PLUGIN_SOURCE_EXISTS] duplicate", "en")).toBe(
+      "This plugin marketplace source is already added.",
+    );
+    expect(localizeBackendError("[ERR_PLUGIN_SHA_MISMATCH] abc != def", "zh-CN")).toBe(
+      "仓库提交指纹与锁定的 SHA 不一致：abc != def",
+    );
 
     const structuredFree = normalizeListedModel({ id: "glm-4.5-flash", name: "GLM-4.5 Flash", free: true });
     const structuredPaid = normalizeListedModel({ id: "glm-5", name: "GLM-5 · 免费", free: false });

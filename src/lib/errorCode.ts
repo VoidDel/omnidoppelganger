@@ -176,6 +176,16 @@ export function localizePluginError(raw: unknown, locale: Locale = getCurrentLoc
       return { text: formatMessage(locale, "err.pluginInvalidName") };
     case "ERR_PLUGIN_TOO_LARGE":
       return { text: formatMessage(locale, "err.pluginTooLarge") };
+    case "ERR_PLUGIN_SHA_MISMATCH":
+      return { text: formatMessage(locale, "err.pluginShaMismatch", { detail: params.detail || message }) };
+    case "ERR_PLUGIN_SOURCE_EXISTS":
+      return { text: formatMessage(locale, "err.pluginSourceExists") };
+    case "ERR_PLUGIN_SOURCE_NOT_FOUND":
+      return { text: formatMessage(locale, "err.pluginSourceNotFound") };
+    case "ERR_PLUGIN_SOURCE_INVALID":
+      return { text: formatMessage(locale, "err.pluginSourceInvalid") };
+    case "ERR_PLUGIN_SOURCE_FETCH_FAILED":
+      return { text: formatMessage(locale, "err.pluginSourceFetchFailed", { detail: params.detail || message }) };
     case "ERR_GIT_MISSING":
     case "ERR_PLUGIN_GIT_MISSING":
       return { text: formatMessage(locale, "err.gitMissing") };

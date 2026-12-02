@@ -87,11 +87,45 @@ fn usual_folders(home: &Path) -> Vec<PathBuf> {
         ".npm-global/bin",
         ".local/share/pnpm",
         "Library/pnpm",
+        "scoop/shims",
+        "AppData/Roaming/npm",
+        "AppData/Local/pnpm",
+        "AppData/Local/Programs/Python/Launcher",
     ] {
         folders.push(home.join(folder));
     }
+    folders.extend(windows_python_folders(home));
     folders.extend(node_folders(home));
     folders
+}
+
+/// Installed Windows Python 3 directories under `<home>/AppData/Local/Programs/Python/Python3*`
+/// (newest version first, together with its `Scripts` directory), since the official Windows
+/// Python installer leaves "Add python.exe to PATH" unchecked by default.
+fn windows_python_folders(home: &Path) -> Vec<PathBuf> {
+    let base = home.join("AppData/Local/Programs/Python");
+    let Ok(entries) = std::fs::read_dir(&base) else {
+        return Vec::new();
+    };
+    let mut versions: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.is_dir()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.to_ascii_lowercase().starts_with("python3"))
+        })
+        .collect();
+    versions.sort_by(|a, b| b.cmp(a));
+    let mut out = Vec::with_capacity(versions.len() * 2);
+    for ver in versions {
+        let scripts = ver.join("Scripts");
+        out.push(ver);
+        if scripts.is_dir() {
+            out.push(scripts);
+        }
+    }
+    out
 }
 
 /// The bins of every Node that nvm and fnm keep: one folder per version, named after it, so the folders cannot be

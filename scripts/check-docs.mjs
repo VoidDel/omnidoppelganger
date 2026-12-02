@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const REQUIRED_SLASH_COMMANDS = ["/usage", "/files", "/git", "/terminal"];
-const STALE_SKILL_COUNT_PHRASES = ["十四部", "十余部"];
+const STALE_SKILL_COUNT_PHRASES = ["十四部", "十五部", "十余部"];
 
 function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

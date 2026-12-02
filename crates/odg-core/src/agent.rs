@@ -1254,6 +1254,13 @@ impl<L: Llm> Inner<L> {
     }
 
     fn tool_context(&self, cancel: &CancellationToken) -> ToolContext {
+        let plugin_sources = self
+            .plugins
+            .lock_unpoisoned()
+            .clone()
+            .and_then(|src| src())
+            .map(|snap| snap.sources)
+            .unwrap_or_default();
         ToolContext {
             workspace: self.workspace.clone(),
             cancel: cancel.clone(),
@@ -1270,6 +1277,7 @@ impl<L: Llm> Inner<L> {
             can_install_lsp: self.parent.is_none() && self.aside.is_none() && !self.read_only && !self.chatting,
             memory_root: self.memory_root(),
             user_plugins: self.user_plugins_dir(),
+            plugin_sources,
             enable_plugin: self.plugin_enabler.lock_unpoisoned().clone(),
             trusted_workspace: self.trusted_grant_root(),
         }
@@ -1986,6 +1994,28 @@ impl<L: Llm> Inner<L> {
                     && let Some(command) = self.jobs.command(input["job"].as_str().unwrap_or_default())
                 {
                     *detail = format!("{command}\n{detail}");
+                }
+                if let Verdict::Ask {
+                    reason: "install_plugin",
+                    detail,
+                    ..
+                } = &mut verdict
+                    && let Some(snap) = self.plugins.lock_unpoisoned().clone().and_then(|src| src())
+                {
+                    let source = input["source"].as_str().unwrap_or_default();
+                    let within = input["path"].as_str().map(str::trim).filter(|p| !p.is_empty());
+                    let into = if input["scope"] == "project" {
+                        ".odg/plugins"
+                    } else {
+                        "~/.odg/plugins"
+                    };
+                    *detail = crate::plugins::approval_detail_with_sources(
+                        &self.workspace,
+                        source,
+                        within,
+                        into,
+                        Some((&snap.home, &snap.sources)),
+                    );
                 }
                 if let Verdict::Refuse(message) = verdict {
                     self.tool_result(&id, &name, message.to_string(), true, json!({ "refused": true }))?;

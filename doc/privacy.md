@@ -26,6 +26,7 @@ External network requests are made **only** to services you configure or explici
 4. **Remote MCP servers and image generation**: When you enable a remote MCP server or approve an MCP tool, `read_mcp_resource`, or `generate_image` call, parameters for that call are sent to the configured server or image API.
 5. **On-demand tool downloads and update checks (no silent background upgrades)**:
    - **App update checks**: Clicking **Check for updates** in Settings (or confirming an Ed25519-verified in-app update) queries GitHub's public Releases (`https://api.github.com/repos/VoidDel/omnidoppelganger/releases/latest`). No silent background update polling is performed without your action.
+   - **Third-party plugin marketplaces (`~/.odg/cache/marketplaces/`)**: Adding or syncing a third-party plugin marketplace source (`Settings › Plugins › Marketplaces` or `odg plugin source add|refresh`) fetches only the repository or JSON catalog URL you configured and caches its index locally under `cache/marketplaces/<id>.json`. Opening the Marketplaces tab reads only the local cache with zero background network traffic; installing a plugin bundle (`install_plugin` or `odg plugin install`) runs only when you trigger or approve it and verifies pinned Git commit SHAs when declared.
    - **Language Servers (`~/.odg/lsp/`) and Python Document Runtime (`~/.odg/runtime/`)**: Optional language servers and the Python document runtime are **never silently downloaded or auto-upgraded in the background by default**. Automatic runtime library updates are controlled by the `auto_update_runtime` setting (off by default); network downloads from GitHub Releases and PyPI (or your configured `ODG_PYTHON_MIRROR` / `PIP_INDEX_URL` mirror) occur **only** when you click install/update, approve `document_runtime`, or explicitly enable `auto_update_runtime` in Settings, and every archive or wheel is verified against pinned cryptographic SHA-256 checksums locally.
 
 ## Removing your data
@@ -64,6 +65,7 @@ OmniDoppelganger（`odg`）是一款本地优先的编码 Agent 桌面与命令�
 4. **远程 MCP 法器与丹青生图**：连接你启用的远程 MCP 服务，或在批准调用 MCP 工具、`read_mcp_resource`、`generate_image` 时向对应服务端发送调用参数。
 5. **按需组件下载与检查更新（默认不静默联网升级）**：
    - **检查应用更新**：在“设置 › 外观 › 版本与更新”点击 **检查更新**（或确认执行经 Ed25519 签名校验的应用内更新）时，向 GitHub 公开接口（`api.github.com` / `github.com`）查询或下载最新发布版本；不点不请求。
+   - **第三方灵宝坊（`~/.odg/cache/marketplaces/`）**：在“设置 › 灵宝 › 灵宝坊”或命令行执行 `odg plugin source add|refresh` 时，仅拉取你显式添加的插件市场仓库或 JSON 目录索引并缓存在本机 `cache/marketplaces/<id>.json`；切换查看灵宝坊列表仅读取本地缓存，无任何后台静默请求。安装插件（`install_plugin` 或 `odg plugin install`）仅在你主动点击或批准后执行，并在清单声明 `sha` 时严格核验 Git 提交哈希。
    - **语言服务（`~/.odg/lsp/`）与文房 Python 运行时（`~/.odg/runtime/`）**：**默认绝不在后台静默联网自动升级**。文房依赖库随版本变更的自动补装受设置项 `auto_update_runtime` 控制（默认关闭）；仅在你主动点击安装/更新、在对话中批准 `document_runtime` 工具，或在设置中显式开启 `auto_update_runtime` 时，应用才会向官方发布源（GitHub Releases、PyPI 或你通过 `ODG_PYTHON_MIRROR` / `PIP_INDEX_URL` 配置的镜像源）下载对应文件并在本机严格核验 SHA-256 校验码。
 
 ## 彻底删除数据

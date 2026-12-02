@@ -198,6 +198,9 @@ pub struct Settings {
     /// Per-plugin user overrides (`enabled` state and environment variable overrides), keyed by plugin `name`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugins: BTreeMap<String, crate::plugins::PluginConfig>,
+    /// Third-party plugin marketplaces / registries (`灵宝坊`) configured by the user.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_sources: Vec<crate::plugins::PluginSourceEntry>,
 }
 
 impl Default for Settings {
@@ -229,6 +232,7 @@ impl Default for Settings {
             close_to_tray: true,
             memory_enabled: true,
             plugins: BTreeMap::new(),
+            plugin_sources: Vec::new(),
         }
     }
 }
@@ -358,6 +362,28 @@ impl Settings {
                     })
                     .collect();
                 (!cfg.is_empty()).then_some((id, cfg))
+            })
+            .collect();
+        let mut seen_source_ids = std::collections::BTreeSet::new();
+        self.plugin_sources = std::mem::take(&mut self.plugin_sources)
+            .into_iter()
+            .filter_map(|mut entry| {
+                entry.id = entry.id.trim().to_string();
+                entry.url = entry.url.trim().to_string();
+                entry.name = entry.name.trim().to_string();
+                entry.branch = entry.branch.map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
+                if !crate::plugins::is_valid_plugin_name(&entry.id)
+                    || entry.url.is_empty()
+                    || entry.url.starts_with('-')
+                    || entry.url.chars().any(char::is_control)
+                    || !seen_source_ids.insert(entry.id.to_ascii_lowercase())
+                {
+                    return None;
+                }
+                if entry.name.is_empty() {
+                    entry.name = entry.id.clone();
+                }
+                Some(entry)
             })
             .collect();
         self

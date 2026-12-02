@@ -467,9 +467,11 @@ impl<L: Llm + 'static> AppCore<L> {
         let plugin_home = self.home.clone();
         let plugin_settings = self.settings.clone();
         session.set_plugin_source(Arc::new(move || {
+            let loaded = plugin_settings.load();
             Some(odg_core::plugins::PluginStateSnapshot {
                 home: plugin_home.clone(),
-                settings: plugin_settings.load().plugins,
+                settings: loaded.plugins,
+                sources: loaded.plugin_sources,
             })
         }));
         let enabler_settings = self.settings.clone();
@@ -1062,6 +1064,17 @@ impl<L: Llm + 'static> AppCore<L> {
             &settings.plugins,
             &self.mcp.statuses_with_origins(),
             &self.mcp.reserved_names(),
+        )
+    }
+
+    pub fn marketplace_view(&self, session_id: Option<&str>) -> odg_core::plugins::MarketplaceView {
+        let trusted_ws = self.trusted_workspace_for_session(session_id);
+        let settings = self.settings.load();
+        odg_core::plugins::marketplace_view(
+            &self.home,
+            trusted_ws.as_deref(),
+            &settings.plugins,
+            &settings.plugin_sources,
         )
     }
 

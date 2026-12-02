@@ -467,11 +467,34 @@ pub(super) async fn install_plugin(input: &Value, context: &ToolContext) -> Resu
             )
         })?
     };
-    let local = resolve(&context.workspace, &source);
-    let (manifest, installed_dir) =
+    let (manifest, installed_dir) = if crate::plugins::parse_marketplace_spec(&source).is_some() {
+        let home_dir = context
+            .user_plugins
+            .as_deref()
+            .and_then(Path::parent)
+            .ok_or_else(|| ToolOutput::error("Plugin marketplace cache is unavailable in this environment."))?;
+        let target = crate::plugins::resolve_marketplace_spec(home_dir, &context.plugin_sources, &source)
+            .map_err(ToolOutput::error)?;
+        let effective_within = within.as_deref().or(target.subpath.as_deref());
+        let local = std::path::PathBuf::from(&target.install_source);
+        crate::plugins::fetch_pinned(
+            &target.install_source,
+            local,
+            effective_within,
+            target.git_ref.as_deref(),
+            target.commit_sha.as_deref(),
+            &into,
+            replace,
+            &context.cancel,
+        )
+        .await
+        .map_err(ToolOutput::error)?
+    } else {
+        let local = resolve(&context.workspace, &source);
         crate::plugins::fetch(&source, local, within.as_deref(), &into, replace, &context.cancel)
             .await
-            .map_err(ToolOutput::error)?;
+            .map_err(ToolOutput::error)?
+    };
     if manifest.disabled
         && let Some(enable) = &context.enable_plugin
     {

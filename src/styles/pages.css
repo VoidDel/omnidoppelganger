@@ -2503,3 +2503,146 @@
   border-color: var(--gold);
   color: var(--ink);
 }
+
+.plugin-prompt-chip.active {
+  border-color: var(--jade-line);
+  background: var(--jade-soft);
+  color: var(--jade-tint-ink);
+  font-weight: 600;
+}
+
+.plugin-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: var(--s-3);
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--well);
+}
+
+.plugin-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: calc(var(--r-control) - 2px);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  cursor: pointer;
+}
+
+.plugin-tab:hover {
+  color: var(--ink);
+}
+
+.plugin-tab.active {
+  background: var(--sheet);
+  border-color: var(--line);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.plugin-tab-count {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--control);
+  color: var(--ink-2);
+  font-size: var(--t-micro);
+}
+
+.plugin-tab.active .plugin-tab-count {
+  background: var(--jade-tint);
+  color: var(--jade-tint-ink);
+}
+
+.marketplace-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: var(--s-3);
+}
+
+.marketplace-source-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--sheet);
+  font-size: var(--t-micro);
+  color: var(--ink-2);
+}
+
+.marketplace-source-pill.active {
+  border-color: var(--jade-line);
+  background: var(--jade-soft);
+  color: var(--jade-tint-ink);
+}
+
+.marketplace-source-pill.failed {
+  border-color: var(--cinnabar-soft);
+}
+
+.marketplace-source-select {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 2px 4px 2px 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.marketplace-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: var(--s-3);
+}
+
+.marketplace-search-wrap {
+  position: relative;
+  flex: 1 1 220px;
+  min-width: 180px;
+  display: flex;
+  align-items: center;
+}
+
+.marketplace-search-wrap > svg {
+  position: absolute;
+  left: 10px;
+  color: var(--ink-2);
+  pointer-events: none;
+}
+
+.marketplace-search-wrap .input {
+  width: 100%;
+  padding-left: 30px;
+}
+
+.marketplace-categories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: var(--s-2);
+}
+
+.marketplace-empty {
+  padding: var(--s-4);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-control);
+  background: var(--well);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s-2);
+}

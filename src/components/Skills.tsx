@@ -21,6 +21,7 @@ const LOOKS: Record<string, { title: string; seal: string }> = {
   "frontend-design": { title: "界面设计", seal: "绘" },
   "release-notes": { title: "发布说明", seal: "告" },
   "security-review": { title: "安全审查", seal: "防" },
+  "plugin-authoring": { title: "炼制灵宝", seal: "宝" },
   docx: { title: "Word 文档", seal: "文" },
   xlsx: { title: "Excel 表格", seal: "表" },
   pptx: { title: "PPT 演示", seal: "演" },

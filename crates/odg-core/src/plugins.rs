@@ -26,6 +26,9 @@ pub use tokio_util::sync::CancellationToken;
 use crate::events::SkillInfo;
 use crate::mcp::{PluginServerOrigin, ServerConfig, ServerStatus};
 
+pub mod marketplace;
+pub use marketplace::*;
+
 /// Structured error codes prefixed on plugin management errors (`[<CODE>] <message>`).
 pub const ERR_PLUGIN_EXISTS: &str = "ERR_PLUGIN_EXISTS";
 pub const ERR_PLUGIN_NOT_FOUND: &str = "ERR_PLUGIN_NOT_FOUND";
@@ -38,13 +41,21 @@ pub const ERR_PLUGIN_PATH_ESCAPE: &str = "ERR_PLUGIN_PATH_ESCAPE";
 pub const ERR_PLUGIN_GIT_MISSING: &str = "ERR_PLUGIN_GIT_MISSING";
 pub const ERR_PLUGIN_CLONE_FAILED: &str = "ERR_PLUGIN_CLONE_FAILED";
 pub const ERR_PLUGIN_CLONE_TIMEOUT: &str = "ERR_PLUGIN_CLONE_TIMEOUT";
+pub const ERR_PLUGIN_SHA_MISMATCH: &str = "ERR_PLUGIN_SHA_MISMATCH";
+pub const ERR_PLUGIN_SOURCE_EXISTS: &str = "ERR_PLUGIN_SOURCE_EXISTS";
+pub const ERR_PLUGIN_SOURCE_NOT_FOUND: &str = "ERR_PLUGIN_SOURCE_NOT_FOUND";
+pub const ERR_PLUGIN_SOURCE_INVALID: &str = "ERR_PLUGIN_SOURCE_INVALID";
+pub const ERR_PLUGIN_SOURCE_FETCH_FAILED: &str = "ERR_PLUGIN_SOURCE_FETCH_FAILED";
 
 const MANIFEST_LOCATIONS: &[&str] = &[
     "plugin.json",
     ".antigravity-plugin/plugin.json",
     ".gemini-plugin/plugin.json",
+    ".claude-plugin/plugin.json",
+    "gemini-extension.json",
 ];
 const MCP_CONFIG_FILE: &str = "mcp_config.json";
+const CLAUDE_MCP_FILE: &str = ".mcp.json";
 const PLUGINS_LIST_FILE: &str = "plugins.json";
 const INSTALL_FILES: usize = 4_000;
 const INSTALL_BYTES: u64 = 100 * 1024 * 1024;
@@ -52,7 +63,7 @@ const RULE_CHARS: usize = 16_000;
 const PERSONA_CHARS: usize = 24_000;
 const MAX_LOGO_BYTES: u64 = 128 * 1024;
 
-fn coded(code: &str, message: impl std::fmt::Display) -> String {
+pub(crate) fn coded(code: &str, message: impl std::fmt::Display) -> String {
     format!("[{code}] {message}")
 }
 
@@ -78,6 +89,7 @@ impl PluginConfig {
 pub struct PluginStateSnapshot {
     pub home: PathBuf,
     pub settings: BTreeMap<String, PluginConfig>,
+    pub sources: Vec<PluginSourceEntry>,
 }
 
 /// Callback providing the latest [`PluginStateSnapshot`] to a [`Session`].
@@ -145,7 +157,7 @@ where
     }))
 }
 
-/// Parsed `plugin.json` manifest.
+/// Parsed `plugin.json` / `.claude-plugin/plugin.json` / `gemini-extension.json` manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginManifest {
     pub name: String,
@@ -168,11 +180,19 @@ pub struct PluginManifest {
     )]
     pub repository: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logo: Option<String>,
     #[serde(default)]
     pub disabled: bool,
     #[serde(default, alias = "suggestedPrompts", skip_serializing_if = "Vec::is_empty")]
     pub suggested_prompts: Vec<String>,
+    /// Optional context Markdown filename declared by Gemini CLI extensions (`gemini-extension.json`).
+    #[serde(default, alias = "contextFileName", skip_serializing_if = "Option::is_none")]
+    pub context_file_name: Option<String>,
+    /// Inline `mcpServers` map declared inside `.claude-plugin/plugin.json` or `gemini-extension.json`.
+    #[serde(default, alias = "mcpServers", skip_serializing_if = "BTreeMap::is_empty")]
+    pub mcp_servers: BTreeMap<String, ServerConfig>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -235,7 +255,10 @@ impl DiscoveredPlugin {
     pub fn allows_kind(&self, kind: &str) -> bool {
         let matches_token = |token: &str| {
             let norm = token.trim().trim_matches('/').to_ascii_lowercase();
-            norm == kind || (kind == "mcp" && norm == "mcp_config.json") || norm.starts_with(&format!("{kind}/"))
+            norm == kind
+                || (kind == "mcp" && (norm == "mcp_config.json" || norm == ".mcp.json"))
+                || (kind == "prompts" && (norm == "commands" || norm.starts_with("commands/")))
+                || norm.starts_with(&format!("{kind}/"))
         };
         if let Some(include) = &self.include_only
             && !include.iter().any(|t| matches_token(t))
@@ -439,6 +462,19 @@ pub fn read_manifest(directory: &Path) -> Result<PluginManifest, String> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     manifest.description = manifest.description.trim().to_string();
+    manifest.homepage = manifest
+        .homepage
+        .take()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if manifest.repository.is_none() {
+        manifest.repository = manifest.homepage.clone();
+    }
+    manifest.context_file_name = manifest
+        .context_file_name
+        .take()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     manifest.logo = manifest
         .logo
         .take()
@@ -721,9 +757,16 @@ pub fn detect_untrusted_workspace_plugins(workspace: &Path) -> Vec<String> {
 
 fn expand_macros(raw: &str, plugin_dir: &Path, workspace: Option<&Path>) -> String {
     let pdir = plugin_dir.to_string_lossy();
-    let mut out = raw.replace("${PLUGIN_DIR}", &pdir).replace("${ODG_PLUGIN_DIR}", &pdir);
+    let mut out = raw
+        .replace("${PLUGIN_DIR}", &pdir)
+        .replace("${ODG_PLUGIN_DIR}", &pdir)
+        .replace("${CLAUDE_PLUGIN_ROOT}", &pdir)
+        .replace("${extensionPath}", &pdir);
     if let Some(ws) = workspace {
-        out = out.replace("${WORKSPACE_DIR}", &ws.to_string_lossy());
+        let wdir = ws.to_string_lossy();
+        out = out
+            .replace("${WORKSPACE_DIR}", &wdir)
+            .replace("${workspacePath}", &wdir);
     }
     out
 }
@@ -843,12 +886,20 @@ fn disambiguate_server_name(plugin_name: &str, server_name: &str, taken: &BTreeS
     }
 }
 
-fn read_plugin_mcp_raw(plugin_dir: &Path) -> BTreeMap<String, ServerConfig> {
-    let path = plugin_dir.join(MCP_CONFIG_FILE);
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return BTreeMap::new();
-    };
-    crate::mcp::parse_config(text.strip_prefix('\u{feff}').unwrap_or(&text)).unwrap_or_default()
+pub(crate) fn read_plugin_mcp_raw(
+    plugin_dir: &Path,
+    manifest: Option<&PluginManifest>,
+) -> BTreeMap<String, ServerConfig> {
+    let mut merged: BTreeMap<String, ServerConfig> = manifest.map(|m| m.mcp_servers.clone()).unwrap_or_default();
+    for rel in [CLAUDE_MCP_FILE, MCP_CONFIG_FILE] {
+        let path = plugin_dir.join(rel);
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Ok(parsed) = crate::mcp::parse_config(text.strip_prefix('\u{feff}').unwrap_or(&text))
+        {
+            merged.extend(parsed);
+        }
+    }
+    merged
 }
 
 /// Materialize active MCP servers from enabled `plugins`, avoiding collisions with `reserved_names`
@@ -865,7 +916,7 @@ pub fn merged_mcp_servers(
         if !plugin.enabled || !plugin.allows_kind("mcp") {
             continue;
         }
-        for (declared_name, raw_cfg) in read_plugin_mcp_raw(&plugin.directory) {
+        for (declared_name, raw_cfg) in read_plugin_mcp_raw(&plugin.directory, Some(&plugin.manifest)) {
             if raw_cfg.disabled {
                 continue;
             }
@@ -899,39 +950,83 @@ pub fn active_skill_roots(plugins: &[DiscoveredPlugin]) -> Vec<PathBuf> {
 }
 
 /// Prompt template directories contributed by enabled `plugins`, as `(dir, scope_label)`.
+/// Supports both `prompts/` (Antigravity/ODG) and `commands/` (Claude Code plugins), with `prompts/` winning on name ties.
 pub fn active_prompt_roots(plugins: &[DiscoveredPlugin]) -> Vec<(PathBuf, String)> {
-    plugins
-        .iter()
-        .filter(|p| p.enabled && p.allows_kind("prompts"))
-        .map(|p| (p.directory.join("prompts"), format!("plugin:{}", p.manifest.name)))
-        .filter(|(d, _)| d.is_dir())
-        .collect()
+    let mut roots = Vec::new();
+    for p in plugins.iter().filter(|p| p.enabled && p.allows_kind("prompts")) {
+        let scope = format!("plugin:{}", p.manifest.name);
+        let commands_dir = p.directory.join("commands");
+        if commands_dir.is_dir() {
+            roots.push((commands_dir, scope.clone()));
+        }
+        let prompts_dir = p.directory.join("prompts");
+        if prompts_dir.is_dir() {
+            roots.push((prompts_dir, scope));
+        }
+    }
+    roots
 }
 
-fn list_rule_files(plugin_dir: &Path) -> Vec<PathBuf> {
+fn list_prompt_names(plugin_dir: &Path) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    for sub in ["commands", "prompts"] {
+        for entry in std::fs::read_dir(plugin_dir.join(sub))
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+        {
+            let path = entry.path();
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+                && let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned())
+            {
+                names.insert(stem);
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
+pub(crate) fn list_rule_files(plugin_dir: &Path, manifest: Option<&PluginManifest>) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = Vec::new();
     let rules_dir = plugin_dir.join("rules");
-    let Ok(entries) = std::fs::read_dir(&rules_dir) else {
-        return Vec::new();
-    };
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
+    if let Ok(entries) = std::fs::read_dir(&rules_dir) {
+        files.extend(entries.filter_map(Result::ok).map(|e| e.path()).filter(|p| {
             p.is_file()
                 && p.extension()
                     .and_then(|e| e.to_str())
                     .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-        })
-        .collect();
+        }));
+    }
     files.sort_by(|a, b| {
         let a_agents = a.file_name().and_then(|n| n.to_str()) == Some("AGENTS.md");
         let b_agents = b.file_name().and_then(|n| n.to_str()) == Some("AGENTS.md");
         b_agents.cmp(&a_agents).then_with(|| a.cmp(b))
     });
+
+    // Gemini CLI extension context Markdown fallback (`contextFileName` or root `GEMINI.md` when `gemini-extension.json` exists).
+    let ctx_rel = manifest.and_then(|m| m.context_file_name.as_deref()).or_else(|| {
+        plugin_dir
+            .join("gemini-extension.json")
+            .is_file()
+            .then_some("GEMINI.md")
+    });
+    if let Some(rel) = ctx_rel
+        && validate_relative_subpath(rel).is_ok()
+    {
+        let candidate = plugin_dir.join(rel);
+        if std::fs::symlink_metadata(&candidate).is_ok_and(|m| m.is_file())
+            && !files.iter().any(|existing| existing == &candidate)
+        {
+            files.push(candidate);
+        }
+    }
     files
 }
 
-/// Active `rules/*.md` files across enabled `plugins`, deduplicated by canonical path.
+/// Active `rules/*.md` (and Gemini extension `contextFileName`) files across enabled `plugins`, deduplicated by canonical path.
 pub fn active_rules(plugins: &[DiscoveredPlugin]) -> Vec<(String, String)> {
     let mut seen = BTreeSet::new();
     let mut rules = Vec::new();
@@ -940,7 +1035,7 @@ pub fn active_rules(plugins: &[DiscoveredPlugin]) -> Vec<(String, String)> {
             continue;
         }
         let mut chunks = Vec::new();
-        for file in list_rule_files(&plugin.directory) {
+        for file in list_rule_files(&plugin.directory, Some(&plugin.manifest)) {
             let canon = file.canonicalize().unwrap_or_else(|_| file.clone());
             if !seen.insert(canon) {
                 continue;
@@ -1082,7 +1177,7 @@ fn parse_agent_markdown(plugin_name: &str, path: &Path) -> Option<SubagentPerson
     })
 }
 
-fn list_plugin_agents(plugin_name: &str, plugin_dir: &Path) -> Vec<SubagentPersona> {
+pub(crate) fn list_plugin_agents(plugin_name: &str, plugin_dir: &Path) -> Vec<SubagentPersona> {
     let agents_dir = plugin_dir.join("agents");
     let Ok(entries) = std::fs::read_dir(&agents_dir) else {
         return Vec::new();
@@ -1262,7 +1357,7 @@ pub fn catalog_with_origins(
 
     for plugin in &discovered {
         let raw_mcp = if plugin.allows_kind("mcp") {
-            read_plugin_mcp_raw(&plugin.directory)
+            read_plugin_mcp_raw(&plugin.directory, Some(&plugin.manifest))
         } else {
             BTreeMap::new()
         };
@@ -1332,7 +1427,7 @@ pub fn catalog_with_origins(
         };
 
         let rules = if plugin.allows_kind("rules") {
-            list_rule_files(&plugin.directory)
+            list_rule_files(&plugin.directory, Some(&plugin.manifest))
                 .into_iter()
                 .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
                 .collect()
@@ -1355,14 +1450,7 @@ pub fn catalog_with_origins(
         };
 
         let prompts = if plugin.allows_kind("prompts") {
-            std::fs::read_dir(plugin.directory.join("prompts"))
-                .into_iter()
-                .flatten()
-                .filter_map(Result::ok)
-                .map(|e| e.path())
-                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
-                .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
-                .collect()
+            list_prompt_names(&plugin.directory)
         } else {
             Vec::new()
         };
@@ -1417,11 +1505,62 @@ pub fn catalog_with_origins(
 /// When `source` resolves to a local directory on disk, inspects its manifest, MCP servers, skills, rules, and agents
 /// so the user sees every command/URL it will register before approving.
 pub fn approval_detail(workspace: &Path, source: &str, within: Option<&str>, into_label: &str) -> String {
+    approval_detail_with_sources(workspace, source, within, into_label, None)
+}
+
+/// [`approval_detail`] enriched with configured marketplace catalogs when `source` uses `<plugin>@<source_id>`.
+pub fn approval_detail_with_sources(
+    workspace: &Path,
+    source: &str,
+    within: Option<&str>,
+    into_label: &str,
+    sources: Option<(&Path, &[PluginSourceEntry])>,
+) -> String {
     let sub_note = within
         .filter(|p| !p.is_empty())
         .map(|p| format!("  ({p})"))
         .unwrap_or_default();
     let mut header = format!("{source}{sub_note}\n→ {into_label}");
+    if parse_marketplace_spec(source).is_some() {
+        if let Some((home, configured)) = sources
+            && let Ok(resolved) = resolve_marketplace_spec(home, configured, source)
+        {
+            let ver = resolved
+                .version
+                .as_deref()
+                .map(|v| format!(" v{v}"))
+                .unwrap_or_default();
+            let sub = within
+                .filter(|p| !p.is_empty())
+                .or(resolved.subpath.as_deref())
+                .map(|p| format!(" ({p})"))
+                .unwrap_or_default();
+            let r#ref = resolved
+                .git_ref
+                .as_deref()
+                .map(|r| format!(" @{r}"))
+                .unwrap_or_default();
+            let sha = resolved
+                .commit_sha
+                .as_deref()
+                .map(|s| format!(" #{}", &s[..s.len().min(12)]))
+                .unwrap_or_default();
+            header.push_str(&format!(
+                "\nmarketplace: {} ({})\nplugin: {}{ver}\nsource: {}{sub}{ref}{sha}",
+                resolved.source_name, resolved.source_id, resolved.plugin_name, resolved.install_source
+            ));
+            if crate::skills::git_source(&resolved.install_source).is_none() {
+                let local_base = PathBuf::from(&resolved.install_source);
+                let eff_within = within.filter(|p| !p.is_empty()).or(resolved.subpath.as_deref());
+                let local_target = match eff_within.filter(|p| validate_relative_subpath(p).is_ok()) {
+                    Some(rel) => local_base.join(rel),
+                    None => local_base,
+                };
+                append_local_bundle_preview(&mut header, &local_target, false);
+            }
+        }
+        return header;
+    }
     if crate::skills::git_source(source).is_some() {
         return header;
     }
@@ -1430,24 +1569,31 @@ pub fn approval_detail(workspace: &Path, source: &str, within: Option<&str>, int
         Some(rel) => base.join(rel),
         None => base,
     };
-    let Ok(manifest) = read_manifest(&target) else {
-        return header;
+    append_local_bundle_preview(&mut header, &target, true);
+    header
+}
+
+fn append_local_bundle_preview(header: &mut String, target: &Path, include_plugin_line: bool) {
+    let Ok(manifest) = read_manifest(target) else {
+        return;
     };
-    let ver = manifest
-        .version
-        .as_deref()
-        .map(|v| format!(" v{v}"))
-        .unwrap_or_default();
-    header.push_str(&format!(
-        "\nplugin: {}{ver}{}",
-        manifest.name,
-        manifest
-            .display_name
+    if include_plugin_line {
+        let ver = manifest
+            .version
             .as_deref()
-            .map(|d| format!(" ({d})"))
-            .unwrap_or_default()
-    ));
-    let mcp = read_plugin_mcp_raw(&target);
+            .map(|v| format!(" v{v}"))
+            .unwrap_or_default();
+        header.push_str(&format!(
+            "\nplugin: {}{ver}{}",
+            manifest.name,
+            manifest
+                .display_name
+                .as_deref()
+                .map(|d| format!(" ({d})"))
+                .unwrap_or_default()
+        ));
+    }
+    let mcp = read_plugin_mcp_raw(target, Some(&manifest));
     for (srv_name, cfg) in &mcp {
         if cfg.disabled {
             continue;
@@ -1463,7 +1609,7 @@ pub fn approval_detail(workspace: &Path, source: &str, within: Option<&str>, int
         let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
         header.push_str(&format!("\nskills: {}", names.join(", ")));
     }
-    let rules = list_rule_files(&target);
+    let rules = list_rule_files(target, Some(&manifest));
     if !rules.is_empty() {
         let names: Vec<String> = rules
             .iter()
@@ -1471,23 +1617,27 @@ pub fn approval_detail(workspace: &Path, source: &str, within: Option<&str>, int
             .collect();
         header.push_str(&format!("\nrules: {}", names.join(", ")));
     }
-    let agents = list_plugin_agents(&manifest.name, &target);
+    let agents = list_plugin_agents(&manifest.name, target);
     if !agents.is_empty() {
         let names: Vec<&str> = agents.iter().map(|a| a.name.as_str()).collect();
         header.push_str(&format!("\nsubagents: {}", names.join(", ")));
     }
-    header
 }
 
-fn plugins_within(root: &Path) -> Vec<String> {
+pub(crate) fn plugins_within(root: &Path) -> Vec<String> {
     let mut found = Vec::new();
     let mut walk = vec![(root.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = walk.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries
-            .filter_map(Result::ok)
-            .filter(|e| e.path().is_dir() && e.file_name() != ".git")
-        {
+        for entry in entries.filter_map(Result::ok).filter(|e| {
+            let name = e.file_name();
+            e.path().is_dir()
+                && name != ".git"
+                && name != ".claude-plugin"
+                && name != ".antigravity-plugin"
+                && name != ".gemini-plugin"
+                && name != "node_modules"
+        }) {
             let path = entry.path();
             if read_manifest(&path).is_ok() {
                 found.push(
@@ -1505,7 +1655,7 @@ fn plugins_within(root: &Path) -> Vec<String> {
     found
 }
 
-fn validate_relative_subpath(subpath: &str) -> Result<(), String> {
+pub(crate) fn validate_relative_subpath(subpath: &str) -> Result<(), String> {
     if subpath.contains('\0') {
         return Err(coded(
             ERR_PLUGIN_PATH_ESCAPE,
@@ -1629,7 +1779,7 @@ pub fn install(source: &Path, into: &Path, replace: bool) -> Result<(PluginManif
     Ok((manifest, destination))
 }
 
-fn remove_tree(root: &Path) {
+pub(crate) fn remove_tree(root: &Path) {
     if !root.exists() {
         return;
     }
@@ -1649,7 +1799,40 @@ fn remove_tree(root: &Path) {
     let _ = std::fs::remove_dir_all(root);
 }
 
-async fn clone_repo(url: &str, branch: Option<&str>, into: &Path, cancel: &CancellationToken) -> Result<(), String> {
+async fn git_head_sha(repo_dir: &Path) -> Result<String, String> {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.arg("-C")
+        .arg(repo_dir)
+        .args(["rev-parse", "HEAD"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| coded(ERR_PLUGIN_GIT_MISSING, format!("Cannot run git rev-parse: {e}")))?;
+    if !out.status.success() {
+        return Err(coded(
+            ERR_PLUGIN_CLONE_FAILED,
+            format!(
+                "git rev-parse HEAD failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase())
+}
+
+pub(crate) async fn clone_repo_pinned(
+    url: &str,
+    branch: Option<&str>,
+    commit_sha: Option<&str>,
+    into: &Path,
+    cancel: &CancellationToken,
+) -> Result<(), String> {
     if url.is_empty() || url.starts_with('-') || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(coded(
             ERR_PLUGIN_INVALID_SOURCE,
@@ -1664,6 +1847,18 @@ async fn clone_repo(url: &str, branch: Option<&str>, into: &Path, cancel: &Cance
             format!("Refusing unsafe Git branch `{branch}`."),
         ));
     }
+    let expected_sha = if let Some(raw_sha) = commit_sha.map(str::trim).filter(|s| !s.is_empty()) {
+        if !(7..=64).contains(&raw_sha.len()) || !raw_sha.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(coded(
+                ERR_PLUGIN_INVALID_SOURCE,
+                format!("Invalid Git commit SHA `{raw_sha}`."),
+            ));
+        }
+        Some(raw_sha.to_ascii_lowercase())
+    } else {
+        None
+    };
+
     let mut command = tokio::process::Command::new("git");
     command.args([
         "-c",
@@ -1696,23 +1891,95 @@ async fn clone_repo(url: &str, branch: Option<&str>, into: &Path, cancel: &Cance
         () = cancel.cancelled() => return Err("The download was cancelled.".to_string()),
     };
     match output {
-        Ok(Ok(out)) if out.status.success() => Ok(()),
-        Ok(Ok(out)) => Err(coded(
-            ERR_PLUGIN_CLONE_FAILED,
-            format!(
-                "`git clone {url}` failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
-        )),
-        Ok(Err(err)) => Err(coded(
-            ERR_PLUGIN_GIT_MISSING,
-            format!("Cannot run git ({err}): git is required to install a plugin from a repository."),
-        )),
-        Err(_) => Err(coded(
-            ERR_PLUGIN_CLONE_TIMEOUT,
-            format!("`git clone {url}` timed out after 3 minutes."),
-        )),
+        Ok(Ok(out)) if out.status.success() => {}
+        Ok(Ok(out)) => {
+            return Err(coded(
+                ERR_PLUGIN_CLONE_FAILED,
+                format!(
+                    "`git clone {url}` failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
+            ));
+        }
+        Ok(Err(err)) => {
+            return Err(coded(
+                ERR_PLUGIN_GIT_MISSING,
+                format!("Cannot run git ({err}): git is required to install a plugin from a repository."),
+            ));
+        }
+        Err(_) => {
+            return Err(coded(
+                ERR_PLUGIN_CLONE_TIMEOUT,
+                format!("`git clone {url}` timed out after 3 minutes."),
+            ));
+        }
     }
+
+    if let Some(expected) = &expected_sha {
+        let mut head = git_head_sha(into).await?;
+        if !head.starts_with(expected) {
+            let mut fetch_cmd = tokio::process::Command::new("git");
+            fetch_cmd
+                .arg("-C")
+                .arg(into)
+                .args([
+                    "-c",
+                    "core.symlinks=false",
+                    "-c",
+                    "protocol.file.allow=never",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "fetch",
+                    "--depth",
+                    "1",
+                    "--quiet",
+                    "origin",
+                    expected,
+                ])
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            #[cfg(windows)]
+            fetch_cmd.creation_flags(0x0800_0000);
+            let fetched = tokio::select! {
+                res = tokio::time::timeout(Duration::from_secs(120), fetch_cmd.output()) => res,
+                () = cancel.cancelled() => return Err("The download was cancelled.".to_string()),
+            };
+            if let Ok(Ok(out)) = fetched
+                && out.status.success()
+            {
+                let mut co_cmd = tokio::process::Command::new("git");
+                co_cmd
+                    .arg("-C")
+                    .arg(into)
+                    .args([
+                        "-c",
+                        "core.symlinks=false",
+                        "checkout",
+                        "--detach",
+                        "--quiet",
+                        "FETCH_HEAD",
+                    ])
+                    .env("GIT_TERMINAL_PROMPT", "0")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped());
+                #[cfg(windows)]
+                co_cmd.creation_flags(0x0800_0000);
+                let _ = co_cmd.output().await;
+                head = git_head_sha(into).await?;
+            }
+        }
+        if !head.starts_with(expected) {
+            return Err(coded(
+                ERR_PLUGIN_SHA_MISMATCH,
+                format!("Repository `{url}` resolved to commit `{head}`, expected pinned SHA `{expected}`."),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Install a plugin into `into` from a local folder or Git repository URL.
@@ -1724,18 +1991,37 @@ pub async fn fetch(
     replace: bool,
     cancel: &CancellationToken,
 ) -> Result<(PluginManifest, PathBuf), String> {
+    fetch_pinned(source, local, within, None, None, into, replace, cancel).await
+}
+
+/// Install a plugin into `into` with optional Git ref (`git_ref`) and commit hash verification (`commit_sha`).
+#[allow(clippy::too_many_arguments)]
+pub async fn fetch_pinned(
+    source: &str,
+    local: PathBuf,
+    within: Option<&str>,
+    git_ref: Option<&str>,
+    commit_sha: Option<&str>,
+    into: &Path,
+    replace: bool,
+    cancel: &CancellationToken,
+) -> Result<(PluginManifest, PathBuf), String> {
     if let Some(within) = within {
         validate_relative_subpath(within)?;
     }
     let fetched = match crate::skills::git_source(source) {
-        Some((url, branch, folder)) => {
+        Some((url, parsed_branch, folder)) => {
             if let Some(folder) = &folder {
                 validate_relative_subpath(folder)?;
             }
+            let effective_branch = git_ref
+                .map(str::trim)
+                .filter(|b| !b.is_empty())
+                .or(parsed_branch.as_deref());
             let temp_holder = crate::fsutil::create_private_subdir("plugins")
                 .map_err(|err| format!("Cannot create temporary directory for plugin download: {err}"))?;
             let repo_dir = temp_holder.join("repo");
-            if let Err(err) = clone_repo(&url, branch.as_deref(), &repo_dir, cancel).await {
+            if let Err(err) = clone_repo_pinned(&url, effective_branch, commit_sha, &repo_dir, cancel).await {
                 remove_tree(&temp_holder);
                 return Err(err);
             }
@@ -2070,5 +2356,184 @@ mod tests {
         assert!(!persona.allows_tool("write_file"));
         assert!(!persona.allows_tool("run_command"));
         assert!(!persona.allows_tool("mcp__other__boom"));
+    }
+
+    #[test]
+    fn supports_claude_code_and_gemini_cli_extension_compatibility_shims() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        // 1. Claude Code plugin bundle (`.claude-plugin/plugin.json`, `.mcp.json`, `commands/*.md`, `${CLAUDE_PLUGIN_ROOT}`).
+        let claude_src = tmp.path().join("claude-bundle");
+        std::fs::create_dir_all(claude_src.join(".claude-plugin")).unwrap();
+        std::fs::create_dir_all(claude_src.join("commands")).unwrap();
+        std::fs::create_dir_all(claude_src.join("scripts")).unwrap();
+        std::fs::write(claude_src.join("scripts/claude_srv.js"), "console.error('ok');\n").unwrap();
+        std::fs::write(
+            claude_src.join(".claude-plugin/plugin.json"),
+            r#"{"name":"claude-pr-kit","version":"0.4.0","description":"Claude Code PR helper","mcpServers":{"inline-srv":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/scripts/claude_srv.js"]}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            claude_src.join(".mcp.json"),
+            r#"{"mcpServers":{"dot-mcp":{"command":"npx","args":["-y","@example/mcp"],"env":{"ROOT":"${CLAUDE_PLUGIN_ROOT}"}}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            claude_src.join("commands/review-pr.md"),
+            "---\ndescription: Review a pull request\n---\nInspect PR $ARGUMENTS",
+        )
+        .unwrap();
+        let (_, claude_dest) = install(&claude_src, &user_plugins_dir(&home), false).unwrap();
+
+        // 2. Gemini CLI extension (`gemini-extension.json`, `httpUrl`, `GEMINI.md`, `${extensionPath}`, `${workspacePath}`).
+        let gemini_src = tmp.path().join("gemini-ext");
+        std::fs::create_dir_all(&gemini_src).unwrap();
+        std::fs::write(
+            gemini_src.join("gemini-extension.json"),
+            r#"{"name":"gemini-cloud-ext","version":"1.1.0","description":"Gemini extension","contextFileName":"GEMINI.md","mcpServers":{"gem-http":{"httpUrl":"https://mcp.example.com/sse","headers":{"X-Ext":"${extensionPath}","X-Ws":"${workspacePath}"}}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            gemini_src.join("GEMINI.md"),
+            "Always follow Gemini Cloud deployment safety checks.",
+        )
+        .unwrap();
+        let (_, gemini_dest) = install(&gemini_src, &user_plugins_dir(&home), false).unwrap();
+
+        let discovered = discover(Some(&home), Some(&ws), &BTreeMap::new());
+        assert_eq!(discovered.len(), 2);
+
+        let merged = merged_mcp_servers(&discovered, Some(&ws), &BTreeSet::new());
+        assert!(merged.contains_key("inline-srv"));
+        assert!(merged.contains_key("dot-mcp"));
+        assert!(merged.contains_key("gem-http"));
+        assert_eq!(
+            merged["dot-mcp"].env.get("ROOT").map(String::as_str),
+            Some(claude_dest.to_string_lossy().as_ref())
+        );
+        assert_eq!(merged["gem-http"].url.as_deref(), Some("https://mcp.example.com/sse"));
+        assert_eq!(
+            merged["gem-http"].headers.get("X-Ext").map(String::as_str),
+            Some(gemini_dest.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            merged["gem-http"].headers.get("X-Ws").map(String::as_str),
+            Some(ws.to_string_lossy().as_ref())
+        );
+
+        let rules = active_rules(&discovered);
+        assert!(
+            rules
+                .iter()
+                .any(|(p, r)| p == "gemini-cloud-ext" && r.contains("Gemini Cloud deployment")),
+            "{rules:?}"
+        );
+
+        let view = catalog(&home, Some(&ws), &BTreeMap::new(), &[], &BTreeSet::new());
+        let claude_view = view.plugins.iter().find(|p| p.name == "claude-pr-kit").unwrap();
+        assert_eq!(claude_view.prompts, vec!["review-pr".to_string()]);
+        assert_eq!(active_prompt_roots(&discovered).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn syncs_third_party_marketplace_resolves_spec_and_detects_version_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let market_dir = tmp.path().join("community-market");
+        std::fs::create_dir_all(market_dir.join(".claude-plugin")).unwrap();
+        write_sample_plugin(&market_dir.join("plugins/lint-pro"), "lint-pro", false);
+        std::fs::write(
+            market_dir.join("plugins/lint-pro/plugin.json"),
+            r#"{"name":"lint-pro","displayName":"Lint Pro","version":"1.0.0","description":"Static lint suite"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            market_dir.join(".claude-plugin/marketplace.json"),
+            r#"{
+                "name": "Community Plugins",
+                "description": "Curated community plugins",
+                "owner": { "name": "Community" },
+                "plugins": [
+                    {
+                        "name": "lint-pro",
+                        "displayName": "Lint Pro",
+                        "version": "1.0.0",
+                        "description": "Static lint suite",
+                        "category": "quality",
+                        "source": "./plugins/lint-pro"
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let entry = prepare_source_entry(&market_dir.to_string_lossy(), None, None, &[]).unwrap();
+        let cancel = CancellationToken::new();
+        let synced = sync_plugin_source(&home, &entry, &cancel).await.unwrap();
+        assert_eq!(synced.catalog_name.as_deref(), Some("Community Plugins"));
+        assert_eq!(synced.items.len(), 1);
+        assert_eq!(synced.items[0].skill_count, 1);
+        assert_eq!(synced.items[0].mcp_count, 1);
+
+        let sources = vec![entry.clone()];
+        let detail = approval_detail_with_sources(
+            &ws,
+            &format!("lint-pro@{}", entry.id),
+            None,
+            "~/.odg/plugins",
+            Some((&home, &sources)),
+        );
+        assert!(
+            detail.contains("marketplace:") && detail.contains("cad-skill") && detail.contains("cad-mcp"),
+            "{detail}"
+        );
+
+        let resolved = resolve_marketplace_spec(&home, &sources, &format!("lint-pro@{}", entry.id)).unwrap();
+        fetch_pinned(
+            &resolved.install_source,
+            PathBuf::from(&resolved.install_source),
+            resolved.subpath.as_deref(),
+            resolved.git_ref.as_deref(),
+            resolved.commit_sha.as_deref(),
+            &user_plugins_dir(&home),
+            false,
+            &cancel,
+        )
+        .await
+        .unwrap();
+
+        let view_v1 = marketplace_view(&home, None, &BTreeMap::new(), &sources);
+        assert!(view_v1.items[0].installed);
+        assert!(!view_v1.items[0].has_update);
+
+        // Bump marketplace version to 1.2.0 and re-sync -> `has_update` becomes true!
+        std::fs::write(
+            market_dir.join(".claude-plugin/marketplace.json"),
+            r#"{
+                "name": "Community Plugins",
+                "plugins": [
+                    {
+                        "name": "lint-pro",
+                        "version": "1.2.0",
+                        "description": "Static lint suite",
+                        "source": "./plugins/lint-pro"
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        sync_plugin_source(&home, &entry, &cancel).await.unwrap();
+        let view_v2 = marketplace_view(&home, None, &BTreeMap::new(), &sources);
+        assert!(view_v2.items[0].installed);
+        assert_eq!(view_v2.items[0].installed_version.as_deref(), Some("1.0.0"));
+        assert_eq!(view_v2.items[0].version.as_deref(), Some("1.2.0"));
+        assert!(view_v2.items[0].has_update);
     }
 }

@@ -240,17 +240,19 @@ arg-hint: <问题编号> [模块路径]
 
 点左侧栏底部的 **秘籍**（或输入 `/skills`）：
 
-- 内置**十五部**专项秘籍：**提交说明**（`commit-message`）、**审查改动**（`code-review`）、**系统排错**（`debugging`）、**编写测试**（`writing-tests`）、**端到端实测验证**（`e2e-verification`）、**安全重构**（`refactoring`）、**撰写文档**（`writing-docs`）、**界面设计**（`frontend-design`）、**发布说明**（`release-notes`）、**安全审查**（`security-review`）、**画图**（`image`），以及制作 **Word**（`docx`）、**Excel**（`xlsx`）、**PPT**（`pptx`）、**PDF**（`pdf`）文档的四部。打开开关即拷入 `~/.odg/skills/`，你可以按团队习惯自由编辑其中的 `SKILL.md`。
+- 内置**十六部**专项秘籍：**提交说明**（`commit-message`）、**审查改动**（`code-review`）、**系统排错**（`debugging`）、**编写测试**（`writing-tests`）、**端到端实测验证**（`e2e-verification`）、**安全重构**（`refactoring`）、**撰写文档**（`writing-docs`）、**界面设计**（`frontend-design`）、**发布说明**（`release-notes`）、**安全审查**（`security-review`）、**炼制灵宝**（`plugin-authoring`）、**画图**（`image`），以及制作 **Word**（`docx`）、**Excel**（`xlsx`）、**PPT**（`pptx`）、**PDF**（`pdf`）文档的四部。打开开关即拷入 `~/.odg/skills/`，你可以按团队习惯自由编辑其中的 `SKILL.md`。
 - 平常分身只读取每部秘籍的名称与一句话简介，不挤占上下文；遇到匹配任务或被 `/秘籍名` 点名时才用 `load_skill` 研读全文。
 - 支持把团队共享秘籍放在仓库的 `.odg/skills/<名称>/SKILL.md` 下随 Git 提交，也支持让分身通过 `install_skill` 从本地目录或 GitHub 仓库子目录一键安装。
 
-### 灵宝（通用插件包 Plugins）
+### 灵宝（通用插件包与第三方灵宝坊 Plugins & Marketplaces）
 
 打开 **设置 › 灵宝**（或输入 `/plugins` / `/灵宝`）：
 
-- **兼容 Antigravity `plugin.json` 目录规范**：一个插件目录可同时包含 `mcp_config.json`（支持 `${PLUGIN_DIR}` 宏展开与单服务最高 `3600` 秒长任务超时）、`skills/*/SKILL.md`、`rules/*.md`、`agents/*.md`（主分身可通过 `delegate(agent: "<名称>")` 调度专属角色子分身）与 `prompts/*.md`。
+- **跨生态目录规范兼容**：原生兼容 Antigravity `plugin.json`、Claude Code `.claude-plugin/plugin.json`（含 `.mcp.json`、`commands/*.md`、`${CLAUDE_PLUGIN_ROOT}`）与 Gemini CLI `gemini-extension.json`（含 `httpUrl`、`GEMINI.md`、`${extensionPath}`）。一个插件目录可同时包含 MCP 法器（支持 `${PLUGIN_DIR}` 宏展开与单服务最高 `3600` 秒长任务超时）、`skills/*/SKILL.md`、`rules/*.md`、`agents/*.md`（主分身可通过 `delegate(agent: "<名称>")` 调度专属角色子分身）与 `prompts/*.md`。
 - **多层级安装与外挂**：可装入全局 `~/.odg/plugins/`，也可通过 `~/.odg/plugins.json` 外挂本机工程目录，或放在已授信项目的 `.odg/plugins/` 与 `.agents/plugins/`；界面支持一键启停与无侵入覆盖 MCP 环境变量（写入 `~/.odg/settings.json`，不改动插件原目录文件）。
-- **命令行管理**：`odg plugin list`、`odg plugin install <路径或Git仓库> [--path 子目录] [--replace]`、`odg plugin enable|disable <名称>`、`odg plugin remove <名称>`。
+- **第三方灵宝坊（插件源/市场）**：切换到 **灵宝坊** 标签页，可添置 `owner/repo` GitHub 仓库、Git 地址、HTTPS `marketplace.json` 链接或本机目录作为插件源（兼容 `.claude-plugin/marketplace.json`、`marketplace.json` 及多插件仓库自动扫描，仅在添置或手动同步时联网，缓存于 `~/.odg/cache/marketplaces/`），支持关键词/分类检索、一键收入、Git 提交 SHA 校验及新版本升级。
+- **命令行管理**：`odg plugin list`、`odg plugin search [<关键词>]`、`odg plugin install <路径|Git仓库|插件名@源名> [--path 子目录] [--replace]`、`odg plugin enable|disable|remove <名称>`，以及 `odg plugin source list|add|remove|refresh`。
+- **让分身自行创建与打包插件**：直接在对话中描述你要封装的脚本、规则或工具（或调用 `/plugin-authoring`），分身会自动按内置 `plugin-authoring` 规范构建插件目录、完成自检并调用 `install_plugin` 请示安装。完整目录与字段规范见 [PLUGINS.md](PLUGINS.md)。
 
 ---
 

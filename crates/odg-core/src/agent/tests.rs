@@ -3663,6 +3663,7 @@ async fn install_plugin_asks_even_in_bypass_and_activates_rules_skills_and_named
         Some(crate::plugins::PluginStateSnapshot {
             home: home_dir.clone(),
             settings: settings_for_src.lock().unwrap().clone(),
+            sources: Vec::new(),
         })
     }));
     let settings_for_enabler = plugin_settings.clone();
@@ -3735,5 +3736,86 @@ async fn install_plugin_asks_even_in_bypass_and_activates_rules_skills_and_named
     assert_eq!(
         subagent_event,
         ("3D 产线建模".to_string(), Some("cad-engineer".to_string()))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_loads_builtin_plugin_authoring_skill_scaffolds_bundle_and_installs_it() {
+    let mut fixture = fixture(ScriptedLlm::new(
+        vec![
+            calls(&[("k1", "load_skill", json!({ "name": "plugin-authoring" }))]),
+            calls(&[
+                (
+                    "w1",
+                    "write_file",
+                    json!({
+                        "path": "my-bundle/plugin.json",
+                        "content": "{\"name\":\"team-lint-suite\",\"displayName\":\"Team Lint Suite\",\"version\":\"0.1.0\",\"description\":\"Custom lint rules\"}"
+                    }),
+                ),
+                (
+                    "w2",
+                    "write_file",
+                    json!({
+                        "path": "my-bundle/rules/AGENTS.md",
+                        "content": "Always run team lint checks before committing."
+                    }),
+                ),
+            ]),
+            calls(&[(
+                "i1",
+                "install_plugin",
+                json!({ "source": "my-bundle", "scope": "user" }),
+            )]),
+            says("Created and installed `team-lint-suite`."),
+        ],
+        None,
+    ));
+
+    let home_dir = fixture._home.path().to_path_buf();
+    let home_for_src = home_dir.clone();
+    fixture.session.set_plugin_source(Arc::new(move || {
+        Some(crate::plugins::PluginStateSnapshot {
+            home: home_for_src.clone(),
+            settings: Default::default(),
+            sources: Vec::new(),
+        })
+    }));
+    fixture.session.set_mode(Mode::Auto);
+    fixture
+        .session
+        .send("Create a team-lint-suite plugin with a lint rule and install it.".into());
+
+    let approval_id = loop {
+        if let UiEvent::Log { envelope, .. } = fixture.events.recv().await.unwrap()
+            && let Event::ApprovalRequested {
+                tool_use_id,
+                reason,
+                detail,
+                ..
+            } = envelope.event
+        {
+            assert_eq!(reason, "install_plugin");
+            assert!(
+                detail.contains("team-lint-suite") && detail.contains("AGENTS.md"),
+                "{detail}"
+            );
+            break tool_use_id;
+        }
+    };
+    fixture.session.resolve_approval(&approval_id, Decision::AllowOnce);
+    fixture.session.wait_idle().await;
+
+    let requests = fixture.llm.requests.lock().unwrap();
+    assert!(requests[0].system.contains("plugin-authoring"));
+    assert!(
+        crate::plugins::user_plugins_dir(&home_dir)
+            .join("team-lint-suite/plugin.json")
+            .is_file()
+    );
+    assert!(
+        requests[3]
+            .system
+            .contains("Always run team lint checks before committing.")
     );
 }
