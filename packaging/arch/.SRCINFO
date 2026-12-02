@@ -1,6 +1,6 @@
 pkgbase = omnidoppelganger
 	pkgdesc = OmniDoppelganger desktop app and CLI — local AI coding agent workbench
-	pkgver = 0.8.8
+	pkgver = 0.8.9
 	pkgrel = 1
 	url = https://github.com/VoidDel/omnidoppelganger
 	arch = x86_64
