@@ -263,4 +263,12 @@ describe("Composer component (P1-15 & P2-12)", () => {
     fireEvent.click(confirmBtn);
     expect(onMode).toHaveBeenCalledWith("bypass");
   });
+
+  it("renders the rotating Light edge and aura in bypass mode while running", () => {
+    const { container } = renderComposer({ mode: "bypass", status: "running" });
+    const frame = container.querySelector(".composer-frame.working.trusted");
+    expect(frame).toBeTruthy();
+    expect(frame?.querySelector(":scope > .aura")).toBeTruthy();
+    expect(frame?.querySelector(":scope > .edge")).toBeTruthy();
+  });
 });

@@ -580,6 +580,10 @@
     background: var(--jade);
   }
 
+  .composer-frame.trusted > .edge::before {
+    background: var(--cinnabar);
+  }
+
   .vein {
     display: none;
   }

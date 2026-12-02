@@ -56,6 +56,23 @@
   animation: come var(--d-arrive) ease backwards;
 }
 
+/* In 全权托付, the working light and its outer aura turn in cinnabar and gold instead of jade. */
+.composer-frame.trusted > .edge {
+  --light-rest: color-mix(in srgb, var(--cinnabar) 55%, var(--line-strong));
+}
+
+.composer-frame.trusted > .aura::before,
+.composer-frame.trusted > .edge::before {
+  background: conic-gradient(
+    var(--light-rest) 0 40%,
+    var(--cinnabar) 62%,
+    var(--seal-gold) 78%,
+    #fffdf2 84%,
+    var(--cinnabar) 92%,
+    var(--light-rest) 100%
+  );
+}
+
 @keyframes come {
   from {
     opacity: 0;
@@ -91,8 +108,11 @@
 }
 
 /* While the 分身 works, the box's own edge gives way to the light going round under it. */
-.composer-frame.working .composer-box:not(.trusted) {
+.composer-frame.working .composer-box,
+.composer-frame.working .composer-box.trusted,
+.composer-frame.working .composer-box.trusted:focus-within {
   border-color: transparent;
+  box-shadow: none;
   background-clip: padding-box;
 }
 
@@ -115,6 +135,12 @@
 @media (prefers-reduced-motion: reduce) {
   .composer-frame.working .composer-box:not(.trusted) {
     border-color: var(--jade);
+  }
+
+  .composer-frame.working .composer-box.trusted,
+  .composer-frame.working .composer-box.trusted:focus-within {
+    border-color: var(--cinnabar);
+    box-shadow: 0 0 0 1px var(--cinnabar);
   }
 
   .composer-frame.waiting::before {

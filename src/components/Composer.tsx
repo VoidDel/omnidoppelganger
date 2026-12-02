@@ -755,10 +755,9 @@ export function Composer(props: ComposerProps) {
           </>
         )}
       </div>
-      {/* The frame carries the light round the box: jade and gold going round while the 分身 works, cinnabar held while it waits. */}
-      <div className={`composer-frame ${status === "running" ? "working" : status === "waiting_approval" ? "waiting" : ""}`}>
-        {/* Not in 全权托付: there the box keeps its cinnabar edge, which says more. */}
-        {status === "running" && mode !== "bypass" && <Light aura />}
+      {/* The frame carries the light round the box: jade and gold while working, cinnabar and gold in 全权托付, cinnabar held while waiting. */}
+      <div className={`composer-frame ${status === "running" ? "working" : status === "waiting_approval" ? "waiting" : ""} ${mode === "bypass" ? "trusted" : ""}`}>
+        {status === "running" && <Light aura />}
         <div className={`composer-box ${mode === "bypass" ? "trusted" : ""} ${dropping ? "dropping" : ""}`}>
           {dropping && <div className="drop-note">{t("composer.dropNote")}</div>}
           {/* The box's top edge, to drag: up makes more room to write in, down gives it back to the conversation. */}
