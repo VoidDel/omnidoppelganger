@@ -1053,7 +1053,7 @@ function BackgroundDaemonSection({
             <div className="label-line">
               <span>安装命令行工具 odg</span>
               <Info>
-                将 App 内置的 odg 可执行文件软链接到 ~/.local/bin/odg，之后可在终端直接运行 odg 命令，与桌面端共享配置、密钥与识海记忆。
+                把本机已装好的 odg 可执行文件（桌面程序同目录，或 /usr/bin、/usr/local/bin）软链接到 ~/.local/bin/odg，之后可在终端直接运行 odg 命令，与桌面端共享配置、密钥与识海记忆。没找到 odg 时会提示先从 GitHub Releases 下载 odg-cli。
               </Info>
             </div>
             <div className="usage-actions">
@@ -1352,7 +1352,7 @@ export function SettingsPage({
     { id: "mcp", name: t("nav.mcp"), hint: t("nav.mcpTitle"), icon: "bell" },
     { id: "rules", name: t("settings.tabRules"), hint: t("settings.tabRulesHint"), icon: "shield-check" },
     { id: "tools", name: t("settings.tabTools"), hint: t("settings.tabToolsHint"), icon: "plug" },
-    { id: "general", name: "通用", hint: "后台驻留、系统托盘与功课守护进程", icon: "gear" },
+    { id: "general", name: "通用", hint: "后台驻留、系统托盘、功课守护、独立后台任务与命令行工具", icon: "gear" },
     { id: "look", name: t("settings.tabLook"), hint: t("settings.tabLookHint"), icon: "circle-half" },
     { id: "about", name: t("settings.tabAbout"), hint: t("settings.tabAboutHint"), icon: "info-circle" },
   ];

@@ -318,7 +318,7 @@ export const zhCN = {
   "settings.tabLook": "外观",
   "settings.tabLookHint": "白昼还是玄夜，以及界面语言",
   "settings.tabAbout": "关于",
-  "settings.tabAboutHint": "版本与更新、odg 命令行软链、使用手册与问题反馈",
+  "settings.tabAboutHint": "版本与更新、使用手册与问题反馈",
   "settings.appearance": "外观",
   "settings.themeLegend": "外观模式",
   "settings.themeModeLight": "亮色",

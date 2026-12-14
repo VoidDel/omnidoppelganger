@@ -319,7 +319,7 @@ export const en: Messages = {
   "settings.tabLook": "Appearance",
   "settings.tabLookHint": "Light or dark theme and interface language",
   "settings.tabAbout": "About",
-  "settings.tabAboutHint": "App version, updates, odg CLI link, documentation, and feedback",
+  "settings.tabAboutHint": "App version, updates, documentation, and feedback",
   "settings.appearance": "Appearance",
   "settings.themeLegend": "Appearance Mode",
   "settings.themeModeLight": "Light",

@@ -240,7 +240,7 @@ export const zhPlain: Messages = {
   "settings.tabLook": "外观与语言",
   "settings.tabLookHint": "切换明暗主题与界面语言",
   "settings.tabAbout": "关于",
-  "settings.tabAboutHint": "检查版本更新、配置 odg 命令行与查阅帮助文档",
+  "settings.tabAboutHint": "检查版本更新与查阅帮助文档",
   "settings.themeLegend": "外观模式",
   "settings.themeModeLight": "亮色",
   "settings.themeModeDark": "暗色",
