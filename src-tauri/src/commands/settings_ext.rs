@@ -552,14 +552,13 @@ fn expand_tilde_path(raw: &str) -> PathBuf {
 }
 
 #[tauri::command]
-pub async fn install_plugin(
+pub async fn preview_plugin_install(
     app: State<'_, App>,
     source: String,
     path: Option<String>,
     scope: Option<String>,
     session_id: Option<String>,
-    replace: Option<bool>,
-) -> Result<odg_core::plugins::PluginsView, String> {
+) -> Result<odg_core::plugins::PluginInstallPreview, String> {
     let core = app.0.clone();
     let source = source.trim().to_string();
     let within = path
@@ -574,18 +573,71 @@ pub async fn install_plugin(
     } else {
         core.plugins_dir()
     };
+    let loaded = core.settings.load();
+    let local = expand_tilde_path(&source);
     let cancel = tokio_util::sync::CancellationToken::new();
-    let (manifest, _) = if odg_core::plugins::parse_marketplace_spec(&source).is_some() {
+    odg_core::plugins::preview_install(
+        &source,
+        local,
+        within.as_deref(),
+        &into,
+        Some((&core.home, &loaded.plugin_sources)),
+        &loaded.plugins,
+        &cancel,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn install_plugin(
+    app: State<'_, App>,
+    source: String,
+    path: Option<String>,
+    scope: Option<String>,
+    session_id: Option<String>,
+    replace: Option<bool>,
+    expected_sha: Option<String>,
+) -> Result<odg_core::plugins::PluginsView, String> {
+    let core = app.0.clone();
+    let source = source.trim().to_string();
+    let within = path
+        .map(|p| p.trim().trim_matches('/').to_string())
+        .filter(|p| !p.is_empty());
+    let expected_sha = expected_sha
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let project_scope = scope.as_deref() == Some("project");
+    let into = if project_scope {
+        let ws = core
+            .trusted_workspace_for_session(session_id.as_deref())
+            .ok_or("Trust the current workspace first before installing a project-scoped plugin.")?;
+        ws.join(".odg").join("plugins")
+    } else {
+        core.plugins_dir()
+    };
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let (manifest, _, resolved_sha) = if odg_core::plugins::parse_marketplace_spec(&source).is_some() {
         let sources = core.settings.load().plugin_sources;
         let target = odg_core::plugins::resolve_marketplace_spec(&core.home, &sources, &source)?;
         let effective_within = within.as_deref().or(target.subpath.as_deref());
         let local = expand_tilde_path(&target.install_source);
-        odg_core::plugins::fetch_pinned(
+        let effective_sha = match (target.commit_sha.as_deref(), expected_sha.as_deref()) {
+            (Some(pinned), Some(expected)) if !expected.starts_with(pinned) && !pinned.starts_with(expected) => {
+                return Err(format!(
+                    "[{}] Previewed commit `{expected}` does not match marketplace pinned SHA `{pinned}`.",
+                    odg_core::plugins::ERR_PLUGIN_SHA_MISMATCH
+                ));
+            }
+            (_, Some(expected)) => Some(expected),
+            (Some(pinned), None) => Some(pinned),
+            (None, None) => None,
+        };
+        odg_core::plugins::fetch_pinned_with_sha(
             &target.install_source,
             local,
             effective_within,
             target.git_ref.as_deref(),
-            target.commit_sha.as_deref(),
+            effective_sha,
             &into,
             replace == Some(true),
             &cancel,
@@ -593,12 +645,28 @@ pub async fn install_plugin(
         .await?
     } else {
         let local = expand_tilde_path(&source);
-        odg_core::plugins::fetch(&source, local, within.as_deref(), &into, replace == Some(true), &cancel).await?
+        odg_core::plugins::fetch_pinned_with_sha(
+            &source,
+            local,
+            within.as_deref(),
+            None,
+            expected_sha.as_deref(),
+            &into,
+            replace == Some(true),
+            &cancel,
+        )
+        .await?
     };
     tokio::task::spawn_blocking(move || {
-        if manifest.disabled {
+        if manifest.disabled || resolved_sha.is_some() {
             let mut cur = core.settings.load();
-            cur.plugins.entry(manifest.name).or_default().enabled = Some(true);
+            let entry = cur.plugins.entry(manifest.name).or_default();
+            if manifest.disabled {
+                entry.enabled = Some(true);
+            }
+            if let Some(sha) = resolved_sha {
+                entry.installed_commit_sha = Some(sha);
+            }
             let _ = core.settings.save(cur);
         }
         core.mcp.reload();

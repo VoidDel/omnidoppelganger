@@ -492,6 +492,10 @@ pub(super) async fn install_plugin(input: &Value, context: &ToolContext) -> Resu
             )
         })?
     };
+    let approved_sha = input["_approved_commit_sha"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let (manifest, installed_dir) = if crate::plugins::parse_marketplace_spec(&source).is_some() {
         let home_dir = context
             .user_plugins
@@ -502,12 +506,23 @@ pub(super) async fn install_plugin(input: &Value, context: &ToolContext) -> Resu
             .map_err(ToolOutput::error)?;
         let effective_within = within.as_deref().or(target.subpath.as_deref());
         let local = std::path::PathBuf::from(&target.install_source);
+        let effective_sha = match (target.commit_sha.as_deref(), approved_sha) {
+            (Some(pinned), Some(approved)) if !approved.starts_with(pinned) && !pinned.starts_with(approved) => {
+                return Err(ToolOutput::error(format!(
+                    "[{}] Approved preview commit `{approved}` does not match marketplace pinned SHA `{pinned}`.",
+                    crate::plugins::ERR_PLUGIN_SHA_MISMATCH
+                )));
+            }
+            (_, Some(approved)) => Some(approved),
+            (Some(pinned), None) => Some(pinned),
+            (None, None) => None,
+        };
         crate::plugins::fetch_pinned(
             &target.install_source,
             local,
             effective_within,
             target.git_ref.as_deref(),
-            target.commit_sha.as_deref(),
+            effective_sha,
             &into,
             replace,
             &context.cancel,
@@ -516,9 +531,18 @@ pub(super) async fn install_plugin(input: &Value, context: &ToolContext) -> Resu
         .map_err(ToolOutput::error)?
     } else {
         let local = resolve(&context.workspace, &source);
-        crate::plugins::fetch(&source, local, within.as_deref(), &into, replace, &context.cancel)
-            .await
-            .map_err(ToolOutput::error)?
+        crate::plugins::fetch_pinned(
+            &source,
+            local,
+            within.as_deref(),
+            None,
+            approved_sha,
+            &into,
+            replace,
+            &context.cancel,
+        )
+        .await
+        .map_err(ToolOutput::error)?
     };
     if manifest.disabled
         && let Some(enable) = &context.enable_plugin

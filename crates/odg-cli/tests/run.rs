@@ -440,23 +440,24 @@ fn continues_resumes_streams_json_and_exports_markdown() {
 fn validates_bypass_mode_and_promotes_external_cli_with_yes() {
     let (home, workspace) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
 
-    // 1. `--mode bypass` works directly in a plain folder without `-w`.
-    let (addr0, srv0) = serve(vec![Reply {
-        text: "Direct bypass ok.",
-        tool: None,
-    }]);
+    // 1. `--mode bypass` in a plain folder without `-w` is refused.
     let no_wt = Command::new(env!("CARGO_BIN_EXE_odg"))
         .args(["-C", &workspace.path().to_string_lossy(), "--mode", "bypass", "do", "x"])
         .env("ODG_HOME", home.path())
-        .env("ANTHROPIC_BASE_URL", &addr0)
         .env("ANTHROPIC_API_KEY", "test-key")
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    assert!(no_wt.status.success(), "{}", String::from_utf8_lossy(&no_wt.stderr));
-    let _ = srv0.join().unwrap();
+    assert!(!no_wt.status.success(), "plain folder bypass must be refused");
+    assert!(
+        String::from_utf8_lossy(&no_wt.stderr)
+            .to_ascii_lowercase()
+            .contains("worktree"),
+        "expected worktree error, got: {}",
+        String::from_utf8_lossy(&no_wt.stderr)
+    );
 
-    // 2. Resuming a non-worktree session with `--mode bypass` also succeeds.
+    // 2. Resuming a non-worktree session with `--mode bypass` is also refused.
     let (addr1, srv1) = serve(vec![Reply {
         text: "Initial.",
         tool: None,
@@ -475,10 +476,6 @@ fn validates_bypass_mode_and_promotes_external_cli_with_yes() {
         serde_json::from_str(String::from_utf8_lossy(&first.stdout).lines().next().unwrap()).unwrap();
     let non_wt_id = first_line["session_id"].as_str().unwrap();
 
-    let (addr_res, srv_res) = serve(vec![Reply {
-        text: "Resumed bypass ok.",
-        tool: None,
-    }]);
     let resume_bypass = Command::new(env!("CARGO_BIN_EXE_odg"))
         .args([
             "-C",
@@ -490,17 +487,21 @@ fn validates_bypass_mode_and_promotes_external_cli_with_yes() {
             "next",
         ])
         .env("ODG_HOME", home.path())
-        .env("ANTHROPIC_BASE_URL", &addr_res)
         .env("ANTHROPIC_API_KEY", "test-key")
         .stdin(Stdio::null())
         .output()
         .unwrap();
     assert!(
-        resume_bypass.status.success(),
-        "{}",
+        !resume_bypass.status.success(),
+        "resuming non-worktree session with --mode bypass must be refused"
+    );
+    assert!(
+        String::from_utf8_lossy(&resume_bypass.stderr)
+            .to_ascii_lowercase()
+            .contains("worktree"),
+        "expected worktree error, got: {}",
         String::from_utf8_lossy(&resume_bypass.stderr)
     );
-    let _ = srv_res.join().unwrap();
 
     // 3. `-w --mode bypass` inside a Git repository succeeds.
     let repo = tempfile::tempdir().unwrap();

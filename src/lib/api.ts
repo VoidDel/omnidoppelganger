@@ -32,6 +32,7 @@ import type {
   Mode,
   ModelUsageEntry,
   Picked,
+  PluginInstallPreview,
   PluginsView,
   PriceCatalogView,
   PriceRate,
@@ -141,13 +142,28 @@ export const api = {
     invoke<PluginsView>("switch_plugin", { name, enabled, sessionId: sessionId ?? null }),
   savePluginEnv: (name: string, env: Record<string, string>, sessionId?: string | null) =>
     invoke<PluginsView>("save_plugin_env", { name, env, sessionId: sessionId ?? null }),
+  previewPluginInstall: (
+    source: string,
+    path: string | null,
+    scope: "user" | "project" = "user",
+    sessionId?: string | null,
+  ) => invoke<PluginInstallPreview>("preview_plugin_install", { source, path, scope, sessionId: sessionId ?? null }),
   installPlugin: (
     source: string,
     path: string | null,
     scope: "user" | "project" = "user",
     sessionId?: string | null,
     replace = false,
-  ) => invoke<PluginsView>("install_plugin", { source, path, scope, sessionId: sessionId ?? null, replace }),
+    expectedSha?: string | null,
+  ) =>
+    invoke<PluginsView>("install_plugin", {
+      source,
+      path,
+      scope,
+      sessionId: sessionId ?? null,
+      replace,
+      expectedSha: expectedSha ?? null,
+    }),
   removePlugin: (name: string, scope: "user" | "project" = "user", sessionId?: string | null) =>
     invoke<PluginsView>("remove_plugin", { name, scope, sessionId: sessionId ?? null }),
   /** Third-party plugin marketplaces (`灵宝坊` / `Plugin Marketplaces`). */

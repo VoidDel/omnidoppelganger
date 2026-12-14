@@ -32,6 +32,7 @@ const MARKETPLACE_MANIFEST_PATHS: &[&str] = &[
     ".gemini-plugin/marketplace.json",
 ];
 const MAX_INDEX_BYTES: usize = 2 * 1024 * 1024;
+const MAX_REDIRECTS: usize = 3;
 const HTTP_FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn default_true() -> bool {
@@ -300,11 +301,25 @@ fn is_github_shorthand(s: &str) -> bool {
 }
 
 fn is_direct_json_url(url: &str) -> bool {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
+    let Ok(parsed) = crate::web::parse_http_url(url) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
         return false;
     }
-    let without_query = url.split(['?', '#']).next().unwrap_or(url);
-    without_query.to_ascii_lowercase().ends_with(".json")
+    parsed.path().to_ascii_lowercase().ends_with(".json")
+}
+
+fn is_plaintext_http_url(url: &str) -> bool {
+    url.trim().to_ascii_lowercase().starts_with("http://")
+}
+
+fn is_valid_commit_sha(sha: &str) -> bool {
+    (7..=64).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn is_safe_git_ref(r: &str) -> bool {
+    !r.is_empty() && !r.starts_with('-') && !r.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// Normalize user input (`owner/repo`, Git URL, HTTPS `.json` catalog URL, or local directory)
@@ -323,10 +338,25 @@ pub fn prepare_source_entry(
         ));
     }
 
+    if is_plaintext_http_url(trimmed) {
+        return Err(coded(
+            ERR_PLUGIN_SOURCE_INVALID,
+            "Plaintext `http://` plugin marketplace URLs are not allowed; use `https://` or SSH instead.",
+        ));
+    }
+
     let mut branch = custom_branch
         .map(str::trim)
         .filter(|b| !b.is_empty())
         .map(str::to_string);
+    if let Some(ref b) = branch
+        && !is_safe_git_ref(b)
+    {
+        return Err(coded(
+            ERR_PLUGIN_SOURCE_INVALID,
+            format!("Refusing unsafe Git branch `{b}`."),
+        ));
+    }
 
     let (normalized_url, inferred_name) = if is_direct_json_url(trimmed) {
         let no_q = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
@@ -574,13 +604,21 @@ fn parse_marketplace_json(
         let resolved_source = match entry.source {
             RawItemSource::Text(s) => {
                 let st = s.trim();
-                if st.starts_with("https://")
-                    || st.starts_with("http://")
-                    || st.starts_with("git@")
-                    || st.starts_with("ssh://")
-                {
+                if is_plaintext_http_url(st) || st.starts_with('-') || st.chars().any(char::is_control) {
+                    Err(coded(
+                        ERR_PLUGIN_SOURCE_INVALID,
+                        format!("Refusing unsafe or plaintext source `{st}` in marketplace entry `{name}`."),
+                    ))
+                } else if st.starts_with("https://") || st.starts_with("git@") || st.starts_with("ssh://") {
                     if let Some((git_url, b, sub)) = crate::skills::git_source(st) {
-                        Ok((git_url, sub, b, None))
+                        if b.as_deref().is_some_and(|r| !is_safe_git_ref(r)) {
+                            Err(coded(
+                                ERR_PLUGIN_SOURCE_INVALID,
+                                format!("Refusing unsafe Git ref in marketplace entry `{name}`."),
+                            ))
+                        } else {
+                            Ok((git_url, sub, b, None))
+                        }
                     } else {
                         Ok((st.to_string(), None, None, None))
                     }
@@ -590,8 +628,10 @@ fn parse_marketplace_json(
                     let Some(base_src) = default_install_source else {
                         continue;
                     };
-                    let sub = clean_rel_subpath(st)?;
-                    Ok((base_src.to_string(), sub, default_git_ref.map(str::to_string), None))
+                    match clean_rel_subpath(st) {
+                        Ok(sub) => Ok((base_src.to_string(), sub, default_git_ref.map(str::to_string), None)),
+                        Err(err) => Err(err),
+                    }
                 }
             }
             RawItemSource::Object {
@@ -602,12 +642,20 @@ fn parse_marketplace_json(
                 sha,
             } => {
                 let sub = match path {
-                    Some(p) => clean_rel_subpath(&p)?,
+                    Some(p) => match clean_rel_subpath(&p) {
+                        Ok(s) => s,
+                        Err(_) => continue,
+                    },
                     None => None,
                 };
                 let url_trim = url.trim();
                 let clean_ref = r#ref.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
                 let clean_sha = sha.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+                if clean_ref.as_deref().is_some_and(|r| !is_safe_git_ref(r))
+                    || clean_sha.as_deref().is_some_and(|s| !is_valid_commit_sha(s))
+                {
+                    continue;
+                }
                 if url_trim.is_empty() || kind == "local" {
                     let Some(base_src) = default_install_source else {
                         continue;
@@ -618,15 +666,33 @@ fn parse_marketplace_json(
                         clean_ref.or_else(|| default_git_ref.map(str::to_string)),
                         clean_sha,
                     ))
+                } else if is_plaintext_http_url(url_trim)
+                    || url_trim.starts_with('-')
+                    || url_trim.chars().any(char::is_control)
+                {
+                    Err(coded(
+                        ERR_PLUGIN_SOURCE_INVALID,
+                        format!("Refusing unsafe or plaintext source URL `{url_trim}` in marketplace entry `{name}`."),
+                    ))
                 } else if is_github_shorthand(url_trim) {
                     Ok((format!("https://github.com/{url_trim}.git"), sub, clean_ref, clean_sha))
                 } else if let Some((git_url, parsed_b, parsed_sub)) = crate::skills::git_source(url_trim) {
-                    let merged_sub = match (parsed_sub, sub) {
-                        (Some(a), Some(b)) => clean_rel_subpath(&format!("{a}/{b}"))?,
-                        (Some(a), None) => Some(a),
-                        (None, b) => b,
-                    };
-                    Ok((git_url, merged_sub, clean_ref.or(parsed_b), clean_sha))
+                    if parsed_b.as_deref().is_some_and(|r| !is_safe_git_ref(r)) {
+                        Err(coded(
+                            ERR_PLUGIN_SOURCE_INVALID,
+                            format!("Refusing unsafe Git ref in marketplace entry `{name}`."),
+                        ))
+                    } else {
+                        let merged_sub = match (parsed_sub, sub) {
+                            (Some(a), Some(b)) => match clean_rel_subpath(&format!("{a}/{b}")) {
+                                Ok(s) => s,
+                                Err(_) => continue,
+                            },
+                            (Some(a), None) => Some(a),
+                            (None, b) => b,
+                        };
+                        Ok((git_url, merged_sub, clean_ref.or(parsed_b), clean_sha))
+                    }
                 } else {
                     Err(coded(
                         ERR_PLUGIN_PATH_ESCAPE,
@@ -760,14 +826,44 @@ fn scan_directory_as_marketplace(
     Ok((None, None, items))
 }
 
+fn marketplace_redirect_allowed(origin: &reqwest::Url, target: &reqwest::Url) -> bool {
+    target.scheme() == "https" && crate::web::same_origin_host(origin, target)
+}
+
 async fn fetch_http_json(url: &str, cancel: &CancellationToken) -> Result<String, String> {
+    let origin = crate::web::parse_http_url(url).map_err(|e| {
+        coded(
+            ERR_PLUGIN_SOURCE_INVALID,
+            format!("Invalid marketplace URL `{url}`: {e}"),
+        )
+    })?;
+    if origin.scheme() != "https" {
+        return Err(coded(
+            ERR_PLUGIN_SOURCE_INVALID,
+            format!("Refusing non-HTTPS marketplace catalog URL `{url}`."),
+        ));
+    }
+    let redirect_origin = origin.clone();
+    let redirects = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_REDIRECTS {
+            attempt.error("too many redirects while fetching marketplace catalog")
+        } else if marketplace_redirect_allowed(&redirect_origin, attempt.url()) {
+            attempt.follow()
+        } else {
+            attempt.error("refusing cross-origin or non-HTTPS redirect for marketplace catalog")
+        }
+    });
     let client = reqwest::Client::builder()
+        .https_only(true)
+        .connect_timeout(HTTP_FETCH_TIMEOUT)
         .timeout(HTTP_FETCH_TIMEOUT)
+        .redirect(redirects)
+        .dns_resolver(crate::web::SafeDnsResolver::new(false))
         .build()
         .map_err(|e| coded(ERR_PLUGIN_SOURCE_FETCH_FAILED, e.to_string()))?;
     let fut = async {
-        let resp = client
-            .get(url)
+        let mut resp = client
+            .get(origin)
             .send()
             .await
             .map_err(|e| coded(ERR_PLUGIN_SOURCE_FETCH_FAILED, format!("Failed to fetch `{url}`: {e}")))?;
@@ -777,17 +873,27 @@ async fn fetch_http_json(url: &str, cancel: &CancellationToken) -> Result<String
                 format!("HTTP {} from `{url}`.", resp.status()),
             ));
         }
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| coded(ERR_PLUGIN_SOURCE_FETCH_FAILED, format!("Failed reading `{url}`: {e}")))?;
-        if bytes.len() > MAX_INDEX_BYTES {
+        if resp.content_length().is_some_and(|len| len as usize > MAX_INDEX_BYTES) {
             return Err(coded(
                 ERR_PLUGIN_SOURCE_INVALID,
                 format!("Marketplace JSON at `{url}` exceeds 2 MB limit."),
             ));
         }
-        String::from_utf8(bytes.to_vec())
+        let mut buf = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| coded(ERR_PLUGIN_SOURCE_FETCH_FAILED, format!("Failed reading `{url}`: {e}")))?
+        {
+            if buf.len().saturating_add(chunk.len()) > MAX_INDEX_BYTES {
+                return Err(coded(
+                    ERR_PLUGIN_SOURCE_INVALID,
+                    format!("Marketplace JSON at `{url}` exceeds 2 MB limit."),
+                ));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        String::from_utf8(buf)
             .map_err(|e| coded(ERR_PLUGIN_SOURCE_INVALID, format!("Marketplace JSON is not UTF-8: {e}")))
     };
     tokio::select! {
@@ -803,7 +909,12 @@ pub async fn sync_plugin_source(
     cancel: &CancellationToken,
 ) -> Result<CachedMarketplaceCatalog, String> {
     let stamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let fetched = if is_direct_json_url(&entry.url) {
+    let fetched = if is_plaintext_http_url(&entry.url) {
+        Err(coded(
+            ERR_PLUGIN_SOURCE_INVALID,
+            format!("Refusing plaintext `http://` marketplace URL `{}`.", entry.url),
+        ))
+    } else if is_direct_json_url(&entry.url) {
         let inferred = infer_repo_from_raw_json_url(&entry.url);
         let default_src = inferred.as_ref().map(|(u, _)| u.as_str());
         let default_ref = entry
@@ -819,7 +930,7 @@ pub async fn sync_plugin_source(
             .map_err(|e| format!("Cannot create temporary marketplace directory: {e}"))?;
         let repo_dir = temp_holder.join("repo");
         let res = match clone_repo_pinned(&git_url, effective_branch, None, &repo_dir, cancel).await {
-            Ok(()) => {
+            Ok(_head_sha) => {
                 let scan_root = match sub.as_deref().filter(|s| !s.is_empty()) {
                     Some(rel) if validate_relative_subpath(rel).is_ok() => repo_dir.join(rel),
                     _ => repo_dir.clone(),
@@ -967,5 +1078,138 @@ pub fn marketplace_view(
     MarketplaceView {
         sources: source_statuses,
         items: all_items,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepare_source_entry_rejects_plaintext_http_and_unsafe_inputs() {
+        for bad in [
+            "",
+            "   ",
+            "-flag",
+            "--upload-pack=evil",
+            "http://example.com/marketplace.json",
+            "HTTP://example.com/marketplace.json",
+            "http://github.com/org/repo.git",
+            "https://example.com/bad\n.json",
+            "ftp://example.com/marketplace.json",
+        ] {
+            let err = prepare_source_entry(bad, None, None, &[]).unwrap_err();
+            assert!(
+                err.contains(ERR_PLUGIN_SOURCE_INVALID),
+                "expected ERR_PLUGIN_SOURCE_INVALID for {bad:?}, got: {err}"
+            );
+        }
+
+        // Unsafe branch names must be rejected.
+        let err = prepare_source_entry("org/repo", None, Some("--evil-branch"), &[]).unwrap_err();
+        assert!(err.contains(ERR_PLUGIN_SOURCE_INVALID), "{err}");
+
+        // Valid HTTPS JSON, GitHub shorthand, and SSH Git sources succeed.
+        let json_src =
+            prepare_source_entry("https://plugins.example.com/catalog/marketplace.json", None, None, &[]).unwrap();
+        assert_eq!(json_src.url, "https://plugins.example.com/catalog/marketplace.json");
+
+        let gh_src = prepare_source_entry("anthropics/claude-plugins-official", None, Some("main"), &[]).unwrap();
+        assert_eq!(gh_src.url, "https://github.com/anthropics/claude-plugins-official.git");
+        assert_eq!(gh_src.branch.as_deref(), Some("main"));
+
+        // Duplicate source is rejected.
+        let dup_err =
+            prepare_source_entry("anthropics/claude-plugins-official", None, Some("main"), &[gh_src]).unwrap_err();
+        assert!(dup_err.contains(ERR_PLUGIN_SOURCE_EXISTS), "{dup_err}");
+    }
+
+    #[test]
+    fn parse_marketplace_json_drops_malicious_entries_and_keeps_valid_ones() {
+        let raw = r#"{
+            "name": "Mixed Catalog",
+            "plugins": [
+                { "name": "../evil-name", "source": "./ok" },
+                { "name": "http-text", "source": "http://evil.example/repo.git" },
+                { "name": "dash-url", "source": "--upload-pack=pwn" },
+                { "name": "traversal-text", "source": "../../etc/passwd" },
+                { "name": "http-obj", "source": { "url": "http://evil.example/repo.git" } },
+                { "name": "bad-sha", "source": { "url": "https://github.com/org/repo.git", "sha": "not-hex-!!!" } },
+                { "name": "short-sha", "source": { "url": "https://github.com/org/repo.git", "sha": "abc12" } },
+                { "name": "bad-ref", "source": { "url": "https://github.com/org/repo.git", "ref": "--option" } },
+                { "name": "traversal-obj", "source": { "url": "https://github.com/org/repo.git", "path": "../escape" } },
+                {
+                    "name": "good-pinned",
+                    "version": "1.2.3",
+                    "description": "Safe pinned plugin",
+                    "source": {
+                        "source": "git-subdir",
+                        "url": "https://github.com/org/plugins.git",
+                        "path": "packages/good",
+                        "ref": "main",
+                        "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+                    }
+                }
+            ]
+        }"#;
+
+        let (name, _, items) =
+            parse_marketplace_json(raw, Some("https://github.com/org/base.git"), Some("main"), None).unwrap();
+        assert_eq!(name.as_deref(), Some("Mixed Catalog"));
+        assert_eq!(items.len(), 1, "only the single valid entry should survive: {items:?}");
+        assert_eq!(items[0].name, "good-pinned");
+        assert_eq!(
+            items[0].commit_sha.as_deref(),
+            Some("a1b2c3d4e5f60718293a4b5c6d7e8f9012345678")
+        );
+        assert_eq!(items[0].subpath.as_deref(), Some("packages/good"));
+    }
+
+    #[test]
+    fn marketplace_redirect_policy_blocks_downgrades_and_cross_host_jumps() {
+        let origin = reqwest::Url::parse("https://plugins.example.com/v1/marketplace.json").unwrap();
+        let same_host = reqwest::Url::parse("https://plugins.example.com/v2/marketplace.json").unwrap();
+        let downgrade = reqwest::Url::parse("http://plugins.example.com/v2/marketplace.json").unwrap();
+        let other_host = reqwest::Url::parse("https://evil.example.net/marketplace.json").unwrap();
+        let other_port = reqwest::Url::parse("https://plugins.example.com:8443/marketplace.json").unwrap();
+        let with_creds = reqwest::Url::parse("https://user:pass@plugins.example.com/v2/marketplace.json").unwrap();
+
+        assert!(marketplace_redirect_allowed(&origin, &same_host));
+        assert!(!marketplace_redirect_allowed(&origin, &downgrade));
+        assert!(!marketplace_redirect_allowed(&origin, &other_host));
+        assert!(!marketplace_redirect_allowed(&origin, &other_port));
+        assert!(!marketplace_redirect_allowed(&origin, &with_creds));
+    }
+
+    #[tokio::test]
+    async fn fetch_http_json_and_sync_refuse_plaintext_http_urls() {
+        let cancel = CancellationToken::new();
+        let err = fetch_http_json("http://example.com/marketplace.json", &cancel)
+            .await
+            .unwrap_err();
+        assert!(err.contains(ERR_PLUGIN_SOURCE_INVALID), "{err}");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let tampered = PluginSourceEntry {
+            id: "tampered".into(),
+            name: "Tampered".into(),
+            url: "http://evil.example/marketplace.json".into(),
+            branch: None,
+            enabled: true,
+        };
+        let sync_err = sync_plugin_source(tmp.path(), &tampered, &cancel).await.unwrap_err();
+        assert!(sync_err.contains(ERR_PLUGIN_SOURCE_INVALID), "{sync_err}");
+    }
+
+    #[test]
+    fn parse_marketplace_spec_validates_identifiers() {
+        assert_eq!(
+            parse_marketplace_spec("lint-pro@community"),
+            Some(("lint-pro", "community"))
+        );
+        assert_eq!(parse_marketplace_spec("git@github.com:org/repo.git"), None);
+        assert_eq!(parse_marketplace_spec("https://user@host/repo.git"), None);
+        assert_eq!(parse_marketplace_spec("../evil@community"), None);
+        assert_eq!(parse_marketplace_spec("lint@../evil"), None);
     }
 }

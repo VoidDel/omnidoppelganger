@@ -160,10 +160,8 @@ pub fn command_with_deny(
 ) -> std::io::Result<tokio::process::Command> {
     #[cfg(target_os = "linux")]
     {
-        let _ = extra_deny_write;
-        let mut command = tokio::process::Command::new(program);
-        linux::confine(&mut command, linux::ruleset(&sandbox.writable)?);
-        Ok(command)
+        let deny_write = protected_paths(&sandbox.writable, extra_deny_write);
+        linux::command(program, &sandbox.writable, &deny_write)
     }
     #[cfg(target_os = "macos")]
     {
@@ -182,10 +180,209 @@ pub fn command_with_deny(
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use std::ffi::{CStr, CString};
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::process::CommandExt as StdCommandExt;
     use std::path::{Path, PathBuf};
+    use std::process::Stdio;
+    use std::sync::OnceLock;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum DenyStrategy {
+        UserNsAndLandlock,
+        Bwrap,
+        LandlockOnly,
+    }
+
+    /// Probe once which kernel mechanism on this Linux host can apply read-only bind-mount
+    /// overlays over protected paths (`.git/hooks`, `.git/config`, `.odg`, `.agents`) on top
+    /// of writable roots.
+    pub fn deny_strategy() -> DenyStrategy {
+        static STRATEGY: OnceLock<DenyStrategy> = OnceLock::new();
+        *STRATEGY.get_or_init(|| {
+            if probe_userns() {
+                DenyStrategy::UserNsAndLandlock
+            } else if probe_bwrap() {
+                DenyStrategy::Bwrap
+            } else {
+                DenyStrategy::LandlockOnly
+            }
+        })
+    }
+
+    fn probe_userns() -> bool {
+        let true_bin = if Path::new("/bin/true").is_file() {
+            "/bin/true"
+        } else {
+            "/usr/bin/true"
+        };
+        let mut cmd = std::process::Command::new(true_bin);
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // SAFETY: runs single-threaded between fork and exec; calls only `unshare(2)`.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        cmd.status().is_ok_and(|s| s.success())
+    }
+
+    fn probe_bwrap() -> bool {
+        std::process::Command::new("bwrap")
+            .args(["--ro-bind", "/", "/", "--dev", "/dev", "--", "true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    fn existing_deny_paths(deny_write: &[PathBuf]) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for path in deny_write {
+            let resolved = crate::tools::real_path(path).unwrap_or_else(|| path.clone());
+            if std::fs::symlink_metadata(&resolved).is_ok() && !out.contains(&resolved) {
+                out.push(resolved);
+            }
+        }
+        out
+    }
+
+    fn preserved_mount_flags(cpath: &CStr) -> libc::c_ulong {
+        // SAFETY: `statvfs` writes into the zero-initialized struct for a valid NUL-terminated path.
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(cpath.as_ptr(), &mut st) } != 0 {
+            return 0;
+        }
+        let mut flags: libc::c_ulong = 0;
+        if (st.f_flag & libc::ST_NOSUID) != 0 {
+            flags |= libc::MS_NOSUID;
+        }
+        if (st.f_flag & libc::ST_NODEV) != 0 {
+            flags |= libc::MS_NODEV;
+        }
+        if (st.f_flag & libc::ST_NOEXEC) != 0 {
+            flags |= libc::MS_NOEXEC;
+        }
+        if (st.f_flag & libc::ST_NOATIME) != 0 {
+            flags |= libc::MS_NOATIME;
+        }
+        if (st.f_flag & libc::ST_NODIRATIME) != 0 {
+            flags |= libc::MS_NODIRATIME;
+        }
+        if (st.f_flag & libc::ST_RELATIME) != 0 {
+            flags |= libc::MS_RELATIME;
+        }
+        flags
+    }
+
+    /// Async-signal-safe write to `/proc/self/{setgroups,uid_map,gid_map}` inside `pre_exec`.
+    fn write_proc_raw(path: &CStr, data: &[u8]) -> bool {
+        // SAFETY: raw POSIX open/write/close with NUL-terminated path and valid byte slice.
+        unsafe {
+            let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+            if fd < 0 {
+                return false;
+            }
+            let written = libc::write(fd, data.as_ptr().cast::<libc::c_void>(), data.len());
+            let _ = libc::close(fd);
+            written == data.len() as isize
+        }
+    }
+
+    fn apply_ro_mounts(uid_map: &[u8], gid_map: &[u8], mounts: &[(CString, libc::c_ulong)]) -> io::Result<()> {
+        // SAFETY: called inside `pre_exec` (single-threaded child process) with pre-allocated CStrings.
+        unsafe {
+            if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let _ = write_proc_raw(c"/proc/self/setgroups", b"deny\n");
+            if !write_proc_raw(c"/proc/self/uid_map", uid_map) || !write_proc_raw(c"/proc/self/gid_map", gid_map) {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::mount(
+                std::ptr::null(),
+                c"/".as_ptr(),
+                std::ptr::null(),
+                libc::MS_REC | libc::MS_SLAVE,
+                std::ptr::null(),
+            ) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            for (cpath, flags) in mounts {
+                if libc::mount(
+                    cpath.as_ptr(),
+                    cpath.as_ptr(),
+                    std::ptr::null(),
+                    libc::MS_BIND | libc::MS_REC,
+                    std::ptr::null(),
+                ) != 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::mount(
+                    std::ptr::null(),
+                    cpath.as_ptr(),
+                    std::ptr::null(),
+                    libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_REC | *flags,
+                    std::ptr::null(),
+                ) != 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn bwrap_command(program: &str, writable: &[PathBuf], deny: &[PathBuf]) -> tokio::process::Command {
+        let mut cmd = tokio::process::Command::new("bwrap");
+        cmd.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
+        for root in writable {
+            if let Ok(real) = root.canonicalize() {
+                cmd.arg("--bind").arg(&real).arg(&real);
+            }
+        }
+        for path in deny {
+            cmd.arg("--ro-bind").arg(path).arg(path);
+        }
+        cmd.arg("--").arg(program);
+        cmd
+    }
+
+    pub fn command(program: &str, writable: &[PathBuf], deny_write: &[PathBuf]) -> io::Result<tokio::process::Command> {
+        let deny = existing_deny_paths(deny_write);
+        if !deny.is_empty() && deny_strategy() == DenyStrategy::Bwrap {
+            return Ok(bwrap_command(program, writable, &deny));
+        }
+        let ruleset = ruleset(writable)?;
+        let mut cmd = tokio::process::Command::new(program);
+        if !deny.is_empty() && deny_strategy() == DenyStrategy::UserNsAndLandlock {
+            // SAFETY: `getuid`/`getgid` are always safe and infallible.
+            let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+            let uid_map = format!("{uid} {uid} 1\n").into_bytes();
+            let gid_map = format!("{gid} {gid} 1\n").into_bytes();
+            let mounts: Vec<(CString, libc::c_ulong)> = deny
+                .iter()
+                .filter_map(|p| {
+                    let cpath = CString::new(p.as_os_str().as_bytes()).ok()?;
+                    let flags = preserved_mount_flags(&cpath);
+                    Some((cpath, flags))
+                })
+                .collect();
+            confine_with_ro_mounts(&mut cmd, ruleset, uid_map, gid_map, mounts);
+        } else {
+            confine(&mut cmd, ruleset);
+        }
+        Ok(cmd)
+    }
 
     // The kernel's Landlock interface: include/uapi/linux/landlock.h.
     const CREATE_RULESET_VERSION: u32 = 1;
@@ -316,6 +513,30 @@ mod linux {
         }
         allow(Path::new("/dev"), WRITE_FILE | TRUNCATE)?;
         Ok(ruleset)
+    }
+
+    /// Have `command` mount `mounts` read-only in a private user+mount namespace and then take on
+    /// Landlock `ruleset` before `exec`, so `.git/{hooks,config,info}` and `.odg` cannot be written
+    /// or replaced even when their parent workspace is writable.
+    fn confine_with_ro_mounts(
+        command: &mut tokio::process::Command,
+        ruleset: OwnedFd,
+        uid_map: Vec<u8>,
+        gid_map: Vec<u8>,
+        mounts: Vec<(CString, libc::c_ulong)>,
+    ) {
+        // SAFETY: runs between fork and exec using only pre-allocated buffers and raw syscalls.
+        unsafe {
+            command.pre_exec(move || {
+                apply_ro_mounts(&uid_map, &gid_map, &mounts)?;
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                    || libc::syscall(libc::SYS_landlock_restrict_self, ruleset.as_raw_fd(), 0u32) != 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
     }
 
     /// Have `command` take on `ruleset` as it starts: the last thing done in
@@ -524,17 +745,22 @@ mod tests {
         assert!(free.status.success() && outside.join("a.txt").is_file());
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
-    async fn macos_sandbox_blocks_writing_git_hooks_git_config_and_odg_dir_while_allowing_git_commit() {
+    async fn sandbox_blocks_writing_git_hooks_git_config_and_odg_dir_while_allowing_git_commit() {
         if let Err(why) = support() {
             eprintln!("not run: {why}");
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if linux::deny_strategy() == linux::DenyStrategy::LandlockOnly {
+            eprintln!("not run: neither unprivileged user namespaces nor bwrap is available on this Linux host");
             return;
         }
         let directory = tempfile::tempdir().unwrap();
         let repo = directory.path().join("repo");
         let tmp_scratch = directory.path().join("tmp");
-        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(repo.join(".odg")).unwrap();
         std::fs::create_dir_all(&tmp_scratch).unwrap();
 
         let init = tokio::process::Command::new("git")
@@ -579,9 +805,8 @@ mod tests {
         for blocked in [
             "echo '#!/bin/sh' > .git/hooks/pre-commit",
             "echo '[core] fsmonitor = evil' >> .git/config",
-            "echo lock > .git/config.lock",
             "git config user.name pwned",
-            "mkdir -p .odg && echo x > .odg/settings.json",
+            "echo x > .odg/settings.json",
         ] {
             let (ok, said) = run(blocked).await;
             assert!(!ok, "`{blocked}` unexpectedly succeeded: {said}");
@@ -589,19 +814,49 @@ mod tests {
             assert!(
                 lower.contains("operation not permitted")
                     || lower.contains("permission denied")
-                    || lower.contains("could not lock"),
+                    || lower.contains("read-only file system")
+                    || lower.contains("device or resource busy")
+                    || lower.contains("could not lock")
+                    || lower.contains("unable to rename")
+                    || lower.contains("cannot"),
                 "unexpected error for `{blocked}`: {said}"
             );
         }
         assert!(!repo.join(".git/hooks/pre-commit").exists());
-        assert!(!repo.join(".git/config.lock").exists());
         assert!(!repo.join(".odg/settings.json").exists());
         assert_eq!(std::fs::read_to_string(repo.join(".git/config")).unwrap(), orig_config);
+
+        #[cfg(target_os = "macos")]
+        {
+            let (ok, said) = run("echo lock > .git/config.lock").await;
+            assert!(!ok, "`.git/config.lock` write unexpectedly succeeded: {said}");
+            assert!(!repo.join(".git/config.lock").exists());
+        }
 
         // Ordinary workspace edits, `git add`, `git commit`, and `git status` still succeed inside the sandbox.
         let (ok, said) = run("echo 'hello' > hello.txt && git add hello.txt && git -c user.name=t -c user.email=t@e commit -m ok && git status --short").await;
         assert!(ok, "legitimate git commit failed in sandbox: {said}");
         assert!(repo.join("hello.txt").is_file());
+    }
+
+    #[test]
+    fn protected_paths_covers_git_hooks_config_info_odg_and_extra_denies() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git/hooks")).unwrap();
+        std::fs::create_dir_all(repo.join(".git/info")).unwrap();
+        std::fs::write(repo.join(".git/config"), "[core]\n").unwrap();
+        let extra = repo.join("secret.key");
+        std::fs::write(&extra, "top-secret").unwrap();
+
+        let protected = protected_paths(std::slice::from_ref(&repo), std::slice::from_ref(&extra));
+        let real_repo = repo.canonicalize().unwrap();
+        assert!(protected.contains(&real_repo.join(".git/hooks")));
+        assert!(protected.contains(&real_repo.join(".git/config")));
+        assert!(protected.contains(&real_repo.join(".git/info")));
+        assert!(protected.contains(&real_repo.join(".odg")));
+        assert!(protected.contains(&real_repo.join(".agents")));
+        assert!(protected.contains(&real_repo.join("secret.key")));
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

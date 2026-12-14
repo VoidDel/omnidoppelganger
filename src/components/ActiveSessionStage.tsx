@@ -272,7 +272,7 @@ export function ActiveSessionStage(props: ActiveSessionStageProps) {
                 onSend={props.onSend}
                 onStop={() => api.cancelTurn(active.id).catch(props.onError)}
                 onCompact={(focus) => api.compactSession(active.id, focus).catch(props.onError)}
-                trustable
+                trustable={active.worktree !== null}
                 seed={props.seed}
                 onSeedConsumed={props.onClearSeed}
                 commands={props.slashCommands}

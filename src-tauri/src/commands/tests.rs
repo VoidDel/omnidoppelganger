@@ -432,12 +432,13 @@ fn invoke_handler_registers_all_102_frontend_api_commands() {
 
     assert_eq!(
         frontend_cmds.len(),
-        134,
-        "expected 134 invoke commands in api.ts, got: {frontend_cmds:?}"
+        135,
+        "expected 135 invoke commands in api.ts, got: {frontend_cmds:?}"
     );
     assert!(frontend_cmds.contains("list_plugins"));
     assert!(frontend_cmds.contains("switch_plugin"));
     assert!(frontend_cmds.contains("save_plugin_env"));
+    assert!(frontend_cmds.contains("preview_plugin_install"));
     assert!(frontend_cmds.contains("install_plugin"));
     assert!(frontend_cmds.contains("remove_plugin"));
     assert!(frontend_cmds.contains("list_plugin_marketplace"));
@@ -540,7 +541,7 @@ async fn app_core_rename_mode_effort_and_model_switching_persist_to_log() {
     session.rename("  水墨重构测试  ").unwrap();
     assert_eq!(session.summary().title, "水墨重构测试");
 
-    session.set_mode(Mode::Plan);
+    session.set_mode(Mode::Plan).unwrap();
     assert_eq!(session.mode(), Mode::Plan);
 
     session.set_effort("high").unwrap();
@@ -557,11 +558,11 @@ async fn app_core_worktree_session_allows_bypass_mode_and_delete_cleans_worktree
     let (_tmp, ws, _llm, core, _rx) = setup_core();
     init_git_repo(&ws);
 
-    // Direct non-worktree sessions also support Bypass mode without downgrading to Auto.
+    // Direct non-worktree sessions MUST reject Bypass mode and keep their current mode.
     let plain_session = core.start(ws.clone(), false, None).unwrap();
     assert!(plain_session.summary().worktree.is_none());
-    plain_session.set_mode(Mode::Bypass);
-    assert_eq!(plain_session.mode(), Mode::Bypass);
+    assert!(plain_session.set_mode(Mode::Bypass).is_err());
+    assert_eq!(plain_session.mode(), Mode::Edit);
     drop(plain_session);
 
     let wt_session = core.start(ws.clone(), true, None).unwrap();
@@ -569,7 +570,7 @@ async fn app_core_worktree_session_allows_bypass_mode_and_delete_cleans_worktree
     let checkout_path = PathBuf::from(&wt_session.summary().worktree.unwrap().checkout);
     assert!(checkout_path.is_dir());
 
-    wt_session.set_mode(Mode::Bypass);
+    wt_session.set_mode(Mode::Bypass).unwrap();
     assert_eq!(wt_session.mode(), Mode::Bypass);
     drop(wt_session);
 
@@ -876,7 +877,7 @@ async fn open_attachment_and_picture_enforce_zero_copy_session_file_ownership() 
     llm.push_text("Wrote files.");
 
     let session = core.start(ws.clone(), false, None).unwrap();
-    session.set_mode(Mode::Edit);
+    session.set_mode(Mode::Edit).unwrap();
     let id = session.id().to_string();
     send_message_core(
         &core,
@@ -947,7 +948,7 @@ async fn open_attachment_materializes_historical_snapshot_and_reveals_unsafe_ext
     llm.push_text("Done v1.");
 
     let session = core.start(ws.clone(), false, None).unwrap();
-    session.set_mode(Mode::Edit);
+    session.set_mode(Mode::Edit).unwrap();
     let id = session.id().to_string();
     send_message_core(&core, &id, "write report".to_string(), Vec::new(), Vec::new())
         .await
@@ -1751,7 +1752,7 @@ async fn delegated_worktree_is_independent_lands_and_is_cleaned_up_with_parent()
     llm.push_text("finished");
     llm.push_text("done");
     let parent = core.start(ws.clone(), false, None).unwrap();
-    parent.set_mode(Mode::Edit);
+    parent.set_mode(Mode::Edit).unwrap();
     parent.send("test".into());
     tokio::time::timeout(Duration::from_secs(15), parent.wait_idle())
         .await

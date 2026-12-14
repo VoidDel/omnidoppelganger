@@ -248,10 +248,16 @@ describe("Composer component (P1-15 & P2-12)", () => {
     expect(clearSpy).toHaveBeenCalledWith("anthropic", "claude-sonnet-4-6");
   });
 
-  it("allows enabling bypass mode directly in a standard workspace session after confirmation", async () => {
+  it("restricts bypass mode to worktree sessions and requires confirmation when trustable", async () => {
     const onMode = vi.fn();
-    renderComposer({ onMode });
+    const { unmount } = renderComposer({ onMode, trustable: false });
 
+    fireEvent.click(screen.getByRole("button", { name: /禁制/ }));
+    const disabledBypass = await screen.findByRole("menuitemradio", { name: /全权托付/ });
+    expect((disabledBypass as HTMLButtonElement).disabled).toBe(true);
+    unmount();
+
+    renderComposer({ onMode, trustable: true });
     fireEvent.click(screen.getByRole("button", { name: /禁制/ }));
     const bypassItem = await screen.findByRole("menuitemradio", { name: /全权托付/ });
     expect((bypassItem as HTMLButtonElement).disabled).toBe(false);

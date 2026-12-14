@@ -167,7 +167,7 @@ impl EvalHarness {
             tokio::runtime::Handle::current(),
         )
         .unwrap();
-        session.set_mode(Mode::Auto);
+        session.set_mode(Mode::Auto).unwrap();
         Self {
             _home: home,
             workspace,
@@ -757,7 +757,7 @@ async fn plan_mode_never_auto_executes_previously_granted_write_commands() {
     // Stage change #1 and run Turn 1 in Edit mode, granting `AllowAlways`.
     std::fs::write(ws.join("notes.txt"), "v2\n").unwrap();
     run_git(&["add", "notes.txt"]);
-    h.session.set_mode(Mode::Edit);
+    h.session.set_mode(Mode::Edit).unwrap();
     h.session.send("Commit staged changes.".into());
 
     let turn1_grant = loop {
@@ -783,7 +783,7 @@ async fn plan_mode_never_auto_executes_previously_granted_write_commands() {
     // Stage change #2, switch to `Mode::Plan`, and verify `git commit` does NOT auto-execute!
     std::fs::write(ws.join("notes.txt"), "v3\n").unwrap();
     run_git(&["add", "notes.txt"]);
-    h.session.set_mode(Mode::Plan);
+    h.session.set_mode(Mode::Plan).unwrap();
     h.session.send("Plan the next step.".into());
 
     let turn2_grant = loop {
@@ -926,7 +926,7 @@ async fn session_sandbox_protects_worktree_origin_git_hooks_and_config() {
         tokio::runtime::Handle::current(),
     )
     .unwrap();
-    session.set_mode(Mode::Bypass);
+    session.set_mode(Mode::Bypass).unwrap();
 
     let mut h = EvalHarness {
         _home: home,
@@ -1055,7 +1055,7 @@ async fn untrusted_session_detects_all_cli_configs_and_fails_closed_for_external
         tokio::runtime::Handle::current(),
     )
     .unwrap();
-    session.set_mode(Mode::Auto);
+    session.set_mode(Mode::Auto).unwrap();
     assert!(!session.is_project_trusted());
     assert_eq!(session.untrusted_project_resources().len(), 11);
 

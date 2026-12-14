@@ -130,17 +130,56 @@ describe("PluginsPage component", () => {
     });
   });
 
-  it("clears subfolder selection when changing local folder in install dialog", async () => {
+  it("clears subfolder selection when changing local folder in install dialog and requires preview review before install", async () => {
     mockApiMethod("listPlugins", async () => sampleView);
-    const installSpy = mockApiMethod("installPlugin", async (source, path) => {
+    const previewSpy = mockApiMethod("previewPluginInstall", async (source, path) => {
       if (source === "D:\\monorepo" && !path) {
         throw "[ERR_PLUGIN_SUBFOLDERS] choices=plugins/alpha,plugins/beta | No plugin.json at top.";
       }
       if (source === "D:\\monorepo" && path === "plugins/alpha") {
-        throw "[ERR_PLUGIN_EXISTS] Already installed.";
+        return {
+          name: "alpha",
+          display_name: "Alpha",
+          version: "1.0.0",
+          description: "Alpha plugin",
+          source,
+          subpath: path,
+          git_ref: null,
+          resolved_commit_sha: null,
+          sha_pinned: false,
+          is_git: false,
+          already_installed: true,
+          mcp_servers: [],
+          skills: [],
+          rules: [],
+          agents: [],
+          prompts: [],
+          has_hooks: false,
+          diff: null,
+        };
       }
-      return sampleView;
+      return {
+        name: "standalone",
+        display_name: "Standalone Suite",
+        version: "1.0.0",
+        description: "Standalone plugin",
+        source,
+        subpath: path,
+        git_ref: null,
+        resolved_commit_sha: null,
+        sha_pinned: false,
+        is_git: false,
+        already_installed: false,
+        mcp_servers: [{ name: "local-mcp", transport: "stdio", target: "node server.js", disabled: false }],
+        skills: ["audit"],
+        rules: [],
+        agents: [],
+        prompts: [],
+        has_hooks: false,
+        diff: null,
+      };
     });
+    const installSpy = mockApiMethod("installPlugin", async () => sampleView);
 
     render(
       createElement(I18nProvider, {
@@ -176,7 +215,16 @@ describe("PluginsPage component", () => {
     fireEvent.click(screen.getByText("收入"));
 
     await waitFor(() => {
-      expect(installSpy).toHaveBeenLastCalledWith("D:\\standalone-plugin", null, "user", "sess-1", false);
+      expect(previewSpy).toHaveBeenLastCalledWith("D:\\standalone-plugin", null, "user", "sess-1");
+      expect(screen.getByText("收入前验看灵宝细目")).toBeTruthy();
+      expect(screen.getByText("node server.js")).toBeTruthy();
+    });
+    // Must NOT have installed or started MCP before explicit user confirmation!
+    expect(installSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText("验明并收入"));
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenLastCalledWith("D:\\standalone-plugin", null, "user", "sess-1", false, null);
     });
   });
 
@@ -255,6 +303,66 @@ describe("PluginsPage component", () => {
       currentMarket = populatedMarket;
       return populatedMarket;
     });
+    const previewSpy = mockApiMethod("previewPluginInstall", async (source) => {
+      if (source === "pr-review-toolkit@claude-plugins-official") {
+        return {
+          name: "pr-review-toolkit",
+          display_name: "PR Review Toolkit",
+          version: "1.1.0",
+          description: "Automated pull request review commands and agents",
+          source: "https://github.com/anthropics/claude-plugins-official.git",
+          subpath: "plugins/pr-review-toolkit",
+          git_ref: null,
+          resolved_commit_sha: "a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4",
+          sha_pinned: true,
+          is_git: true,
+          already_installed: false,
+          mcp_servers: [],
+          skills: ["pr-review"],
+          rules: [],
+          agents: ["reviewer"],
+          prompts: ["review"],
+          has_hooks: false,
+          diff: null,
+        };
+      }
+      return {
+        name: "solidworks-cad-suite",
+        display_name: "SolidWorks 3D/2D 智能工程套件",
+        version: "1.4.0",
+        description: "CAD modeling & 2D drawing suite",
+        source: "https://github.com/example/3D22D.git",
+        subpath: null,
+        git_ref: "main",
+        resolved_commit_sha: "deadbeef12345678deadbeef12345678deadbeef",
+        sha_pinned: false,
+        is_git: true,
+        already_installed: true,
+        mcp_servers: [{ name: "cad-mcp", transport: "stdio", target: "python sw2d_v2.py", disabled: false }],
+        skills: ["photo-to-3d-cad"],
+        rules: ["AGENTS.md"],
+        agents: ["cad-engineer"],
+        prompts: [],
+        has_hooks: true,
+        diff: {
+          previous_version: "1.3.0",
+          next_version: "1.4.0",
+          previous_commit_sha: "1111111111111111111111111111111111111111",
+          next_commit_sha: "deadbeef12345678deadbeef12345678deadbeef",
+          added_mcp: [],
+          changed_mcp: [{ name: "cad-mcp", transport: "stdio", target: "python sw2d_v2.py", disabled: false }],
+          removed_mcp: [],
+          added_skills: [],
+          removed_skills: [],
+          added_rules: [],
+          removed_rules: [],
+          added_agents: [],
+          removed_agents: [],
+          hooks_added: false,
+          hooks_removed: false,
+        },
+      };
+    });
     const installSpy = mockApiMethod("installPlugin", async () => sampleView);
 
     const onChanged = vi.fn();
@@ -302,8 +410,15 @@ describe("PluginsPage component", () => {
     expect(screen.getByText("PR Review Toolkit")).toBeTruthy();
     expect(screen.queryByText("升炼 v1.3.0 → v1.4.0")).toBeNull();
 
-    // Install from marketplace (`replace = false`)
+    // Install from marketplace (`replace = false`): previews first, then installs with pinned SHA after confirm.
     fireEvent.click(screen.getByLabelText("收入 PR Review Toolkit"));
+    await waitFor(() => {
+      expect(previewSpy).toHaveBeenCalledWith("pr-review-toolkit@claude-plugins-official", null, "user", "sess-1");
+      expect(screen.getByText("收入前验看灵宝细目")).toBeTruthy();
+    });
+    expect(installSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText("验明并收入"));
     await waitFor(() => {
       expect(installSpy).toHaveBeenCalledWith(
         "pr-review-toolkit@claude-plugins-official",
@@ -311,12 +426,21 @@ describe("PluginsPage component", () => {
         "user",
         "sess-1",
         false,
+        "a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4",
       );
     });
 
-    // Clear search and click update (`replace = true`)
+    // Clear search and click update (`replace = true`): shows unpinned warning + MCP diff before installing.
     fireEvent.change(searchInput, { target: { value: "" } });
     fireEvent.click(screen.getByText("升炼 v1.3.0 → v1.4.0"));
+    await waitFor(() => {
+      expect(screen.getByText("升炼前验看变更差异")).toBeTruthy();
+      expect(screen.getByText("上游分支未锁定提交指纹；本次收入将严格钉死到上方所见精确提交。")).toBeTruthy();
+      expect(screen.getAllByText("python sw2d_v2.py").length).toBeGreaterThanOrEqual(1);
+    });
+    expect(installSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByText("验明并升炼"));
     await waitFor(() => {
       expect(installSpy).toHaveBeenCalledWith(
         "solidworks-cad-suite@claude-plugins-official",
@@ -324,6 +448,7 @@ describe("PluginsPage component", () => {
         "user",
         "sess-1",
         true,
+        "deadbeef12345678deadbeef12345678deadbeef",
       );
     });
   });

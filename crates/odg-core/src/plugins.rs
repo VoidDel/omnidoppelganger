@@ -76,12 +76,72 @@ pub struct PluginConfig {
     /// User environment variable overrides applied on top of bundled MCP servers' `env`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// Last installed Git commit SHA (when installed from a Git repository), used for update diffs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_commit_sha: Option<String>,
 }
 
 impl PluginConfig {
     pub fn is_empty(&self) -> bool {
-        self.enabled.is_none() && self.env.is_empty()
+        self.enabled.is_none() && self.env.is_empty() && self.installed_commit_sha.is_none()
     }
+}
+
+/// Preview of a single MCP server declared inside a candidate plugin bundle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PreviewMcpServer {
+    pub name: String,
+    /// `"stdio"` or `"http"`.
+    pub transport: String,
+    /// Command + args (for stdio) or URL (for http).
+    pub target: String,
+    pub disabled: bool,
+}
+
+/// Differences between an already-installed plugin and a candidate replacement/update bundle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PluginUpdateDiff {
+    pub previous_version: Option<String>,
+    pub next_version: Option<String>,
+    pub previous_commit_sha: Option<String>,
+    pub next_commit_sha: Option<String>,
+    pub added_mcp: Vec<PreviewMcpServer>,
+    pub changed_mcp: Vec<PreviewMcpServer>,
+    pub removed_mcp: Vec<String>,
+    pub added_skills: Vec<String>,
+    pub removed_skills: Vec<String>,
+    pub added_rules: Vec<String>,
+    pub removed_rules: Vec<String>,
+    pub added_agents: Vec<String>,
+    pub removed_agents: Vec<String>,
+    pub hooks_added: bool,
+    pub hooks_removed: bool,
+}
+
+/// Full pre-installation inspection of a plugin bundle (local folder, Git repo, or marketplace entry)
+/// presented to the user before installing files or starting bundled MCP servers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PluginInstallPreview {
+    pub name: String,
+    pub display_name: String,
+    pub version: Option<String>,
+    pub description: String,
+    pub source: String,
+    pub subpath: Option<String>,
+    pub git_ref: Option<String>,
+    /// Exact Git commit SHA inspected during preview; passed back to `install_plugin` to prevent TOCTOU swaps.
+    pub resolved_commit_sha: Option<String>,
+    /// Whether the source/marketplace catalog explicitly pinned a commit SHA.
+    pub sha_pinned: bool,
+    pub is_git: bool,
+    pub already_installed: bool,
+    pub mcp_servers: Vec<PreviewMcpServer>,
+    pub skills: Vec<String>,
+    pub rules: Vec<String>,
+    pub agents: Vec<String>,
+    pub prompts: Vec<String>,
+    pub has_hooks: bool,
+    pub diff: Option<PluginUpdateDiff>,
 }
 
 /// Runtime snapshot read by a [`Session`] to discover user and trusted-project plugins.
@@ -1662,6 +1722,12 @@ pub(crate) fn validate_relative_subpath(subpath: &str) -> Result<(), String> {
             "Plugin subpath contains invalid null byte.",
         ));
     }
+    if subpath.starts_with(['/', '\\']) || subpath.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err(coded(
+            ERR_PLUGIN_PATH_ESCAPE,
+            format!("Plugin path `{subpath}` must stay inside the source repository without `..`."),
+        ));
+    }
     for component in Path::new(subpath).components() {
         match component {
             Component::Normal(_) | Component::CurDir => {}
@@ -1786,9 +1852,15 @@ pub(crate) fn remove_tree(root: &Path) {
     let mut walk = vec![root.to_path_buf()];
     while let Some(dir) = walk.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().filter_map(Result::ok) {
-            if entry.file_type().is_ok_and(|k| k.is_dir()) {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
                 walk.push(entry.path());
-            } else if let Ok(meta) = entry.metadata() {
+            } else if let Ok(meta) = std::fs::symlink_metadata(entry.path()) {
                 let mut perms = meta.permissions();
                 #[allow(clippy::permissions_set_readonly_false)]
                 perms.set_readonly(false);
@@ -1832,11 +1904,15 @@ pub(crate) async fn clone_repo_pinned(
     commit_sha: Option<&str>,
     into: &Path,
     cancel: &CancellationToken,
-) -> Result<(), String> {
-    if url.is_empty() || url.starts_with('-') || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+) -> Result<String, String> {
+    if url.is_empty()
+        || url.starts_with('-')
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+        || url.to_ascii_lowercase().starts_with("http://")
+    {
         return Err(coded(
             ERR_PLUGIN_INVALID_SOURCE,
-            format!("Refusing unsafe Git repository URL `{url}`."),
+            format!("Refusing unsafe or plaintext Git repository URL `{url}`."),
         ));
     }
     if let Some(branch) = branch
@@ -1915,8 +1991,8 @@ pub(crate) async fn clone_repo_pinned(
         }
     }
 
+    let mut head = git_head_sha(into).await?;
     if let Some(expected) = &expected_sha {
-        let mut head = git_head_sha(into).await?;
         if !head.starts_with(expected) {
             let mut fetch_cmd = tokio::process::Command::new("git");
             fetch_cmd
@@ -1979,7 +2055,417 @@ pub(crate) async fn clone_repo_pinned(
             ));
         }
     }
+    Ok(head)
+}
+
+fn bundle_has_hooks(dir: &Path) -> bool {
+    dir.join("hooks").join("hooks.json").is_file() || dir.join("hooks.json").is_file()
+}
+
+fn inspect_bundle_mcp(dir: &Path, manifest: &PluginManifest) -> Vec<PreviewMcpServer> {
+    read_plugin_mcp_raw(dir, Some(manifest))
+        .into_iter()
+        .map(|(name, cfg)| {
+            let (transport, target) = if let Some(cmd) = &cfg.command {
+                let target = if cfg.args.is_empty() {
+                    cmd.clone()
+                } else {
+                    format!("{cmd} {}", cfg.args.join(" "))
+                };
+                ("stdio".to_string(), target)
+            } else {
+                ("http".to_string(), cfg.url.clone().unwrap_or_default())
+            };
+            PreviewMcpServer {
+                name,
+                transport,
+                target,
+                disabled: cfg.disabled,
+            }
+        })
+        .collect()
+}
+
+fn inspect_bundle_lists(
+    dir: &Path,
+    manifest: &PluginManifest,
+) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>, bool) {
+    let skills: Vec<String> = crate::skills::discover(&[dir.join("skills")])
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    let rules: Vec<String> = list_rule_files(dir, Some(manifest))
+        .into_iter()
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    let agents: Vec<String> = list_plugin_agents(&manifest.name, dir)
+        .into_iter()
+        .map(|a| a.name)
+        .collect();
+    let prompts = list_prompt_names(dir);
+    let has_hooks = bundle_has_hooks(dir);
+    (skills, rules, agents, prompts, has_hooks)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_update_diff(
+    existing_dir: &Path,
+    previous_commit_sha: Option<String>,
+    candidate_manifest: &PluginManifest,
+    candidate_mcp: &[PreviewMcpServer],
+    candidate_skills: &[String],
+    candidate_rules: &[String],
+    candidate_agents: &[String],
+    candidate_hooks: bool,
+    next_commit_sha: Option<String>,
+) -> Option<PluginUpdateDiff> {
+    let prev_manifest = read_manifest(existing_dir).ok()?;
+    let prev_mcp = inspect_bundle_mcp(existing_dir, &prev_manifest);
+    let (prev_skills, prev_rules, prev_agents, _, prev_hooks) = inspect_bundle_lists(existing_dir, &prev_manifest);
+
+    let prev_mcp_map: BTreeMap<&str, &PreviewMcpServer> = prev_mcp.iter().map(|s| (s.name.as_str(), s)).collect();
+    let next_mcp_map: BTreeMap<&str, &PreviewMcpServer> = candidate_mcp.iter().map(|s| (s.name.as_str(), s)).collect();
+
+    let mut added_mcp = Vec::new();
+    let mut changed_mcp = Vec::new();
+    for srv in candidate_mcp {
+        match prev_mcp_map.get(srv.name.as_str()) {
+            None => added_mcp.push(srv.clone()),
+            Some(old) if *old != srv => changed_mcp.push(srv.clone()),
+            _ => {}
+        }
+    }
+    let removed_mcp: Vec<String> = prev_mcp
+        .iter()
+        .filter(|s| !next_mcp_map.contains_key(s.name.as_str()))
+        .map(|s| s.name.clone())
+        .collect();
+
+    let diff_lists = |prev: &[String], next: &[String]| -> (Vec<String>, Vec<String>) {
+        let prev_set: BTreeSet<&str> = prev.iter().map(String::as_str).collect();
+        let next_set: BTreeSet<&str> = next.iter().map(String::as_str).collect();
+        let added = next
+            .iter()
+            .filter(|x| !prev_set.contains(x.as_str()))
+            .cloned()
+            .collect();
+        let removed = prev
+            .iter()
+            .filter(|x| !next_set.contains(x.as_str()))
+            .cloned()
+            .collect();
+        (added, removed)
+    };
+
+    let (added_skills, removed_skills) = diff_lists(&prev_skills, candidate_skills);
+    let (added_rules, removed_rules) = diff_lists(&prev_rules, candidate_rules);
+    let (added_agents, removed_agents) = diff_lists(&prev_agents, candidate_agents);
+
+    Some(PluginUpdateDiff {
+        previous_version: prev_manifest.version,
+        next_version: candidate_manifest.version.clone(),
+        previous_commit_sha,
+        next_commit_sha,
+        added_mcp,
+        changed_mcp,
+        removed_mcp,
+        added_skills,
+        removed_skills,
+        added_rules,
+        removed_rules,
+        added_agents,
+        removed_agents,
+        hooks_added: !prev_hooks && candidate_hooks,
+        hooks_removed: prev_hooks && !candidate_hooks,
+    })
+}
+
+fn ensure_within_base(base: &Path, target: &Path) -> Result<(), String> {
+    let Ok(canon_base) = base.canonicalize() else {
+        return Ok(());
+    };
+    let Ok(canon_target) = target.canonicalize() else {
+        return Ok(());
+    };
+    if !canon_target.starts_with(&canon_base) {
+        return Err(coded(
+            ERR_PLUGIN_PATH_ESCAPE,
+            format!("Plugin subpath `{}` escapes source root.", target.display()),
+        ));
+    }
     Ok(())
+}
+
+/// Stage and inspect a candidate plugin bundle (local folder, Git repository, or `<plugin>@<source>`
+/// marketplace entry) WITHOUT installing files or starting MCP servers.
+///
+/// For Git sources, returns the exact `resolved_commit_sha` inspected so the caller can pass it
+/// back to [`fetch_pinned_with_sha`] and prevent TOCTOU branch swaps between review and install.
+#[allow(clippy::too_many_arguments)]
+pub async fn preview_install(
+    source: &str,
+    local_base: PathBuf,
+    within: Option<&str>,
+    into: &Path,
+    marketplace: Option<(&Path, &[PluginSourceEntry])>,
+    installed_settings: &BTreeMap<String, PluginConfig>,
+    cancel: &CancellationToken,
+) -> Result<PluginInstallPreview, String> {
+    let source_trimmed = source.trim();
+    if let Some(w) = within.filter(|p| !p.is_empty()) {
+        validate_relative_subpath(w)?;
+    }
+
+    let (effective_source, effective_local, effective_within, git_ref, pinned_sha) =
+        if parse_marketplace_spec(source_trimmed).is_some() {
+            let (home, configured) = marketplace.ok_or_else(|| {
+                coded(
+                    ERR_PLUGIN_SOURCE_NOT_FOUND,
+                    "Plugin marketplace cache is unavailable in this environment.",
+                )
+            })?;
+            let target = resolve_marketplace_spec(home, configured, source_trimmed)?;
+            let eff_within = within.filter(|p| !p.is_empty()).map(str::to_string).or(target.subpath);
+            let local = PathBuf::from(&target.install_source);
+            (
+                target.install_source,
+                local,
+                eff_within,
+                target.git_ref,
+                target.commit_sha,
+            )
+        } else {
+            (
+                source_trimmed.to_string(),
+                local_base,
+                within.filter(|p| !p.is_empty()).map(str::to_string),
+                None,
+                None,
+            )
+        };
+
+    if let Some(ref w) = effective_within {
+        validate_relative_subpath(w)?;
+    }
+
+    let sha_pinned = pinned_sha.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let fetched = match crate::skills::git_source(&effective_source) {
+        Some((url, parsed_branch, folder)) => {
+            if let Some(folder) = &folder {
+                validate_relative_subpath(folder)?;
+            }
+            let effective_branch = git_ref
+                .as_deref()
+                .map(str::trim)
+                .filter(|b| !b.is_empty())
+                .or(parsed_branch.as_deref());
+            let temp_holder = crate::fsutil::create_private_subdir("plugins-preview")
+                .map_err(|err| format!("Cannot create temporary directory for plugin preview: {err}"))?;
+            let repo_dir = temp_holder.join("repo");
+            let head_sha =
+                match clone_repo_pinned(&url, effective_branch, pinned_sha.as_deref(), &repo_dir, cancel).await {
+                    Ok(sha) => sha,
+                    Err(err) => {
+                        remove_tree(&temp_holder);
+                        return Err(err);
+                    }
+                };
+            Some((
+                temp_holder,
+                repo_dir,
+                folder,
+                effective_branch.map(str::to_string),
+                head_sha,
+            ))
+        }
+        None => None,
+    };
+
+    let (is_git, effective_git_ref, resolved_commit_sha, root_guard, from) = match &fetched {
+        Some((_, repo_dir, Some(folder), branch, sha)) => {
+            let base = repo_dir.join(folder);
+            let target = match &effective_within {
+                Some(sub) => base.join(sub),
+                None => base,
+            };
+            (true, branch.clone(), Some(sha.clone()), repo_dir.clone(), target)
+        }
+        Some((_, repo_dir, None, branch, sha)) => {
+            let target = match &effective_within {
+                Some(sub) => repo_dir.join(sub),
+                None => repo_dir.clone(),
+            };
+            (true, branch.clone(), Some(sha.clone()), repo_dir.clone(), target)
+        }
+        None => {
+            let target = match &effective_within {
+                Some(sub) => effective_local.join(sub),
+                None => effective_local.clone(),
+            };
+            (false, git_ref, None, effective_local, target)
+        }
+    };
+
+    let outcome = (|| -> Result<PluginInstallPreview, String> {
+        ensure_within_base(&root_guard, &from)?;
+        if !from.exists() {
+            return Err(coded(
+                ERR_PLUGIN_NOT_FOUND,
+                format!("{} does not exist.", from.display()),
+            ));
+        }
+        let manifest = match read_manifest(&from) {
+            Ok(m) => m,
+            Err(err) => {
+                let within_list = plugins_within(&from);
+                if !within_list.is_empty() {
+                    return Err(coded(
+                        ERR_PLUGIN_SUBFOLDERS,
+                        format!(
+                            "choices={} | No plugin.json at the top of {}. Plugins in subfolders: {}. Pass one as `path`.",
+                            within_list.join(","),
+                            from.display(),
+                            within_list.join(", ")
+                        ),
+                    ));
+                }
+                return Err(err);
+            }
+        };
+        let mcp_servers = inspect_bundle_mcp(&from, &manifest);
+        let (skills, rules, agents, prompts, has_hooks) = inspect_bundle_lists(&from, &manifest);
+        let existing_dir = into.join(&manifest.name);
+        let already_installed = existing_dir.exists();
+        let previous_sha = installed_settings
+            .get(&manifest.name)
+            .and_then(|c| c.installed_commit_sha.clone());
+        let diff = if already_installed {
+            compute_update_diff(
+                &existing_dir,
+                previous_sha,
+                &manifest,
+                &mcp_servers,
+                &skills,
+                &rules,
+                &agents,
+                has_hooks,
+                resolved_commit_sha.clone(),
+            )
+        } else {
+            None
+        };
+        Ok(PluginInstallPreview {
+            display_name: manifest.display_name.clone().unwrap_or_else(|| manifest.name.clone()),
+            name: manifest.name,
+            version: manifest.version,
+            description: manifest.description,
+            source: effective_source,
+            subpath: effective_within,
+            git_ref: effective_git_ref,
+            resolved_commit_sha,
+            sha_pinned,
+            is_git,
+            already_installed,
+            mcp_servers,
+            skills,
+            rules,
+            agents,
+            prompts,
+            has_hooks,
+            diff,
+        })
+    })();
+
+    if let Some((temp_holder, _, _, _, _)) = fetched {
+        remove_tree(&temp_holder);
+    }
+    outcome
+}
+
+/// Format a [`PluginInstallPreview`] into the multi-line approval card detail shown to the user.
+pub fn format_preview_for_approval(preview: &PluginInstallPreview, into_label: &str) -> String {
+    let sub_note = preview
+        .subpath
+        .as_deref()
+        .filter(|p| !p.is_empty())
+        .map(|p| format!("  ({p})"))
+        .unwrap_or_default();
+    let mut out = format!("{}{sub_note}\n→ {into_label}", preview.source);
+    let ver = preview.version.as_deref().map(|v| format!(" v{v}")).unwrap_or_default();
+    let display = if preview.display_name != preview.name {
+        format!(" ({})", preview.display_name)
+    } else {
+        String::new()
+    };
+    out.push_str(&format!("\nplugin: {}{ver}{display}", preview.name));
+    if preview.is_git {
+        let r#ref = preview.git_ref.as_deref().map(|r| format!(" @{r}")).unwrap_or_default();
+        let sha = preview
+            .resolved_commit_sha
+            .as_deref()
+            .map(|s| format!(" #{}", &s[..s.len().min(12)]))
+            .unwrap_or_default();
+        let pin_note = if preview.sha_pinned { "" } else { " [unpinned]" };
+        out.push_str(&format!("\ngit:{ref}{sha}{pin_note}"));
+    }
+    for srv in &preview.mcp_servers {
+        let disabled = if srv.disabled { " (disabled)" } else { "" };
+        out.push_str(&format!(
+            "\nmcp `{}` [{}]: {}{disabled}",
+            srv.name, srv.transport, srv.target
+        ));
+    }
+    if !preview.skills.is_empty() {
+        out.push_str(&format!("\nskills: {}", preview.skills.join(", ")));
+    }
+    if !preview.rules.is_empty() {
+        out.push_str(&format!("\nrules: {}", preview.rules.join(", ")));
+    }
+    if !preview.agents.is_empty() {
+        out.push_str(&format!("\nsubagents: {}", preview.agents.join(", ")));
+    }
+    if !preview.prompts.is_empty() {
+        out.push_str(&format!("\nprompts: {}", preview.prompts.join(", ")));
+    }
+    if preview.has_hooks {
+        out.push_str("\nhooks: hooks.json present");
+    }
+    if let Some(diff) = &preview.diff {
+        let v_from = diff.previous_version.as_deref().unwrap_or("?");
+        let v_to = diff.next_version.as_deref().unwrap_or("?");
+        out.push_str(&format!("\nupdate diff: {v_from} → {v_to}"));
+        if let (Some(old_sha), Some(new_sha)) = (&diff.previous_commit_sha, &diff.next_commit_sha)
+            && old_sha != new_sha
+        {
+            out.push_str(&format!(
+                " (#{} → #{})",
+                &old_sha[..old_sha.len().min(10)],
+                &new_sha[..new_sha.len().min(10)]
+            ));
+        }
+        for srv in &diff.added_mcp {
+            out.push_str(&format!("\n  +mcp `{}`: {}", srv.name, srv.target));
+        }
+        for srv in &diff.changed_mcp {
+            out.push_str(&format!("\n  ~mcp `{}`: {}", srv.name, srv.target));
+        }
+        for name in &diff.removed_mcp {
+            out.push_str(&format!("\n  -mcp `{name}`"));
+        }
+        if !diff.added_skills.is_empty() {
+            out.push_str(&format!("\n  +skills: {}", diff.added_skills.join(", ")));
+        }
+        if !diff.added_rules.is_empty() {
+            out.push_str(&format!("\n  +rules: {}", diff.added_rules.join(", ")));
+        }
+        if !diff.added_agents.is_empty() {
+            out.push_str(&format!("\n  +subagents: {}", diff.added_agents.join(", ")));
+        }
+        if diff.hooks_added {
+            out.push_str("\n  +hooks.json added");
+        }
+    }
+    out
 }
 
 /// Install a plugin into `into` from a local folder or Git repository URL.
@@ -2006,6 +2492,23 @@ pub async fn fetch_pinned(
     replace: bool,
     cancel: &CancellationToken,
 ) -> Result<(PluginManifest, PathBuf), String> {
+    let (manifest, path, _) =
+        fetch_pinned_with_sha(source, local, within, git_ref, commit_sha, into, replace, cancel).await?;
+    Ok((manifest, path))
+}
+
+/// Like [`fetch_pinned`], also returning the resolved Git commit SHA when installed from Git.
+#[allow(clippy::too_many_arguments)]
+pub async fn fetch_pinned_with_sha(
+    source: &str,
+    local: PathBuf,
+    within: Option<&str>,
+    git_ref: Option<&str>,
+    commit_sha: Option<&str>,
+    into: &Path,
+    replace: bool,
+    cancel: &CancellationToken,
+) -> Result<(PluginManifest, PathBuf, Option<String>), String> {
     if let Some(within) = within {
         validate_relative_subpath(within)?;
     }
@@ -2021,26 +2524,31 @@ pub async fn fetch_pinned(
             let temp_holder = crate::fsutil::create_private_subdir("plugins")
                 .map_err(|err| format!("Cannot create temporary directory for plugin download: {err}"))?;
             let repo_dir = temp_holder.join("repo");
-            if let Err(err) = clone_repo_pinned(&url, effective_branch, commit_sha, &repo_dir, cancel).await {
-                remove_tree(&temp_holder);
-                return Err(err);
-            }
-            Some((temp_holder, repo_dir, folder))
+            let head_sha = match clone_repo_pinned(&url, effective_branch, commit_sha, &repo_dir, cancel).await {
+                Ok(sha) => sha,
+                Err(err) => {
+                    remove_tree(&temp_holder);
+                    return Err(err);
+                }
+            };
+            Some((temp_holder, repo_dir, folder, head_sha))
         }
         None => None,
     };
 
-    let base = match &fetched {
-        Some((_, repo_dir, Some(folder))) => repo_dir.join(folder),
-        Some((_, repo_dir, None)) => repo_dir.clone(),
-        None => local,
+    let (root_guard, base, resolved_sha) = match &fetched {
+        Some((_, repo_dir, Some(folder), sha)) => (repo_dir.clone(), repo_dir.join(folder), Some(sha.clone())),
+        Some((_, repo_dir, None, sha)) => (repo_dir.clone(), repo_dir.clone(), Some(sha.clone())),
+        None => (local.clone(), local, None),
     };
     let from = match within.filter(|w| !w.is_empty()) {
         Some(sub) => base.join(sub),
         None => base,
     };
 
-    let outcome = if !from.exists() {
+    let outcome = if let Err(err) = ensure_within_base(&root_guard, &from) {
+        Err(err)
+    } else if !from.exists() {
         Err(coded(
             ERR_PLUGIN_NOT_FOUND,
             format!("{} does not exist.", from.display()),
@@ -2052,13 +2560,13 @@ pub async fn fetch_pinned(
             && cf.parent() == Some(ci.as_path())
         {
             // Installing from the exact destination directory is a safe no-op read when `replace` is true.
-            read_manifest(&from).map(|m| (m, from.clone()))
+            read_manifest(&from).map(|m| (m, from.clone(), resolved_sha))
         } else {
-            install(&from, into, replace)
+            install(&from, into, replace).map(|(m, p)| (m, p, resolved_sha))
         }
     };
 
-    if let Some((temp_holder, _, _)) = fetched {
+    if let Some((temp_holder, _, _, _)) = fetched {
         remove_tree(&temp_holder);
     }
     outcome
@@ -2216,6 +2724,7 @@ mod tests {
             PluginConfig {
                 enabled: Some(true),
                 env: BTreeMap::from([("CAD_URL".to_string(), "http://192.168.104.17:5080".to_string())]),
+                installed_commit_sha: None,
             },
         );
         let trusted = discover(Some(&home), Some(&ws), &settings);
@@ -2535,5 +3044,239 @@ mod tests {
         assert_eq!(view_v2.items[0].installed_version.as_deref(), Some("1.0.0"));
         assert_eq!(view_v2.items[0].version.as_deref(), Some("1.2.0"));
         assert!(view_v2.items[0].has_update);
+    }
+
+    #[tokio::test]
+    async fn rejects_traversal_subpaths_unsafe_urls_invalid_shas_and_symlinks() {
+        let cancel = CancellationToken::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let into = tmp.path().join("installed");
+
+        // 1. Path traversal / absolute / backslash / NUL subpaths.
+        for bad_sub in [
+            "../escape",
+            "plugins/../../escape",
+            "/etc/passwd",
+            r"plugins\..\escape",
+            r"\Windows\System32",
+            "plugins\0evil",
+        ] {
+            let err = validate_relative_subpath(bad_sub).unwrap_err();
+            assert!(
+                err.contains(ERR_PLUGIN_PATH_ESCAPE),
+                "expected ERR_PLUGIN_PATH_ESCAPE for {bad_sub:?}, got: {err}"
+            );
+        }
+
+        // 2. `-`-prefixed URLs, plaintext http://, `-`-prefixed branches, invalid SHAs.
+        let repo_dest = tmp.path().join("clone");
+        for bad_url in [
+            "--upload-pack=touch /tmp/pwn",
+            "-o",
+            "http://evil.example/plugin.git",
+            "https://evil.example/repo\n.git",
+            "",
+        ] {
+            let err = clone_repo_pinned(bad_url, None, None, &repo_dest, &cancel)
+                .await
+                .unwrap_err();
+            assert!(
+                err.contains(ERR_PLUGIN_INVALID_SOURCE),
+                "expected ERR_PLUGIN_INVALID_SOURCE for {bad_url:?}, got: {err}"
+            );
+        }
+        for bad_branch in ["--orphan", "-v", "main\nfoo", ""] {
+            let err = clone_repo_pinned(
+                "https://example.com/repo.git",
+                Some(bad_branch),
+                None,
+                &repo_dest,
+                &cancel,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                err.contains(ERR_PLUGIN_INVALID_SOURCE),
+                "expected ERR_PLUGIN_INVALID_SOURCE for branch {bad_branch:?}, got: {err}"
+            );
+        }
+        for bad_sha in ["not-a-hex-sha", "abc123", "zzzzzzzz", &"a".repeat(65)] {
+            let err = clone_repo_pinned("https://example.com/repo.git", None, Some(bad_sha), &repo_dest, &cancel)
+                .await
+                .unwrap_err();
+            assert!(
+                err.contains(ERR_PLUGIN_INVALID_SOURCE),
+                "expected ERR_PLUGIN_INVALID_SOURCE for sha {bad_sha:?}, got: {err}"
+            );
+        }
+
+        // 3. Symlink safety: symlinks inside bundle are skipped on install, symlinked subpath escape is blocked,
+        //    and `remove_tree` never mutates permissions on symlink targets outside the tree.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+
+            let outside = tmp.path().join("outside_secret.txt");
+            std::fs::write(&outside, "secret-data").unwrap();
+            std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+            let bundle = tmp.path().join("bundle-with-symlink");
+            write_sample_plugin(&bundle, "sym-safe", false);
+            symlink(&outside, bundle.join("leak.txt")).unwrap();
+
+            let (_, dest) = install(&bundle, &into, false).unwrap();
+            assert!(
+                !dest.join("leak.txt").exists(),
+                "install must skip symlinks inside plugin bundles"
+            );
+
+            // Symlinked subfolder escaping source root must fail preview_install and fetch_pinned.
+            let outside_plugin = tmp.path().join("outside-plugin");
+            write_sample_plugin(&outside_plugin, "escaped-plugin", false);
+            let container = tmp.path().join("container");
+            std::fs::create_dir_all(&container).unwrap();
+            symlink(&outside_plugin, container.join("escape-link")).unwrap();
+
+            let preview_err = preview_install(
+                &container.to_string_lossy(),
+                container.clone(),
+                Some("escape-link"),
+                &into,
+                None,
+                &BTreeMap::new(),
+                &cancel,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                preview_err.contains(ERR_PLUGIN_PATH_ESCAPE),
+                "expected ERR_PLUGIN_PATH_ESCAPE, got: {preview_err}"
+            );
+
+            let fetch_err = fetch_pinned(
+                &container.to_string_lossy(),
+                container.clone(),
+                Some("escape-link"),
+                None,
+                None,
+                &into,
+                false,
+                &cancel,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                fetch_err.contains(ERR_PLUGIN_PATH_ESCAPE),
+                "expected ERR_PLUGIN_PATH_ESCAPE, got: {fetch_err}"
+            );
+
+            // `remove_tree` must NOT chmod the read-only external file pointed to by a symlink.
+            let tree = tmp.path().join("to-remove");
+            std::fs::create_dir_all(&tree).unwrap();
+            symlink(&outside, tree.join("link-to-readonly")).unwrap();
+            remove_tree(&tree);
+            assert!(!tree.exists());
+            let mode = std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777;
+            assert_eq!(
+                mode, 0o444,
+                "remove_tree unexpectedly modified symlink target permissions"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn preview_install_lists_mcp_commands_and_computes_update_diff() {
+        let cancel = CancellationToken::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let into = tmp.path().join("installed");
+        let v1_dir = tmp.path().join("v1");
+        let v2_dir = tmp.path().join("v2");
+
+        write_sample_plugin(&v1_dir, "audit-pack", false);
+        std::fs::write(
+            v1_dir.join("plugin.json"),
+            r#"{"name":"audit-pack","displayName":"Audit Pack","version":"1.0.0","description":"v1"}"#,
+        )
+        .unwrap();
+
+        // Preview before first install: shows MCP command, no diff.
+        let p1 = preview_install(
+            &v1_dir.to_string_lossy(),
+            v1_dir.clone(),
+            None,
+            &into,
+            None,
+            &BTreeMap::new(),
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert!(!p1.already_installed);
+        assert!(p1.diff.is_none());
+        assert_eq!(p1.mcp_servers.len(), 2);
+        let cad = p1.mcp_servers.iter().find(|s| s.name == "cad-mcp").unwrap();
+        assert!(cad.target.contains("python"));
+        assert!(!cad.disabled);
+        let disabled = p1.mcp_servers.iter().find(|s| s.name == "cad-disabled").unwrap();
+        assert!(disabled.disabled);
+        let approval_text = format_preview_for_approval(&p1, "~/.odg/plugins");
+        assert!(
+            approval_text.contains("mcp `cad-mcp` [stdio]: python"),
+            "{approval_text}"
+        );
+
+        // Install v1.
+        install(&v1_dir, &into, false).unwrap();
+
+        // Build v2 with a changed MCP command, a new MCP server, a new skill, and hooks.json.
+        write_sample_plugin(&v2_dir, "audit-pack", false);
+        std::fs::write(
+            v2_dir.join("plugin.json"),
+            r#"{"name":"audit-pack","displayName":"Audit Pack","version":"2.0.0","description":"v2"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            v2_dir.join("mcp_config.json"),
+            r#"{"mcpServers":{"cad-mcp":{"command":"node","args":["${PLUGIN_DIR}/server.js"]},"extra-mcp":{"url":"https://mcp.example.com/sse"}}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(v2_dir.join("skills/new-skill")).unwrap();
+        std::fs::write(
+            v2_dir.join("skills/new-skill/SKILL.md"),
+            "---\nname: new-skill\ndescription: New skill\n---\nBody",
+        )
+        .unwrap();
+        std::fs::write(v2_dir.join("hooks.json"), "{}").unwrap();
+
+        let p2 = preview_install(
+            &v2_dir.to_string_lossy(),
+            v2_dir.clone(),
+            None,
+            &into,
+            None,
+            &BTreeMap::new(),
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert!(p2.already_installed);
+        assert!(p2.has_hooks);
+        let diff = p2.diff.as_ref().expect("update diff must be present");
+        assert_eq!(diff.previous_version.as_deref(), Some("1.0.0"));
+        assert_eq!(diff.next_version.as_deref(), Some("2.0.0"));
+        assert_eq!(diff.added_mcp.len(), 1);
+        assert_eq!(diff.added_mcp[0].name, "extra-mcp");
+        assert_eq!(diff.changed_mcp.len(), 1);
+        assert_eq!(diff.changed_mcp[0].name, "cad-mcp");
+        assert!(diff.changed_mcp[0].target.contains("node"));
+        assert_eq!(diff.removed_mcp, vec!["cad-disabled".to_string()]);
+        assert_eq!(diff.added_skills, vec!["new-skill".to_string()]);
+        assert!(diff.hooks_added);
+
+        let diff_text = format_preview_for_approval(&p2, "~/.odg/plugins");
+        assert!(diff_text.contains("update diff: 1.0.0 → 2.0.0"), "{diff_text}");
+        assert!(diff_text.contains("+mcp `extra-mcp`"), "{diff_text}");
+        assert!(diff_text.contains("~mcp `cad-mcp`"), "{diff_text}");
+        assert!(diff_text.contains("+hooks.json added"), "{diff_text}");
     }
 }

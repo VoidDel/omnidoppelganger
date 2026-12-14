@@ -69,6 +69,9 @@ fn shell_command_strips_provider_api_keys_from_child_env() {
         std::env::set_var("OPENAI_API_KEY", "sk-test-secret-openai");
         std::env::set_var("ANTHROPIC_API_KEY", "sk-ant-test-secret");
         std::env::set_var("GEMINI_API_KEY", "ai-gemini-test-secret");
+        std::env::set_var("ZHIPUAI_API_KEY", "zp-zhipuai-test-secret");
+        std::env::set_var("MAGPIE_API_KEY", "mg-magpie-test-secret");
+        std::env::set_var("CPA_API_KEY", "cpa-proxy-test-secret");
         std::env::set_var("ODG_BENIGN_TEST_VAR", "keep-this-benign-value");
     }
 
@@ -115,11 +118,21 @@ fn shell_command_strips_provider_api_keys_from_child_env() {
         std::env::remove_var("OPENAI_API_KEY");
         std::env::remove_var("ANTHROPIC_API_KEY");
         std::env::remove_var("GEMINI_API_KEY");
+        std::env::remove_var("ZHIPUAI_API_KEY");
+        std::env::remove_var("MAGPIE_API_KEY");
+        std::env::remove_var("CPA_API_KEY");
         std::env::remove_var("ODG_BENIGN_TEST_VAR");
     }
 
     assert!(!ran.is_error, "{}", ran.content);
-    for secret in ["sk-test-secret-openai", "sk-ant-test-secret", "ai-gemini-test-secret"] {
+    for secret in [
+        "sk-test-secret-openai",
+        "sk-ant-test-secret",
+        "ai-gemini-test-secret",
+        "zp-zhipuai-test-secret",
+        "mg-magpie-test-secret",
+        "cpa-proxy-test-secret",
+    ] {
         assert!(!ran.content.contains(secret), "run_command leaked {secret}");
         assert!(!inline.output.contains(secret), "run_inline_shell leaked {secret}");
     }
@@ -133,6 +146,14 @@ fn shell_command_strips_provider_api_keys_from_child_env() {
         "benign env var missing in inline shell: {}",
         inline.output
     );
-    assert!(odg_core::tools::SENSITIVE_ENV_VARS.contains(&"OPENAI_API_KEY"));
+    for provider in odg_core::providers::PROVIDERS {
+        if let Some(key_env) = provider.key_env {
+            assert!(
+                odg_core::tools::SENSITIVE_ENV_VARS.contains(&key_env),
+                "provider `{}` key_env `{key_env}` must be in SENSITIVE_ENV_VARS",
+                provider.id
+            );
+        }
+    }
     assert!(odg_core::tools::SENSITIVE_ENV_VARS.contains(&"SILICONFLOW_API_KEY"));
 }

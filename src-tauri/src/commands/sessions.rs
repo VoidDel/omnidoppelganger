@@ -439,7 +439,7 @@ pub async fn set_effort(app: State<'_, App>, id: String, effort: String) -> Resu
 pub async fn set_mode(app: State<'_, App>, id: String, mode: Mode) -> Result<SessionItem, String> {
     let core = app.0.clone();
     let session = core.live(&id).await?;
-    session.set_mode(mode);
+    session.set_mode(mode)?;
     tokio::task::spawn_blocking(move || core.item(session.summary(), session.status()))
         .await
         .map_err(|error| error.to_string())

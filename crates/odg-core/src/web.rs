@@ -184,7 +184,7 @@ fn advice(status: u16) -> &'static str {
 
 /// Whether `ip` is loopback, private, link-local / cloud metadata, unique-local, unspecified,
 /// CGNAT (`100.64.0.0/10`), multicast, reserved, or an IPv6 wrapper around such an IPv4 address.
-fn is_non_global_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_non_global_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let octets = v4.octets();
@@ -234,14 +234,14 @@ fn validate_resolved_addrs(host: &str, addrs: Vec<SocketAddr>, allow_local: bool
     Ok(addrs)
 }
 
-struct SafeDnsResolver {
+pub(crate) struct SafeDnsResolver {
     allow_local: bool,
     #[cfg(test)]
     override_addrs: Option<Vec<SocketAddr>>,
 }
 
 impl SafeDnsResolver {
-    fn new(allow_local: bool) -> Self {
+    pub(crate) fn new(allow_local: bool) -> Self {
         Self {
             allow_local,
             #[cfg(test)]
@@ -286,7 +286,7 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
 /// Whether `target` stays on the same HTTP(S) host and effective port as `origin` without
 /// downgrading `https` to `http` or embedding credentials, so a redirect cannot quietly cross
 /// to another site, downgrade TLS, or jump to a local port without asking the user.
-fn same_origin_host(origin: &reqwest::Url, target: &reqwest::Url) -> bool {
+pub(crate) fn same_origin_host(origin: &reqwest::Url, target: &reqwest::Url) -> bool {
     let scheme_ok = origin.scheme() == target.scheme()
         || (origin.scheme() == "http"
             && target.scheme() == "https"

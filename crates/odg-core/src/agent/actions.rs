@@ -270,9 +270,15 @@ impl<L: Llm> Inner<L> {
                 let state = self.state.lock_unpoisoned();
                 (state.mode, state.grants.clone())
             };
+            // Never let a subagent inherit `Mode::Bypass` unless it is backed by a worktree.
+            let effective_mode = if mode == Mode::Bypass && child.inner.worktree.is_none() {
+                Mode::Auto
+            } else {
+                mode
+            };
             {
                 let mut state = child.inner.state.lock_unpoisoned();
-                state.mode = mode;
+                state.mode = effective_mode;
                 state.grants = grants;
             }
             *child.inner.team.lock_unpoisoned() = Some(std::sync::Arc::new(member));

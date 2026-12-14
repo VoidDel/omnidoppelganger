@@ -1760,6 +1760,25 @@ async fn untrusted_workspace_detects_claude_mcp_codex_cursor_configs_and_isolate
     assert!(!opencode_anth.contains(&"OPENCODE_API_KEY"));
     assert!(opencode_anth.contains(&"OPENAI_API_KEY"));
     assert!(opencode_anth.contains(&"DEEPSEEK_API_KEY"));
+
+    // Every provider key_env declared in `providers::PROVIDERS` must be covered by `ALL_PROVIDER_KEY_ENVS`.
+    for p in crate::providers::PROVIDERS {
+        if let Some(env_key) = p.key_env {
+            assert!(
+                ALL_PROVIDER_KEY_ENVS.contains(&env_key),
+                "provider `{}` key_env `{env_key}` missing from cli_agents::ALL_PROVIDER_KEY_ENVS",
+                p.id
+            );
+            assert!(
+                crate::tools::SENSITIVE_ENV_VARS.contains(&env_key),
+                "provider `{}` key_env `{env_key}` missing from tools::SENSITIVE_ENV_VARS",
+                p.id
+            );
+        }
+    }
+    assert!(codex_scrubbed.contains(&"ZHIPUAI_API_KEY"));
+    assert!(codex_scrubbed.contains(&"MAGPIE_API_KEY"));
+    assert!(codex_scrubbed.contains(&"CPA_API_KEY"));
 }
 
 #[tokio::test]

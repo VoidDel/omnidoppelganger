@@ -334,13 +334,16 @@ impl<L: Llm> Session<L> {
     ) -> std::io::Result<Self> {
         log.repair_tail()?;
         let (workspace, provider, model) = log.header();
-        let mode = summarize(log.events()).mode;
+        let worktree = crate::session::worktree(log.events()).cloned();
+        let mode = match summarize(log.events()).mode {
+            Mode::Bypass if worktree.is_none() => Mode::Auto,
+            other => other,
+        };
         let snapshots = log.path().with_file_name("snapshots");
         let parent = crate::session::parent(log.events()).map(str::to_string);
         let aside = crate::session::aside(log.events()).map(str::to_string);
         // A side conversation only looks: the main agent is at work on the same files.
         let read_only = read_only || aside.is_some();
-        let worktree = crate::session::worktree(log.events()).cloned();
         let granted_in = worktree
             .as_ref()
             .map_or_else(|| workspace.clone(), |worktree| PathBuf::from(&worktree.origin));
@@ -599,8 +602,15 @@ impl<L: Llm> Session<L> {
 
     /// Switch modes. The next tool call is decided by the new mode, and the
     /// next message records it, which is when the model learns of plan mode.
-    pub fn set_mode(&self, mode: Mode) {
+    ///
+    /// [`Mode::Bypass`] is strictly bound to isolated Git worktree sessions and
+    /// rejected on plain workspace or side-conversation sessions.
+    pub fn set_mode(&self, mode: Mode) -> Result<(), String> {
+        if mode == Mode::Bypass && (self.inner.worktree.is_none() || self.inner.aside.is_some()) {
+            return Err("Bypass mode requires an isolated Git worktree session.".to_string());
+        }
         self.inner.state.lock_unpoisoned().mode = mode;
+        Ok(())
     }
 
     /// Give the agent a message. When idle it starts a turn; during a turn the
@@ -1285,7 +1295,9 @@ impl<L: Llm> Inner<L> {
             vision: providers::vision(&self.provider(), &self.model()),
             lsp: self.lsp.clone(),
             can_install_lsp: self.parent.is_none() && self.aside.is_none() && !self.read_only && !self.chatting,
-            memory_root: self.memory_root(),
+            memory_root: (!self.read_only && self.parent.is_none() && self.aside.is_none())
+                .then(|| self.memory_root())
+                .flatten(),
             user_plugins: self.user_plugins_dir(),
             plugin_sources,
             enable_plugin: self.plugin_enabler.lock_unpoisoned().clone(),
@@ -1368,6 +1380,8 @@ impl<L: Llm> Inner<L> {
                 | "language_server"
                 | "document_runtime"
                 | "deliver_files"
+                | "save_memory"
+                | "delete_memory"
         )
     }
 
@@ -1396,6 +1410,8 @@ impl<L: Llm> Inner<L> {
                     | "command_input"
                     | "command_output"
                     | "stop_command"
+                    | "save_memory"
+                    | "delete_memory"
             )
     }
 
@@ -1962,7 +1978,7 @@ impl<L: Llm> Inner<L> {
             // A plan presented in plan mode ends the turn once this message's calls are done.
             let mut presented = false;
             for (index, (id, name, input)) in calls.iter().enumerate() {
-                let (id, name, input) = (id.clone(), name.clone(), input.clone());
+                let (id, name, mut input) = (id.clone(), name.clone(), input.clone());
                 if ran_early.contains(&id) {
                     continue;
                 }
@@ -2034,22 +2050,58 @@ impl<L: Llm> Inner<L> {
                     detail,
                     ..
                 } = &mut verdict
-                    && let Some(snap) = self.plugins.lock_unpoisoned().clone().and_then(|src| src())
                 {
-                    let source = input["source"].as_str().unwrap_or_default();
-                    let within = input["path"].as_str().map(str::trim).filter(|p| !p.is_empty());
-                    let into = if input["scope"] == "project" {
+                    if let Some(obj) = input.as_object_mut() {
+                        obj.remove("_approved_commit_sha");
+                    }
+                    let source = input["source"].as_str().unwrap_or_default().to_string();
+                    let within = input["path"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty())
+                        .map(str::to_string);
+                    let project_scope = input["scope"] == "project";
+                    let into_label = if project_scope {
                         ".odg/plugins"
                     } else {
                         "~/.odg/plugins"
                     };
-                    *detail = crate::plugins::approval_detail_with_sources(
-                        &self.workspace,
-                        source,
-                        within,
-                        into,
-                        Some((&snap.home, &snap.sources)),
-                    );
+                    let snap = self.plugins.lock_unpoisoned().clone().and_then(|src| src());
+                    let into_dir = if project_scope {
+                        self.workspace.join(".odg").join("plugins")
+                    } else {
+                        snap.as_ref()
+                            .map(|s| crate::plugins::user_plugins_dir(&s.home))
+                            .unwrap_or_else(|| self.workspace.join(".odg").join("plugins"))
+                    };
+                    let local_base = crate::tools::resolve(&self.workspace, &source);
+                    let empty_settings = std::collections::BTreeMap::new();
+                    let settings_ref = snap.as_ref().map_or(&empty_settings, |s| &s.settings);
+                    let market_ref = snap.as_ref().map(|s| (s.home.as_path(), s.sources.as_slice()));
+                    match crate::plugins::preview_install(
+                        &source,
+                        local_base,
+                        within.as_deref(),
+                        &into_dir,
+                        market_ref,
+                        settings_ref,
+                        cancel,
+                    )
+                    .await
+                    {
+                        Ok(preview) => {
+                            *detail = crate::plugins::format_preview_for_approval(&preview, into_label);
+                            if let Some(sha) = preview.resolved_commit_sha
+                                && let Some(obj) = input.as_object_mut()
+                            {
+                                obj.insert("_approved_commit_sha".to_string(), Value::String(sha));
+                            }
+                        }
+                        Err(err) => {
+                            self.tool_result(&id, &name, err, true, Value::Null)?;
+                            continue;
+                        }
+                    }
                 }
                 if let Verdict::Refuse(message) = verdict {
                     self.tool_result(&id, &name, message.to_string(), true, json!({ "refused": true }))?;

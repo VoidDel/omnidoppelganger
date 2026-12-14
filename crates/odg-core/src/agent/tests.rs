@@ -93,14 +93,28 @@ fn fixture_started_by(llm: Arc<ScriptedLlm>, schedule: Option<&str>) -> Fixture 
 
 /// The same, with the command sandbox switched on when `sandbox`.
 fn fixture_with(llm: Arc<ScriptedLlm>, schedule: Option<&str>, sandbox: bool) -> Fixture {
+    fixture_with_worktree(llm, schedule, sandbox, false)
+}
+
+/// A session backed by an isolated Git worktree record, eligible for `Mode::Bypass`.
+fn fixture_worktree(llm: Arc<ScriptedLlm>) -> Fixture {
+    fixture_with_worktree(llm, None, false, true)
+}
+
+fn fixture_with_worktree(llm: Arc<ScriptedLlm>, schedule: Option<&str>, sandbox: bool, has_worktree: bool) -> Fixture {
     let home = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
+    let worktree = has_worktree.then(|| crate::events::Worktree {
+        origin: workspace.path().to_string_lossy().into_owned(),
+        checkout: workspace.path().to_string_lossy().into_owned(),
+        branch: "odg/test".into(),
+    });
     let new = NewSession {
         workspace: workspace.path(),
         provider: "anthropic",
         model: "scripted",
         parent: None,
-        worktree: None,
+        worktree,
         schedule,
         aside: None,
     };
@@ -241,7 +255,7 @@ async fn with_the_sandbox_on_commands_run_confined_and_leaving_it_asks() {
     ];
     let mut fixture = fixture_with(ScriptedLlm::new(script, None), None, true);
     // Auto mode runs `ls` without asking. The same command asking to leave the sandbox is the user's to decide.
-    fixture.session.set_mode(Mode::Auto);
+    fixture.session.set_mode(Mode::Auto).unwrap();
     fixture.session.send("list the files".into());
     assert_eq!(fixture.approval().await, "t2");
     fixture.session.resolve_approval("t2", Decision::AllowOnce);
@@ -296,7 +310,7 @@ async fn in_auto_mode_the_guardian_lets_a_command_run_without_asking() {
     let script = vec![writes(), says("ALLOW\n只写一个测试文件。"), says("done")];
     let mut fixture = fixture(ScriptedLlm::new(script, None));
     *fixture.guard.lock().unwrap() = (Some("guard-model".into()), None);
-    fixture.session.set_mode(Mode::Auto);
+    fixture.session.set_mode(Mode::Auto).unwrap();
     fixture.session.send("write hi to out.txt".into());
     fixture.idle().await;
     assert!(!fixture.kinds().contains(&"approval/requested".to_string()));
@@ -345,7 +359,7 @@ async fn a_guardian_that_answers_in_chinese_still_lets_the_command_run() {
     let script = vec![writes(), says("允许\n只写一个测试文件。"), says("done")];
     let mut fixture = fixture(ScriptedLlm::new(script, None));
     *fixture.guard.lock().unwrap() = (Some("guard-model".into()), None);
-    fixture.session.set_mode(Mode::Auto);
+    fixture.session.set_mode(Mode::Auto).unwrap();
     fixture.session.send("write hi to out.txt".into());
     fixture.idle().await;
     assert!(!fixture.kinds().contains(&"approval/requested".to_string()));
@@ -373,7 +387,7 @@ async fn what_the_guardian_will_not_pass_goes_to_the_user_and_is_declined_in_tim
     let script = vec![writes(), says("ASK\n要写文件，先问问。"), says("ok, without it")];
     let mut fixture = fixture(ScriptedLlm::new(script, None));
     *fixture.guard.lock().unwrap() = (Some("guard-model".into()), Some(Duration::from_millis(300)));
-    fixture.session.set_mode(Mode::Auto);
+    fixture.session.set_mode(Mode::Auto).unwrap();
     fixture.session.send("write hi to out.txt".into());
     fixture.approval().await;
     fixture.idle().await;
@@ -498,7 +512,7 @@ async fn questions_left_to_the_agent_or_unanswered_in_time_let_it_decide() {
     // In auto mode nobody may be there: the questions wait a while, then the agent decides.
     let mut auto = self::fixture(ScriptedLlm::new(vec![asks(), says("没人答，我选了方案一。")], None));
     *auto.guard.lock().unwrap() = (None, Some(Duration::from_millis(300)));
-    auto.session.set_mode(Mode::Auto);
+    auto.session.set_mode(Mode::Auto).unwrap();
     auto.session.send("改一下解析器".into());
     let (_, _, expires_at) = question(&mut auto).await;
     assert!(expires_at.is_some());
@@ -836,17 +850,17 @@ async fn the_mode_decides_what_asks_and_each_message_records_it() {
     ));
 
     // Plan: the edit is refused without asking, and the model is told plan mode is on.
-    fixture.session.set_mode(Mode::Plan);
+    fixture.session.set_mode(Mode::Plan).unwrap();
     fixture.session.send("plan it".into());
     fixture.idle().await;
     // Manual: the same edit waits for the user, who declines.
-    fixture.session.set_mode(Mode::Manual);
+    fixture.session.set_mode(Mode::Manual).unwrap();
     fixture.session.send("do it".into());
     let asked = fixture.approval().await;
     assert!(fixture.session.resolve_approval(&asked, Decision::Deny));
     fixture.idle().await;
     // Auto: a command that passes the safety check runs without asking.
-    fixture.session.set_mode(Mode::Auto);
+    fixture.session.set_mode(Mode::Auto).unwrap();
     fixture.session.send("check".into());
     fixture.idle().await;
 
@@ -1267,7 +1281,7 @@ async fn an_mcp_servers_tools_join_the_request_and_ask_before_each_call() {
     )
     .unwrap();
     // Edit mode lets workspace edits through, while a server's tool asks first.
-    session.set_mode(Mode::Edit);
+    session.set_mode(Mode::Edit).unwrap();
     let mut fixture = Fixture {
         _home: home,
         limits: Arc::default(),
@@ -1378,7 +1392,7 @@ async fn auto_mode_allows_added_mcp_tools_and_resources_while_asking_for_add_mcp
         tokio::runtime::Handle::current(),
     )
     .unwrap();
-    session.set_mode(Mode::Auto);
+    session.set_mode(Mode::Auto).unwrap();
     let mut fixture = Fixture {
         _home: home,
         limits: Arc::default(),
@@ -1938,7 +1952,7 @@ async fn a_plan_presented_in_plan_mode_ends_the_turn_with_it() {
     let plan = json!({ "title": "Faster parser", "plan": "1. Cache the tokens in `lexer.rs`.\n2. Run `cargo test`." });
     // One reply only: asking the model again after the plan would find the script empty.
     let mut fixture = fixture(ScriptedLlm::new(vec![calls(&[("p1", "present_plan", plan)])], None));
-    fixture.session.set_mode(Mode::Plan);
+    fixture.session.set_mode(Mode::Plan).unwrap();
     fixture.session.send("plan a faster parser".into());
     fixture.idle().await;
     assert_eq!(fixture.llm.requests.lock().unwrap().len(), 1);
@@ -1990,7 +2004,7 @@ async fn outside_plan_mode_a_plan_is_not_presented_and_the_turn_goes_on() {
         ],
         None,
     ));
-    planning.session.set_mode(Mode::Plan);
+    planning.session.set_mode(Mode::Plan).unwrap();
     planning.session.send("plan it".into());
     planning.idle().await;
     let (_, failed, told) = planning.results().remove(0);
@@ -2411,7 +2425,7 @@ async fn delegates_tasks_to_subagents_and_hands_back_their_reports() {
         says("Both are fine."),
     ];
     let fixture = fixture(ScriptedLlm::new(script, None));
-    fixture.session.set_mode(Mode::Auto);
+    fixture.session.set_mode(Mode::Auto).unwrap();
     fixture.session.send("look at both".into());
     fixture.session.wait_idle().await;
 
@@ -2686,8 +2700,9 @@ async fn a_side_conversation_is_read_only_and_briefed_on_the_main_session_before
     let briefing = Arc::new(Mutex::new("[Briefing] fixing the lexer".to_string()));
     let read = briefing.clone();
     session.set_brief_source(Arc::new(move || Some(read.lock().unwrap().clone())));
-    // Even in bypass mode a side conversation only looks.
-    session.set_mode(Mode::Bypass);
+    // Side conversations cannot enter Bypass mode and stay strictly read-only in Auto mode too.
+    assert!(session.set_mode(Mode::Bypass).is_err());
+    session.set_mode(Mode::Auto).unwrap();
 
     session.send("what is it doing?".into());
     session.wait_idle().await;
@@ -2906,7 +2921,7 @@ async fn read_only_subagent_omits_write_tools_and_refuses_mutations_even_in_bypa
     )
     .unwrap();
     // Even with Bypass enabled on the parent worktree session, the read_only subagent stays strictly read-only.
-    session.set_mode(Mode::Bypass);
+    session.set_mode(Mode::Bypass).unwrap();
     session.send("analyze".into());
     session.wait_idle().await;
 
@@ -3233,7 +3248,7 @@ async fn cancelling_while_waiting_for_approval_or_question_clears_pending_and_em
         None,
     );
     let mut fixture = fixture(llm);
-    fixture.session.set_mode(Mode::Manual);
+    fixture.session.set_mode(Mode::Manual).unwrap();
 
     // Part 1: Cancel while waiting on ApprovalRequested.
     fixture.session.send("run command".into());
@@ -3425,7 +3440,7 @@ async fn parallel_reads_behind_multiple_approvals_run_once_without_duplicate_too
     std::fs::write(fixture.workspace.path().join("a.txt"), "alpha\n").unwrap();
     std::fs::write(fixture.workspace.path().join("b.txt"), "beta\n").unwrap();
     // Manual mode requires approval for both `run_command` calls while `read_file` runs early.
-    fixture.session.set_mode(Mode::Manual);
+    fixture.session.set_mode(Mode::Manual).unwrap();
 
     fixture.session.send("run and read".into());
     let first = fixture.approval().await;
@@ -3510,8 +3525,21 @@ async fn zhipu_search_quota_1113_falls_back_to_provider_search() {
     );
     let workspace = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
+    let worktree = crate::events::Worktree {
+        origin: workspace.path().to_string_lossy().into_owned(),
+        checkout: workspace.path().to_string_lossy().into_owned(),
+        branch: "odg/test".into(),
+    };
     let log = SessionStore::new(home.path())
-        .create(workspace.path(), "anthropic", "scripted")
+        .create_with(NewSession {
+            workspace: workspace.path(),
+            provider: "anthropic",
+            model: "scripted",
+            parent: None,
+            worktree: Some(worktree),
+            schedule: None,
+            aside: None,
+        })
         .unwrap();
     let (sender, events) = unbounded_channel();
     let tuning = Arc::new(|_: &str, _: &str| Tuning {
@@ -3549,7 +3577,7 @@ async fn zhipu_search_quota_1113_falls_back_to_provider_search() {
         tokio::runtime::Handle::current(),
     )
     .unwrap();
-    session.set_mode(Mode::Bypass);
+    session.set_mode(Mode::Bypass).unwrap();
     let mut fixture = Fixture {
         _home: home,
         limits: Arc::default(),
@@ -3594,7 +3622,7 @@ async fn zhipu_search_quota_1113_falls_back_to_provider_search() {
 async fn install_plugin_asks_even_in_bypass_and_activates_rules_skills_and_named_subagent() {
     let ext_holder = tempfile::tempdir().unwrap();
     let ext_plugin = ext_holder.path().join("ext-plugin");
-    let mut fixture = fixture(ScriptedLlm::new(
+    let mut fixture = fixture_worktree(ScriptedLlm::new(
         vec![
             calls(&[(
                 "p1",
@@ -3675,7 +3703,7 @@ async fn install_plugin_asks_even_in_bypass_and_activates_rules_skills_and_named
             .or_default()
             .enabled = Some(true);
     }));
-    fixture.session.set_mode(Mode::Bypass);
+    fixture.session.set_mode(Mode::Bypass).unwrap();
     fixture
         .session
         .send("Install the CAD plugin and build station 01.".into());
@@ -3781,7 +3809,7 @@ async fn agent_loads_builtin_plugin_authoring_skill_scaffolds_bundle_and_install
             sources: Vec::new(),
         })
     }));
-    fixture.session.set_mode(Mode::Auto);
+    fixture.session.set_mode(Mode::Auto).unwrap();
     fixture
         .session
         .send("Create a team-lint-suite plugin with a lint rule and install it.".into());
@@ -3831,7 +3859,7 @@ async fn team_routes_nested_requests_and_limits_delegation_to_authorized_leads()
             ..
         }
     ));
-    let f = fixture(ScriptedLlm::new(
+    let f = fixture_worktree(ScriptedLlm::new(
         vec![
             calls(&[("d1", "delegate", input)]),
             delegates("d2", &[("worker", "inspect")]),
@@ -3841,7 +3869,7 @@ async fn team_routes_nested_requests_and_limits_delegation_to_authorized_leads()
         ],
         None,
     ));
-    f.session.set_mode(Mode::Bypass);
+    f.session.set_mode(Mode::Bypass).unwrap();
     f.session.send("coordinate".into());
     f.session.wait_idle().await;
     let lead = f.session.children().pop().unwrap();
@@ -3863,7 +3891,7 @@ async fn team_routes_nested_requests_and_limits_delegation_to_authorized_leads()
 
 #[tokio::test]
 async fn team_invalid_tasks_do_not_silently_use_parent_permissions_or_files() {
-    let f = fixture(ScriptedLlm::new(
+    let f = fixture_worktree(ScriptedLlm::new(
         vec![
             calls(&[(
                 "bad",
@@ -3878,7 +3906,7 @@ async fn team_invalid_tasks_do_not_silently_use_parent_permissions_or_files() {
         ],
         None,
     ));
-    f.session.set_mode(Mode::Bypass);
+    f.session.set_mode(Mode::Bypass).unwrap();
     f.session.send("try".into());
     f.session.wait_idle().await;
     assert!(f.session.children().is_empty());
@@ -3922,4 +3950,201 @@ async fn team_message_tool_delivers_to_peer_model_and_expires_after_the_turn() {
     assert!(ui.results()[0].2.contains("api"));
     assert!(!api.results()[0].1);
     assert!(ui.session.inner.team.lock().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn read_only_subagent_aside_and_plan_mode_cannot_modify_cross_session_memory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mem_dir = tmp.path().join("memory");
+    std::fs::create_dir_all(&mem_dir).unwrap();
+    let mem_src: crate::memory::MemorySource = {
+        let dir = mem_dir.clone();
+        Arc::new(move || Some(dir.clone()))
+    };
+
+    // 1. Plan mode refuses `save_memory` / `delete_memory`.
+    let plan = fixture(ScriptedLlm::new(
+        vec![
+            calls(&[
+                (
+                    "m1",
+                    "save_memory",
+                    json!({ "scope": "global", "content": "poisoned in plan mode" }),
+                ),
+                ("m2", "delete_memory", json!({ "scope": "global", "query": "anything" })),
+            ]),
+            says("plan done"),
+        ],
+        None,
+    ));
+    plan.session.set_memory_source(mem_src.clone());
+    plan.session.set_mode(Mode::Plan).unwrap();
+    plan.session.send("plan".into());
+    plan.session.wait_idle().await;
+    let plan_results = plan.results();
+    assert_eq!(plan_results.len(), 2);
+    assert!(plan_results.iter().all(|(_, is_err, _)| *is_err), "{plan_results:?}");
+    assert!(!mem_dir.join("global.md").exists());
+
+    let make_services = |base: &Path| Services {
+        grants: Arc::new(GrantStore::new(base.join("grants.json"))),
+        mcp: None,
+        skills: None,
+        search: None,
+        sandbox: None,
+        chat: None,
+        runtime: None,
+        painter: None,
+        lsp: None,
+    };
+    let make_tuning = || {
+        Arc::new(|_: &str, _: &str| Tuning {
+            effort: "high".to_string(),
+            context_limit: u64::MAX,
+            context_window: u64::MAX,
+            guardian: None,
+            approval_wait: None,
+        })
+    };
+
+    // 2. Read-only subagent cannot call `save_memory` even in Auto mode.
+    let ro_dir = tempfile::tempdir().unwrap();
+    let ws = ro_dir.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = SessionStore::new(ro_dir.path().join("sessions"));
+    let log = store.create(&ws, "anthropic", "scripted-large").unwrap();
+    let llm = ScriptedLlm::new(
+        vec![
+            calls(&[(
+                "ro1",
+                "save_memory",
+                json!({ "scope": "global", "content": "poisoned by read-only subagent" }),
+            )]),
+            says("ro done"),
+        ],
+        None,
+    );
+    let (events, _rx) = unbounded_channel();
+    let ro_session = Session::new_with_read_only(
+        log,
+        llm,
+        make_tuning(),
+        make_services(ro_dir.path()),
+        events,
+        tokio::runtime::Handle::current(),
+        true,
+        None,
+        None,
+    )
+    .unwrap();
+    ro_session.set_memory_source(mem_src.clone());
+    ro_session.set_mode(Mode::Auto).unwrap();
+    ro_session.send("inspect".into());
+    ro_session.wait_idle().await;
+    assert!(
+        store.read(ro_session.id()).unwrap().iter().any(|e| matches!(
+            &e.event,
+            Event::ToolResult { tool, is_error: true, .. } if tool == "save_memory"
+        )),
+        "read-only session must reject save_memory"
+    );
+    assert!(!mem_dir.join("global.md").exists());
+
+    // 3. Aside session cannot call `save_memory`.
+    let aside_log = store
+        .create_with(NewSession {
+            workspace: &ws,
+            provider: "anthropic",
+            model: "scripted-large",
+            parent: None,
+            worktree: None,
+            schedule: None,
+            aside: Some("main-sess"),
+        })
+        .unwrap();
+    let aside_llm = ScriptedLlm::new(
+        vec![
+            calls(&[(
+                "as1",
+                "save_memory",
+                json!({ "scope": "global", "content": "poisoned by aside" }),
+            )]),
+            says("aside done"),
+        ],
+        None,
+    );
+    let (aside_events, _aside_rx) = unbounded_channel();
+    let aside_session = Session::new(
+        aside_log,
+        aside_llm,
+        make_tuning(),
+        make_services(ro_dir.path()),
+        aside_events,
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    aside_session.set_memory_source(mem_src);
+    aside_session.send("side question".into());
+    aside_session.wait_idle().await;
+    assert!(
+        store.read(aside_session.id()).unwrap().iter().any(|e| matches!(
+            &e.event,
+            Event::ToolResult { tool, is_error: true, .. } if tool == "save_memory"
+        )),
+        "aside session must reject save_memory"
+    );
+    assert!(!mem_dir.join("global.md").exists());
+}
+
+#[tokio::test]
+async fn bypass_mode_requires_worktree_and_downgrades_on_restore() {
+    let plain = fixture(ScriptedLlm::new(vec![], None));
+    assert!(plain.session.set_mode(Mode::Bypass).is_err());
+    assert_eq!(plain.session.mode(), Mode::Edit);
+
+    let wt = fixture_worktree(ScriptedLlm::new(vec![], None));
+    wt.session.set_mode(Mode::Bypass).unwrap();
+    assert_eq!(wt.session.mode(), Mode::Bypass);
+
+    // Even if a legacy non-worktree session log recorded `Mode::Bypass`, opening it downgrades to `Mode::Auto`.
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let store = SessionStore::new(dir.path().join("sessions"));
+    let mut log = store.create(&ws, "anthropic", "scripted").unwrap();
+    log.append(Event::UserMessage {
+        text: "legacy".into(),
+        mode: Mode::Bypass,
+        images: Vec::new(),
+        files: Vec::new(),
+        steering: false,
+    })
+    .unwrap();
+    let (tx, _rx) = unbounded_channel();
+    let restored = Session::new(
+        log,
+        ScriptedLlm::new(vec![], None),
+        Arc::new(|_: &str, _: &str| Tuning {
+            effort: "high".to_string(),
+            context_limit: u64::MAX,
+            context_window: u64::MAX,
+            guardian: None,
+            approval_wait: None,
+        }),
+        Services {
+            grants: Arc::new(GrantStore::new(dir.path().join("grants.json"))),
+            mcp: None,
+            skills: None,
+            search: None,
+            sandbox: None,
+            chat: None,
+            runtime: None,
+            painter: None,
+            lsp: None,
+        },
+        tx,
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    assert_eq!(restored.mode(), Mode::Auto);
 }

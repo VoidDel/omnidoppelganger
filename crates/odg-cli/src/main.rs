@@ -760,7 +760,7 @@ async fn run_turn(options: Options, background: Option<(&Queue, &mut Job)>) -> R
         options.mode,
         options.answer,
         answer,
-        created_worktree.is_some(),
+        created_worktree.is_some() || session.summary().worktree.is_some(),
         is_cli_provider,
         existing_summary.is_some(),
         session.mode(),
@@ -770,7 +770,7 @@ async fn run_turn(options: Options, background: Option<(&Queue, &mut Job)>) -> R
             saved.mode
         },
     ) {
-        session.set_mode(effective_mode);
+        session.set_mode(effective_mode)?;
     }
     let mut untrusted = session.untrusted_project_resources();
     if !session.is_project_trusted() {

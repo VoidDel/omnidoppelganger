@@ -127,6 +127,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         settings_ext::list_plugins,
         settings_ext::switch_plugin,
         settings_ext::save_plugin_env,
+        settings_ext::preview_plugin_install,
         settings_ext::install_plugin,
         settings_ext::remove_plugin,
         settings_ext::list_plugin_marketplace,

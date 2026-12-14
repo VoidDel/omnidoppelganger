@@ -61,12 +61,17 @@ const ALL_PROVIDER_KEY_ENVS: &[&str] = &[
     "DEEPSEEK_API_KEY",
     "MOONSHOT_API_KEY",
     "ZHIPUAI_API_KEY",
+    "ZHIPU_API_KEY",
     "ZAI_API_KEY",
+    "GLM_API_KEY",
     "MAGPIE_API_KEY",
+    "CPA_API_KEY",
     "CURSOR_API_KEY",
     "XAI_API_KEY",
     "GROK_API_KEY",
     "OPENCODE_API_KEY",
+    "DASHSCOPE_API_KEY",
+    "SILICONFLOW_API_KEY",
 ];
 
 /// Return cloud provider API-key environment variables unrelated to `kind` (and `model` for OpenCode)

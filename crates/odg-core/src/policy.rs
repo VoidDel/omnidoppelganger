@@ -364,6 +364,10 @@ pub fn check(mode: Mode, tool: &str, input: &Value, workspace: &Path) -> Verdict
                 ),
             }
         }
+        "save_memory" | "delete_memory" if mode == Mode::Plan => {
+            Verdict::Refuse("Plan mode is on, so cross-session memory cannot be modified.")
+        }
+        "save_memory" | "delete_memory" => Verdict::Allow,
         // Reading a server's resource or calling its tool runs on its own in auto mode once the server has been
         // added (`add_mcp_server` is gated in `installing` above); in stricter modes it asks first and can be
         // allowed for good if the user says so.
@@ -1294,6 +1298,20 @@ mod tests {
                 },
                 "{write_or_build}"
             );
+        }
+    }
+
+    #[test]
+    fn plan_mode_refuses_save_and_delete_memory() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path();
+        for tool in ["save_memory", "delete_memory"] {
+            let input = json!({ "scope": "global", "content": "injected", "query": "pref" });
+            assert!(
+                matches!(super::check(Mode::Plan, tool, &input, workspace), Verdict::Refuse(_)),
+                "{tool} must be refused in Plan mode"
+            );
+            assert_eq!(super::check(Mode::Edit, tool, &input, workspace), Verdict::Allow);
         }
     }
 }

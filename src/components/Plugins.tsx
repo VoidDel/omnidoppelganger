@@ -8,6 +8,7 @@ import type {
   MarketplacePluginView,
   MarketplaceSourceStatus,
   MarketplaceView,
+  PluginInstallPreview,
   PluginMcpServerInfo,
   PluginsView,
 } from "../lib/types";
@@ -98,6 +99,18 @@ interface Copy {
   marketInstalledBadge: string;
   marketUpdateBtn: (fromVer: string, toVer: string) => string;
   marketPinnedTitle: (sha: string) => string;
+  reviewTitleInstall: string;
+  reviewTitleUpdate: string;
+  reviewConfirmInstall: string;
+  reviewConfirmUpdate: string;
+  reviewInspectingBtn: string;
+  reviewMcpHeading: string;
+  reviewMcpWarning: string;
+  reviewNoMcp: string;
+  reviewUnpinnedWarn: string;
+  reviewDiffHeading: string;
+  reviewAssetsHeading: string;
+  reviewAlreadyInstalledNote: string;
 }
 
 function copyFor(locale: Locale): Copy {
@@ -186,6 +199,18 @@ function copyFor(locale: Locale): Copy {
       marketInstalledBadge: "Installed",
       marketUpdateBtn: (fromVer, toVer) => `Update ${fromVer} → ${toVer}`,
       marketPinnedTitle: (sha) => `Pinned to Git commit ${sha}`,
+      reviewTitleInstall: "Review Plugin Before Installing",
+      reviewTitleUpdate: "Review Plugin Update Diff",
+      reviewConfirmInstall: "Confirm & Install",
+      reviewConfirmUpdate: "Confirm Update",
+      reviewInspectingBtn: "Inspecting…",
+      reviewMcpHeading: "Bundled MCP Servers",
+      reviewMcpWarning: "Confirming will immediately start these local commands or connect to these endpoints.",
+      reviewNoMcp: "No MCP servers declared in this bundle.",
+      reviewUnpinnedWarn: "Unpinned Git branch: installation will lock to the exact commit SHA shown above.",
+      reviewDiffHeading: "Changes vs Installed Version",
+      reviewAssetsHeading: "Included Assets",
+      reviewAlreadyInstalledNote: "A plugin with this name is already installed. Confirming will overwrite it.",
     };
   }
   if (locale === "zh-plain") {
@@ -273,6 +298,18 @@ function copyFor(locale: Locale): Copy {
       marketInstalledBadge: "已安装",
       marketUpdateBtn: (fromVer, toVer) => `更新 ${fromVer} → ${toVer}`,
       marketPinnedTitle: (sha) => `已锁定 Git 提交哈希 ${sha}`,
+      reviewTitleInstall: "安装前确认插件内容",
+      reviewTitleUpdate: "确认插件更新差异",
+      reviewConfirmInstall: "确认安装",
+      reviewConfirmUpdate: "确认更新",
+      reviewInspectingBtn: "正在检视…",
+      reviewMcpHeading: "内含 MCP 服务",
+      reviewMcpWarning: "确认后将立即启动下列本地命令或连接下列远程端点，请核实命令内容安全可信。",
+      reviewNoMcp: "此插件包不含 MCP 服务。",
+      reviewUnpinnedWarn: "来源分支未固定提交哈希；本次安装将严格锁定到上方检视的精确提交。",
+      reviewDiffHeading: "相对已安装版本的变更",
+      reviewAssetsHeading: "包含能力",
+      reviewAlreadyInstalledNote: "本地已存在同名插件，确认后将覆盖现有版本。",
     };
   }
   return {
@@ -359,6 +396,18 @@ function copyFor(locale: Locale): Copy {
     marketInstalledBadge: "已收入",
     marketUpdateBtn: (fromVer, toVer) => `升炼 ${fromVer} → ${toVer}`,
     marketPinnedTitle: (sha) => `已锁定 Git 提交指纹 ${sha}`,
+    reviewTitleInstall: "收入前验看灵宝细目",
+    reviewTitleUpdate: "升炼前验看变更差异",
+    reviewConfirmInstall: "验明并收入",
+    reviewConfirmUpdate: "验明并升炼",
+    reviewInspectingBtn: "正在验看…",
+    reviewMcpHeading: "随包附带的身外法器（MCP）",
+    reviewMcpWarning: "确认收入后将立即启动下列本机命令或连接下列远端地址，请务必核实可信。",
+    reviewNoMcp: "此灵宝不附带任何 MCP 法器。",
+    reviewUnpinnedWarn: "上游分支未锁定提交指纹；本次收入将严格钉死到上方所见精确提交。",
+    reviewDiffHeading: "相较已收版本的变更",
+    reviewAssetsHeading: "囊中所含",
+    reviewAlreadyInstalledNote: "囊中已有同名灵宝，确认后将覆盖旧版。",
   };
 }
 
@@ -706,21 +755,206 @@ function PluginCard({ plugin, held, copy, enMode, onToggle, onSaveEnv, onRemove,
   );
 }
 
+function PluginReviewDialog({
+  preview,
+  replace,
+  copy,
+  enMode,
+  submitting,
+  error,
+  onConfirm,
+  onClose,
+}: {
+  preview: PluginInstallPreview;
+  replace: boolean;
+  copy: Copy;
+  enMode: boolean;
+  submitting: boolean;
+  error: string | null;
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  const isUpdate = replace || preview.already_installed;
+  const diff = preview.diff;
+  return (
+    <FormDialog
+      seal={enMode ? "RV" : "验"}
+      title={isUpdate ? copy.reviewTitleUpdate : copy.reviewTitleInstall}
+      wrong={error && (() => <>{error}</>)}
+      onClose={onClose}
+      onSubmit={() => {
+        if (!submitting) onConfirm();
+      }}
+      actions={(close) => (
+        <>
+          <button type="submit" className="button primary" disabled={submitting}>
+            {submitting
+              ? copy.installingBtn
+              : isUpdate
+                ? copy.reviewConfirmUpdate
+                : copy.reviewConfirmInstall}
+          </button>
+          <button type="button" className="button text" disabled={submitting} onClick={close}>
+            {copy.cancelBtn}
+          </button>
+        </>
+      )}
+    >
+      <div className="plugin-review-body">
+        <p className="mcp-head">
+          <strong>{preview.display_name}</strong>
+          <span className="mcp-runs mono">
+            {preview.name}
+            {preview.version ? ` · v${preview.version}` : ""}
+          </span>
+        </p>
+        {preview.description && <p className="muted">{preview.description}</p>}
+        <p className="mcp-launch mono">
+          {preview.source}
+          {preview.subpath ? ` (${preview.subpath})` : ""}
+          {preview.git_ref ? ` @${preview.git_ref}` : ""}
+          {preview.resolved_commit_sha ? ` #${preview.resolved_commit_sha.slice(0, 12)}` : ""}
+        </p>
+
+        {preview.is_git && !preview.sha_pinned && (
+          <p className="hint failed" role="status">
+            {copy.reviewUnpinnedWarn}
+          </p>
+        )}
+
+        {preview.already_installed && (
+          <p className="hint" role="status">
+            {copy.reviewAlreadyInstalledNote}
+          </p>
+        )}
+
+        <div className="plugin-review-section">
+          <strong>{copy.reviewMcpHeading}</strong>
+          {preview.mcp_servers.length === 0 ? (
+            <p className="muted">{copy.reviewNoMcp}</p>
+          ) : (
+            <>
+              <p className="hint failed">{copy.reviewMcpWarning}</p>
+              <ul className="plugin-review-list">
+                {preview.mcp_servers.map((srv) => (
+                  <li key={srv.name} className="mono">
+                    <strong>{srv.name}</strong> [{srv.transport}]: <code>{srv.target}</code>
+                    {srv.disabled ? ` (${copy.mcpBundledOff})` : ""}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+
+        {(preview.skills.length > 0 ||
+          preview.rules.length > 0 ||
+          preview.agents.length > 0 ||
+          preview.prompts.length > 0 ||
+          preview.has_hooks) && (
+          <div className="plugin-review-section">
+            <strong>{copy.reviewAssetsHeading}</strong>
+            <div className="plugin-badges">
+              {preview.skills.map((s) => (
+                <span key={`sk-${s}`} className="chip kin mono">
+                  /{s}
+                </span>
+              ))}
+              {preview.rules.map((r) => (
+                <span key={`rl-${r}`} className="chip kin mono">
+                  rules/{r}
+                </span>
+              ))}
+              {preview.agents.map((a) => (
+                <span key={`ag-${a}`} className="chip kin mono">
+                  @{a}
+                </span>
+              ))}
+              {preview.prompts.map((p) => (
+                <span key={`pr-${p}`} className="chip kin mono">
+                  /{p}
+                </span>
+              ))}
+              {preview.has_hooks && <span className="chip kin mono">hooks.json</span>}
+            </div>
+          </div>
+        )}
+
+        {diff && (
+          <div className="plugin-review-section">
+            <strong>{copy.reviewDiffHeading}</strong>
+            <p className="mono">
+              {diff.previous_version ? `v${diff.previous_version}` : "?"} →{" "}
+              {diff.next_version ? `v${diff.next_version}` : "?"}
+              {diff.previous_commit_sha && diff.next_commit_sha && diff.previous_commit_sha !== diff.next_commit_sha
+                ? ` (#${diff.previous_commit_sha.slice(0, 10)} → #${diff.next_commit_sha.slice(0, 10)})`
+                : ""}
+            </p>
+            <ul className="plugin-review-list mono">
+              {diff.added_mcp.map((s) => (
+                <li key={`+mcp-${s.name}`}>
+                  +MCP {s.name}: <code>{s.target}</code>
+                </li>
+              ))}
+              {diff.changed_mcp.map((s) => (
+                <li key={`~mcp-${s.name}`}>
+                  ~MCP {s.name}: <code>{s.target}</code>
+                </li>
+              ))}
+              {diff.removed_mcp.map((name) => (
+                <li key={`-mcp-${name}`}>-MCP {name}</li>
+              ))}
+              {diff.added_skills.map((s) => (
+                <li key={`+sk-${s}`}>+skill /{s}</li>
+              ))}
+              {diff.removed_skills.map((s) => (
+                <li key={`-sk-${s}`}>-skill /{s}</li>
+              ))}
+              {diff.added_rules.map((r) => (
+                <li key={`+rl-${r}`}>+rule {r}</li>
+              ))}
+              {diff.removed_rules.map((r) => (
+                <li key={`-rl-${r}`}>-rule {r}</li>
+              ))}
+              {diff.added_agents.map((a) => (
+                <li key={`+ag-${a}`}>+agent @{a}</li>
+              ))}
+              {diff.removed_agents.map((a) => (
+                <li key={`-ag-${a}`}>-agent @{a}</li>
+              ))}
+              {diff.hooks_added && <li>+hooks.json</li>}
+              {diff.hooks_removed && <li>-hooks.json</li>}
+            </ul>
+          </div>
+        )}
+      </div>
+    </FormDialog>
+  );
+}
+
 type InstallWay = "folder" | "git";
+
+interface PendingReview {
+  source: string;
+  subpath: string | null;
+  scope: "user" | "project";
+  replace: boolean;
+  preview: PluginInstallPreview;
+}
 
 function PluginDialog({
   sessionId,
   canInstallProject,
   copy,
   enMode,
-  onDone,
+  onPreviewReady,
   onClose,
 }: {
   sessionId: string | null;
   canInstallProject: boolean;
   copy: Copy;
   enMode: boolean;
-  onDone: (view: PluginsView) => void;
+  onPreviewReady: (pending: PendingReview) => void;
   onClose: () => void;
 }) {
   const { locale, t } = useI18n();
@@ -747,7 +981,7 @@ function PluginDialog({
       way === "folder"
         ? !folder.trim() && copy.missingFolder
         : !isSpec &&
-          !/^(https?:\/\/|git@|ssh:\/\/)/.test(trimmedAddr) &&
+          !/^(https:\/\/|git@|ssh:\/\/)/.test(trimmedAddr) &&
           !trimmedAddr.endsWith(".git") &&
           t("err.skillInvalidSource");
     if (missing) {
@@ -758,10 +992,24 @@ function PluginDialog({
     setWrong(null);
     const source = way === "folder" ? folder.trim() : trimmedAddr;
     const subpath = (inside ?? within).trim() || null;
-    api.installPlugin(source, subpath, canInstallProject ? scope : "user", sessionId, replace).then(
-      (view) => {
+    const effectiveScope = canInstallProject ? scope : "user";
+    api.previewPluginInstall(source, subpath, effectiveScope, sessionId).then(
+      (preview) => {
         setSaving(false);
-        onDone(view);
+        if (preview.already_installed && !replace) {
+          setWrong({
+            text: copy.reviewAlreadyInstalledNote,
+            replace: true,
+          });
+          return;
+        }
+        onPreviewReady({
+          source,
+          subpath,
+          scope: effectiveScope,
+          replace: replace || preview.already_installed,
+          preview,
+        });
         close();
       },
       (error) => {
@@ -1281,6 +1529,8 @@ export function PluginsPage({
   const [installingSpec, setInstallingSpec] = useState<string | null>(null);
   const [adding, setAdding] = useState<number | null>(null);
   const [addingSource, setAddingSource] = useState<number | null>(null);
+  const [pendingReview, setPendingReview] = useState<PendingReview | null>(null);
+  const [reviewError, setReviewError] = useState<string | null>(null);
   const [selectedSource, setSelectedSource] = useState<string>("all");
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -1414,22 +1664,19 @@ export function PluginsPage({
     setSaving(true);
     setInstallingSpec(item.spec);
     setWrong(null);
+    setReviewError(null);
     const effectiveScope = canInstallProject ? marketScope : "user";
-    api.installPlugin(item.spec, null, effectiveScope, sessionId, replace).then(
-      (nextPlugins) => {
-        setView(nextPlugins);
-        onChanged();
-        return api.listPluginMarketplace(sessionId).then(
-          (nextMarket) => {
-            setSaving(false);
-            setInstallingSpec(null);
-            setMarketView(nextMarket);
-          },
-          () => {
-            setSaving(false);
-            setInstallingSpec(null);
-          },
-        );
+    api.previewPluginInstall(item.spec, null, effectiveScope, sessionId).then(
+      (preview) => {
+        setSaving(false);
+        setInstallingSpec(null);
+        setPendingReview({
+          source: item.spec,
+          subpath: null,
+          scope: effectiveScope,
+          replace: replace || preview.already_installed,
+          preview,
+        });
       },
       (err) => {
         setSaving(false);
@@ -1437,6 +1684,38 @@ export function PluginsPage({
         setWrong(localizeBackendError(err, locale));
       },
     );
+  };
+
+  const handleConfirmReview = () => {
+    if (!pendingReview) return;
+    setSaving(true);
+    setReviewError(null);
+    const { source, subpath, scope, replace, preview } = pendingReview;
+    api
+      .installPlugin(source, subpath, scope, sessionId, replace, preview.resolved_commit_sha)
+      .then(
+        (nextPlugins) => {
+          setView(nextPlugins);
+          onChanged();
+          setPendingReview(null);
+          if (marketView !== null) {
+            return api.listPluginMarketplace(sessionId).then(
+              (nextMarket) => {
+                setSaving(false);
+                setMarketView(nextMarket);
+              },
+              () => {
+                setSaving(false);
+              },
+            );
+          }
+          setSaving(false);
+        },
+        (err) => {
+          setSaving(false);
+          setReviewError(localizeBackendError(err, locale));
+        },
+      );
   };
 
   const plugins = view?.plugins ?? [];
@@ -1719,14 +1998,28 @@ export function PluginsPage({
           canInstallProject={canInstallProject}
           copy={copy}
           enMode={enMode}
-          onDone={(next) => {
-            setView(next);
-            if (marketView !== null) {
-              void api.listPluginMarketplace(sessionId).then(setMarketView, () => {});
-            }
-            onChanged();
+          onPreviewReady={(pending) => {
+            setReviewError(null);
+            setPendingReview(pending);
           }}
           onClose={() => setAdding((now) => (now === adding ? null : now))}
+        />
+      )}
+      {pendingReview !== null && (
+        <PluginReviewDialog
+          preview={pendingReview.preview}
+          replace={pendingReview.replace}
+          copy={copy}
+          enMode={enMode}
+          submitting={saving}
+          error={reviewError}
+          onConfirm={handleConfirmReview}
+          onClose={() => {
+            if (!saving) {
+              setPendingReview(null);
+              setReviewError(null);
+            }
+          }}
         />
       )}
       {addingSource !== null && (

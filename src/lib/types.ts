@@ -786,6 +786,52 @@ export interface ListedPlugin {
   has_hooks: boolean;
 }
 
+export interface PreviewMcpServer {
+  name: string;
+  transport: "stdio" | "http" | string;
+  target: string;
+  disabled: boolean;
+}
+
+export interface PluginUpdateDiff {
+  previous_version: string | null;
+  next_version: string | null;
+  previous_commit_sha: string | null;
+  next_commit_sha: string | null;
+  added_mcp: PreviewMcpServer[];
+  changed_mcp: PreviewMcpServer[];
+  removed_mcp: string[];
+  added_skills: string[];
+  removed_skills: string[];
+  added_rules: string[];
+  removed_rules: string[];
+  added_agents: string[];
+  removed_agents: string[];
+  hooks_added: boolean;
+  hooks_removed: boolean;
+}
+
+export interface PluginInstallPreview {
+  name: string;
+  display_name: string;
+  version: string | null;
+  description: string;
+  source: string;
+  subpath: string | null;
+  git_ref: string | null;
+  resolved_commit_sha: string | null;
+  sha_pinned: boolean;
+  is_git: boolean;
+  already_installed: boolean;
+  mcp_servers: PreviewMcpServer[];
+  skills: string[];
+  rules: string[];
+  agents: string[];
+  prompts: string[];
+  has_hooks: boolean;
+  diff: PluginUpdateDiff | null;
+}
+
 export interface PluginsView {
   plugins: ListedPlugin[];
   folder: string;

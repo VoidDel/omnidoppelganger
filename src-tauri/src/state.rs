@@ -822,7 +822,7 @@ impl<L: Llm + 'static> AppCore<L> {
             error.to_string()
         })?;
         let session = self.wrap(log)?;
-        session.set_mode(settings.mode);
+        let _ = session.set_mode(settings.mode);
         self.insert_loaded(session.clone());
         Ok(session)
     }
@@ -844,7 +844,7 @@ impl<L: Llm + 'static> AppCore<L> {
         };
         let log = self.store.create_with(new).map_err(|error| error.to_string())?;
         let session = self.wrap(log)?;
-        session.set_mode(Mode::Auto);
+        let _ = session.set_mode(Mode::Auto);
         if let Some(effort) = summary.effort {
             let _ = session.set_effort(&effort);
         }
@@ -1020,7 +1020,7 @@ impl<L: Llm + 'static> AppCore<L> {
             Some(&schedule.name),
         ) {
             Ok(session) => {
-                session.set_mode(schedule.mode);
+                let _ = session.set_mode(schedule.mode);
                 let _ = session.rename(&schedule.name);
                 session.send(schedule.prompt.clone());
                 Run {
