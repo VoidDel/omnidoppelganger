@@ -267,7 +267,9 @@ pub(super) async fn command_input(input: &Value, context: &ToolContext) -> Resul
     if !text.is_empty() && input["newline"].as_bool().unwrap_or(true) && !text.ends_with('\n') {
         text.push('\n');
     }
-    jobs.write(id, &text, close).await.map_err(ToolOutput::error)?;
+    jobs.write(id, &text, close, &context.cancel)
+        .await
+        .map_err(ToolOutput::error)?;
     let wait = Duration::from_secs(
         input["wait_seconds"]
             .as_u64()

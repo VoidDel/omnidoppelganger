@@ -190,7 +190,8 @@ pub async fn stop_job(app: State<'_, App>, id: String, job_id: String) -> Result
 #[tauri::command]
 pub async fn write_job_input(app: State<'_, App>, id: String, job_id: String, text: String) -> Result<(), String> {
     let session = app.get_loaded(&id).ok_or_else(|| "会话尚未加载。".to_string())?;
-    session.jobs().write(&job_id, &text, false).await
+    let cancel = tokio_util::sync::CancellationToken::new();
+    session.jobs().write(&job_id, &text, false, &cancel).await
 }
 
 #[tauri::command]

@@ -30,12 +30,16 @@ pub struct Job {
     pub error: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct Queue(PathBuf);
 pub struct Worker {
     pub queue: Queue,
     _lock: File,
     claimed: HashSet<Uuid>,
 }
+
+/// Maximum number of finished (`Completed`/`Failed`/`Interrupted`) background job files retained on disk.
+pub const MAX_RETAINED_FINISHED_JOBS: usize = 200;
 
 impl Queue {
     pub fn open(home: &Path) -> io::Result<Self> {
@@ -79,11 +83,13 @@ impl Queue {
                 self.save(&job)?;
             }
         }
-        Ok(Worker {
+        let mut worker = Worker {
             queue: self,
             _lock: lock,
             claimed,
-        })
+        };
+        let _ = worker.prune_finished(MAX_RETAINED_FINISHED_JOBS);
+        Ok(worker)
     }
 
     pub fn submit(&self, workspace: &Path, task: &str, worktree: bool) -> io::Result<Job> {
@@ -141,10 +147,41 @@ impl Queue {
         jobs.sort_by_key(|job| job.id);
         Ok(jobs)
     }
+    /// Delete the oldest finished (`Completed` / `Failed` / `Interrupted`) job files beyond `keep_recent`,
+    /// always preserving every `Queued` and `Running` job. Returns the removed job IDs.
+    pub fn prune_finished(&self, keep_recent: usize) -> io::Result<Vec<Uuid>> {
+        let jobs = self.list()?;
+        let finished: Vec<Uuid> = jobs
+            .into_iter()
+            .filter(|j| matches!(j.state, State::Completed | State::Failed | State::Interrupted))
+            .map(|j| j.id)
+            .collect();
+        if finished.len() <= keep_recent {
+            return Ok(Vec::new());
+        }
+        let drop_count = finished.len() - keep_recent;
+        let mut removed = Vec::with_capacity(drop_count);
+        for id in finished.into_iter().take(drop_count) {
+            let path = self.0.join(format!("{id}.json"));
+            if fs::remove_file(&path).is_ok() {
+                removed.push(id);
+            }
+        }
+        Ok(removed)
+    }
 }
 
 impl Worker {
+    pub fn prune_finished(&mut self, keep_recent: usize) -> io::Result<usize> {
+        let removed = self.queue.prune_finished(keep_recent)?;
+        for id in &removed {
+            self.claimed.remove(id);
+        }
+        Ok(removed.len())
+    }
+
     pub fn claim(&mut self) -> io::Result<Option<Job>> {
+        let _ = self.prune_finished(MAX_RETAINED_FINISHED_JOBS);
         let Some(mut job) = self
             .queue
             .scan(&self.claimed)?
@@ -186,5 +223,34 @@ mod tests {
         assert_eq!(previous.session.as_deref(), Some("example"));
         assert_eq!(restarted.claim().unwrap().unwrap().id, next.id);
         assert!(restarted.claim().unwrap().is_none());
+    }
+
+    #[test]
+    fn prune_finished_deletes_oldest_completed_jobs_and_keeps_active_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let queue = Queue::open(tmp.path()).unwrap();
+        let mut worker = queue.clone().worker().unwrap();
+
+        let mut finished_ids = Vec::new();
+        for i in 0..5 {
+            let mut job = queue.submit(tmp.path(), &format!("done-{i}"), false).unwrap();
+            let claimed = worker.claim().unwrap().unwrap();
+            assert_eq!(claimed.id, job.id);
+            job.state = State::Completed;
+            queue.save(&job).unwrap();
+            finished_ids.push(job.id);
+        }
+        let queued = queue.submit(tmp.path(), "still-queued", false).unwrap();
+
+        let removed_count = worker.prune_finished(2).unwrap();
+        assert_eq!(removed_count, 3);
+        let remaining: Vec<Uuid> = queue.list().unwrap().into_iter().map(|j| j.id).collect();
+        assert_eq!(remaining.len(), 3);
+        assert!(remaining.contains(&finished_ids[3]));
+        assert!(remaining.contains(&finished_ids[4]));
+        assert!(remaining.contains(&queued.id));
+        assert!(!remaining.contains(&finished_ids[0]));
+        assert!(!remaining.contains(&finished_ids[1]));
+        assert!(!remaining.contains(&finished_ids[2]));
     }
 }

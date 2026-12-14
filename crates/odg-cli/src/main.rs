@@ -1342,63 +1342,98 @@ async fn run_daemon(subcommand: &str, args: &[String]) -> ExitCode {
             let schedules = odg_core::schedule::ScheduleStore::new(home.join("schedules.json"));
             let mut tick = tokio::time::interval(Duration::from_secs(5));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut active_job: Option<tokio::task::JoinHandle<std::io::Result<()>>> = None;
+            let mut running_schedules: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let (sched_done_tx, mut sched_done_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let mut schedule_tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
                     biased;
                     _ = signals.recv() => {
                         eprintln!("odg daemon: shutting down.");
+                        if let Some(handle) = active_job.take() {
+                            handle.abort();
+                        }
+                        schedule_tasks.abort_all();
                         break;
                     }
+                    Some(done_id) = sched_done_rx.recv() => {
+                        running_schedules.remove(&done_id);
+                    }
+                    Some(join_res) = async {
+                        match active_job.as_mut() {
+                            Some(handle) => Some(handle.await),
+                            None => None,
+                        }
+                    }, if active_job.is_some() => {
+                        active_job = None;
+                        match join_res {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => eprintln!("odg daemon: background job failed: {e}"),
+                            Err(e) if !e.is_cancelled() => eprintln!("odg daemon: background job panicked: {e}"),
+                            Err(_) => {}
+                        }
+                    }
                     _ = tick.tick() => {
+                        // Drain completed schedule handles so the JoinSet never accumulates metadata.
+                        while schedule_tasks.try_join_next().is_some() {}
                         // Yield to the desktop app when it is running so schedules are never fired twice.
                         if odg_core::daemon::is_desktop_running(&home) {
                             continue;
                         }
                         let due = schedules.take_due(&odg_core::schedule::now()).unwrap_or_default();
                         for item in due {
+                            if !running_schedules.insert(item.id.clone()) {
+                                continue;
+                            }
                             eprintln!("odg daemon: waking schedule `{}` ({})", item.name, item.id);
                             let at = odg_core::schedule::stamp(&odg_core::schedule::now().to_utc());
-                            let opts = Options {
-                                task: item.prompt.clone(),
-                                workspace: PathBuf::from(&item.workspace),
-                                worktree: item.isolated,
-                                mode: Some(item.mode),
-                                answer: Some(Answer::No),
-                                ..Options::default()
-                            };
-                            let outcome = run(opts).await;
-                            let run_rec = match outcome {
-                                Ok(ExitOutcome::Completed) => odg_core::schedule::Run {
-                                    at,
-                                    session: None,
-                                    error: None,
-                                },
-                                Ok(ExitOutcome::Failed) => odg_core::schedule::Run {
-                                    at,
-                                    session: None,
-                                    error: Some("scheduled run failed".to_string()),
-                                },
-                                Ok(ExitOutcome::Interrupted) => odg_core::schedule::Run {
-                                    at,
-                                    session: None,
-                                    error: Some("scheduled run interrupted".to_string()),
-                                },
-                                Err(RunError::Runtime(e)) => odg_core::schedule::Run {
-                                    at,
-                                    session: None,
-                                    error: Some(e),
-                                },
-                            };
-                            let _ = schedules.record(&item.id, run_rec);
+                            let sched_store = odg_core::schedule::ScheduleStore::new(home.join("schedules.json"));
+                            let done_tx = sched_done_tx.clone();
+                            schedule_tasks.spawn(async move {
+                                let opts = Options {
+                                    task: item.prompt.clone(),
+                                    workspace: PathBuf::from(&item.workspace),
+                                    worktree: item.isolated,
+                                    mode: Some(item.mode),
+                                    answer: Some(Answer::No),
+                                    ..Options::default()
+                                };
+                                let outcome = run(opts).await;
+                                let run_rec = match outcome {
+                                    Ok(ExitOutcome::Completed) => odg_core::schedule::Run {
+                                        at,
+                                        session: None,
+                                        error: None,
+                                    },
+                                    Ok(ExitOutcome::Failed) => odg_core::schedule::Run {
+                                        at,
+                                        session: None,
+                                        error: Some("scheduled run failed".to_string()),
+                                    },
+                                    Ok(ExitOutcome::Interrupted) => odg_core::schedule::Run {
+                                        at,
+                                        session: None,
+                                        error: Some("scheduled run interrupted".to_string()),
+                                    },
+                                    Err(RunError::Runtime(e)) => odg_core::schedule::Run {
+                                        at,
+                                        session: None,
+                                        error: Some(e),
+                                    },
+                                };
+                                let _ = sched_store.record(&item.id, run_rec);
+                                let _ = done_tx.send(item.id);
+                            });
                         }
                     }
-                    _ = jobs.tick() => {
+                    _ = jobs.tick(), if active_job.is_none() => {
                         match worker.claim() {
                             Ok(Some(job)) => {
-                                if let Err(e) = run_background(&worker.queue, job).await {
-                                    eprintln!("odg daemon: {e}");
-                                    return ExitCode::FAILURE;
-                                }
+                                let queue_clone = worker.queue.clone();
+                                active_job = Some(tokio::spawn(async move {
+                                    run_background(&queue_clone, job).await
+                                }));
                             }
                             Ok(None) => {}
                             Err(e) => eprintln!("odg daemon: {e}"),

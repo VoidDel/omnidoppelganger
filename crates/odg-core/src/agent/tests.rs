@@ -4148,3 +4148,113 @@ async fn bypass_mode_requires_worktree_and_downgrades_on_restore() {
     .unwrap();
     assert_eq!(restored.mode(), Mode::Auto);
 }
+
+#[tokio::test]
+async fn turn_status_guard_repairs_dangling_tool_use_on_mid_turn_panic_so_next_send_has_no_orphan() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct RunCmdLlm {
+        calls: AtomicUsize,
+        requests: Mutex<Vec<LlmRequest>>,
+    }
+    impl Llm for RunCmdLlm {
+        async fn stream(
+            &self,
+            request: LlmRequest,
+            _deltas: UnboundedSender<StreamDelta>,
+            _cancel: CancellationToken,
+        ) -> Result<AssistantTurn, LlmError> {
+            self.requests.lock().unwrap().push(request);
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(AssistantTurn {
+                    content: vec![json!({
+                        "type": "tool_use",
+                        "id": "call_dangling",
+                        "name": "run_command",
+                        "input": { "command": "echo hi" }
+                    })],
+                    stop_reason: Some("tool_use".into()),
+                    model: "scripted".into(),
+                    ..Default::default()
+                })
+            } else {
+                Ok(AssistantTurn {
+                    content: vec![json!({ "type": "text", "text": "recovered without 400" })],
+                    stop_reason: Some("end_turn".into()),
+                    model: "scripted".into(),
+                    ..Default::default()
+                })
+            }
+        }
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(home.path());
+    let log2 = store.create(ws.path(), "anthropic", "claude-sonnet-5-5").unwrap();
+    let (tx2, _rx2) = unbounded_channel();
+    let llm2 = Arc::new(RunCmdLlm {
+        calls: AtomicUsize::new(0),
+        requests: Mutex::new(Vec::new()),
+    });
+    // Panic on the first `sandbox` source check inside the tool-dispatch loop, which executes
+    // AFTER `AssistantMessage(tool_use)` has already been appended to the session log.
+    let sandbox_hits = Arc::new(AtomicUsize::new(0));
+    let sandbox_hits_clone = sandbox_hits.clone();
+    let panicking_sandbox: crate::sandbox::SandboxSource = Arc::new(move || {
+        if sandbox_hits_clone.fetch_add(1, Ordering::SeqCst) == 0 {
+            panic!("simulated panic during tool dispatch with unanswered tool_use");
+        }
+        None
+    });
+    let tuning2 = Arc::new(|_: &str, _: &str| Tuning {
+        effort: "high".to_string(),
+        context_limit: u64::MAX,
+        context_window: u64::MAX,
+        guardian: None,
+        approval_wait: None,
+    });
+    let session2 = Session::new(
+        log2,
+        llm2.clone(),
+        tuning2,
+        Services {
+            grants: Arc::new(GrantStore::new(home.path().join("grants2.json"))),
+            mcp: None,
+            skills: None,
+            search: None,
+            sandbox: Some(panicking_sandbox),
+            chat: None,
+            runtime: None,
+            painter: None,
+            lsp: None,
+        },
+        tx2,
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    session2.set_mode(Mode::Manual).unwrap();
+    session2.send("first turn".into());
+    session2.wait_idle().await;
+
+    // Immediately after panic unwind, the in-memory log MUST already have NO unanswered tool_use.
+    let after_panic = session2.snapshot();
+    assert!(
+        crate::session::unanswered_tool_uses(&after_panic).is_empty(),
+        "TurnStatusGuard must repair dangling tool_use on panic unwind: {after_panic:?}"
+    );
+    assert!(after_panic.iter().any(
+        |e| matches!(&e.event, Event::ToolResult { tool_use_id, is_error: true, .. } if tool_use_id == "call_dangling")
+    ));
+
+    // Next in-process `send()` succeeds and sends a paired tool_result for `call_dangling`.
+    session2.send("second turn".into());
+    session2.wait_idle().await;
+    let reqs = llm2.requests.lock().unwrap();
+    assert_eq!(reqs.len(), 2);
+    let second_req_json = serde_json::to_string(&reqs[1].messages).unwrap();
+    assert!(
+        second_req_json.contains("\"tool_result\"") && second_req_json.contains("call_dangling"),
+        "second request must include repaired tool_result: {second_req_json}"
+    );
+}

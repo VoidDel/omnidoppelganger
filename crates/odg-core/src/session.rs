@@ -442,10 +442,35 @@ impl SessionStore {
 
     /// Summaries of every readable session, most recently updated first. Reads only.
     pub fn list(&self) -> Vec<SessionSummary> {
-        let mut summaries: Vec<SessionSummary> = self.ids().iter().filter_map(|id| self.peek(id).ok()).collect();
+        let mut summaries = Vec::new();
+        for id in self.ids() {
+            match self.peek(&id) {
+                Ok(summary) => summaries.push(summary),
+                Err(SessionError::FutureFormat(version)) => {
+                    eprintln!(
+                        "odg: skipping session {id} with newer log format v{version} (this build supports up to v{FORMAT_VERSION})"
+                    );
+                }
+                Err(_) => {}
+            }
+        }
         summaries.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         summaries
     }
+}
+
+/// Inspect the first complete line's `format` version before attempting typed deserialization of
+/// subsequent lines, so logs created by a newer release with unknown event variants still return
+/// [`SessionError::FutureFormat`] rather than [`SessionError::Damaged`].
+fn detect_future_format(first_line: &[u8]) -> Option<u32> {
+    let text = std::str::from_utf8(first_line).ok()?;
+    let raw: Value = serde_json::from_str(text.trim_end()).ok()?;
+    let format = raw
+        .get("format")
+        .or_else(|| raw.get("event").and_then(|e| e.get("format")))?
+        .as_u64()?;
+    let version = u32::try_from(format).ok()?;
+    (version > FORMAT_VERSION).then_some(version)
 }
 
 /// Parse a log's bytes into its events and the number of leading bytes that
@@ -455,6 +480,12 @@ fn parse(path: &Path, bytes: &[u8]) -> Result<(Vec<Envelope>, usize), SessionErr
     let mut events = Vec::new();
     let mut good_bytes = 0usize;
     let lines: Vec<&[u8]> = bytes.split_inclusive(|byte| *byte == b'\n').collect();
+    if let Some(first_line) = lines.first()
+        && first_line.ends_with(b"\n")
+        && let Some(version) = detect_future_format(first_line)
+    {
+        return Err(SessionError::FutureFormat(version));
+    }
     for (index, line) in lines.iter().enumerate() {
         let complete = line.ends_with(b"\n");
         let parsed = std::str::from_utf8(line)
@@ -462,6 +493,12 @@ fn parse(path: &Path, bytes: &[u8]) -> Result<(Vec<Envelope>, usize), SessionErr
             .and_then(|text| serde_json::from_str::<Envelope>(text.trim_end()).map_err(|error| error.to_string()));
         match parsed {
             Ok(envelope) if complete => {
+                if index == 0
+                    && let Event::SessionCreated { format, .. } = &envelope.event
+                    && *format > FORMAT_VERSION
+                {
+                    return Err(SessionError::FutureFormat(*format));
+                }
                 events.push(envelope);
                 good_bytes += line.len();
             }
@@ -939,11 +976,11 @@ pub fn derive_messages(events: &[Envelope]) -> Vec<Value> {
     if !pending.is_empty() {
         messages.push(json!({ "role": "user", "content": pending }));
     }
-    // Collect tool call ids already spoken by the active provider so normalized ids from
-    // earlier providers never collide with them.
+    // Collect tool call ids already spoken by the active provider (or same-protocol instances
+    // whose content blocks stay intact) so normalized ids from other protocols never collide with them.
     let mut used_ids: HashSet<String> = HashSet::new();
     for &(at, ref from) in &spoken {
-        if from == &speaker {
+        if preserves_reasoning_across(from, &speaker) {
             for block in messages[at]["content"].as_array().into_iter().flatten() {
                 if block["type"] == "tool_use"
                     && let Some(id) = block["id"].as_str().filter(|id| !id.is_empty())
@@ -953,10 +990,10 @@ pub fn derive_messages(events: &[Envelope]) -> Vec<Value> {
             }
         }
     }
-    // What other providers answered, in the form this one takes; any renamed tool call ids
+    // What other protocols answered, in the form this one takes; any renamed tool call ids
     // are rewritten strictly in the immediately paired `user` message (`at + 1`), never globally.
     for (at, from) in spoken {
-        if from != speaker {
+        if !preserves_reasoning_across(&from, &speaker) {
             let mut local_renamed: HashMap<String, VecDeque<String>> = HashMap::new();
             let mut any_renamed = false;
             let content = carried(
@@ -1029,6 +1066,25 @@ fn normalize_tool_id(raw_id: &str, used_ids: &mut HashSet<String>) -> String {
     }
     used_ids.insert(candidate.clone());
     candidate
+}
+
+/// Whether switching between providers `from` and `to` preserves wire-compatible signed thinking
+/// and reasoning blocks (e.g. `anthropic` ↔ `custom_anthropic`, `gemini` ↔ `gemini-2`,
+/// `openai` ↔ `openai-2`) rather than stripping them via [`carried`].
+fn preserves_reasoning_across(from: &str, to: &str) -> bool {
+    if from == to {
+        return true;
+    }
+    match (
+        crate::providers::provider(from).map(|p| (p.id, p.protocol)),
+        crate::providers::provider(to).map(|p| (p.id, p.protocol)),
+    ) {
+        (Some((_, crate::providers::Protocol::Anthropic)), Some((_, crate::providers::Protocol::Anthropic)))
+        | (Some((_, crate::providers::Protocol::Gemini)), Some((_, crate::providers::Protocol::Gemini)))
+        | (Some((_, crate::providers::Protocol::Responses)), Some((_, crate::providers::Protocol::Responses))) => true,
+        (Some((id_a, pa)), Some((id_b, pb))) => id_a == id_b && pa == pb,
+        _ => false,
+    }
 }
 
 /// What one provider answered, in the form every provider takes: its words
@@ -4091,5 +4147,128 @@ Read a; it holds x."
         drop(forked);
         assert_eq!(mode_of(fork_path.parent().unwrap()), 0o700);
         assert_eq!(mode_of(&fork_path), 0o600);
+    }
+
+    #[test]
+    fn parse_reports_future_format_even_when_later_lines_contain_unknown_event_types() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.v1.jsonl");
+        let future_version = FORMAT_VERSION + 5;
+        let header = json!({
+            "at": "2026-12-15T00:00:00Z",
+            "type": "session/created",
+            "format": future_version,
+            "workspace": "/work",
+            "provider": "anthropic",
+            "model": "claude-opus-5-5"
+        });
+        let unknown_future_event = json!({
+            "at": "2026-12-15T00:00:01Z",
+            "type": "future/unknown_event_kind",
+            "payload": { "x": 1 }
+        });
+        let bytes = format!("{header}\n{unknown_future_event}\n");
+        let err = parse(&path, bytes.as_bytes()).unwrap_err();
+        assert!(
+            matches!(err, SessionError::FutureFormat(v) if v == future_version),
+            "expected FutureFormat({future_version}), got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn derive_messages_preserves_signed_thinking_across_same_protocol_instances_and_strips_cross_protocol() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path());
+
+        // 1. Anthropic -> custom_anthropic preserves signed thinking block.
+        let mut anth_log = store
+            .create(Path::new("/work"), "anthropic", "claude-opus-5-5")
+            .unwrap();
+        anth_log
+            .append(Event::UserMessage {
+                text: "hi".into(),
+                mode: Mode::Edit,
+                images: Vec::new(),
+                files: Vec::new(),
+                steering: false,
+            })
+            .unwrap();
+        anth_log
+            .append(Event::AssistantMessage {
+                content: vec![
+                    json!({ "type": "thinking", "thinking": "deep", "signature": "sig-anth-1" }),
+                    json!({ "type": "text", "text": "answer" }),
+                ],
+                stop_reason: Some("end_turn".into()),
+                model: "claude-opus-5-5".into(),
+                usage: Value::Null,
+                tokens: None,
+            })
+            .unwrap();
+        anth_log
+            .append(Event::ModelChanged {
+                provider: Some("custom_anthropic".into()),
+                model: "claude-sonnet-4-6".into(),
+            })
+            .unwrap();
+        let anth_msgs = derive_messages(anth_log.events());
+        assert_eq!(anth_msgs[1]["content"][0]["type"], "thinking");
+        assert_eq!(anth_msgs[1]["content"][0]["signature"], "sig-anth-1");
+
+        // 2. Gemini -> gemini-2 preserves thought_signature on thinking and tool_use blocks.
+        let mut gem_log = store.create(Path::new("/work"), "gemini", "gemini-2.5-pro").unwrap();
+        gem_log
+            .append(Event::UserMessage {
+                text: "read".into(),
+                mode: Mode::Edit,
+                images: Vec::new(),
+                files: Vec::new(),
+                steering: false,
+            })
+            .unwrap();
+        gem_log
+            .append(Event::AssistantMessage {
+                content: vec![
+                    json!({ "type": "thinking", "thinking": "plan", "thought_signature": "ts-1" }),
+                    json!({ "type": "tool_use", "id": "call_1", "name": "read_file", "input": {"path": "a.rs"}, "thought_signature": "ts-call-1" }),
+                ],
+                stop_reason: Some("tool_use".into()),
+                model: "gemini-2.5-pro".into(),
+                usage: Value::Null,
+                tokens: None,
+            })
+            .unwrap();
+        gem_log
+            .append(Event::ToolResult {
+                tool_use_id: "call_1".into(),
+                tool: "read_file".into(),
+                content: "fn main() {}".into(),
+                is_error: false,
+                meta: Value::Null,
+                images: Vec::new(),
+            })
+            .unwrap();
+        gem_log
+            .append(Event::ModelChanged {
+                provider: Some("gemini-2".into()),
+                model: "gemini-2.5-pro".into(),
+            })
+            .unwrap();
+        let gem_msgs = derive_messages(gem_log.events());
+        assert_eq!(gem_msgs[1]["content"][0]["type"], "thinking");
+        assert_eq!(gem_msgs[1]["content"][0]["thought_signature"], "ts-1");
+        assert_eq!(gem_msgs[1]["content"][1]["thought_signature"], "ts-call-1");
+
+        // 3. Switching Gemini -> Anthropic (different protocol) still strips thinking/thought_signature via carried().
+        gem_log
+            .append(Event::ModelChanged {
+                provider: Some("anthropic".into()),
+                model: "claude-opus-5-5".into(),
+            })
+            .unwrap();
+        let cross_msgs = derive_messages(gem_log.events());
+        assert_eq!(cross_msgs[1]["content"].as_array().unwrap().len(), 1);
+        assert_eq!(cross_msgs[1]["content"][0]["type"], "tool_use");
+        assert!(cross_msgs[1]["content"][0].get("thought_signature").is_none());
     }
 }

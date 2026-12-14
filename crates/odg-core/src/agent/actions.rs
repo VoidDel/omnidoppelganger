@@ -176,7 +176,30 @@ fn escape_xml(s: &str) -> String {
     out
 }
 
+/// Maximum number of idle subagent sessions retained in `Inner::children` before evicting oldest idle entries.
+/// Every subagent's full event log remains persisted on disk and can be reopened by session ID on demand.
+const MAX_RETAINED_IDLE_CHILDREN: usize = 32;
+
 impl<L: Llm> Inner<L> {
+    /// Evict oldest idle subagent handles once `self.children` grows beyond [`MAX_RETAINED_IDLE_CHILDREN`],
+    /// keeping active subagents and recently finished children in memory.
+    fn prune_idle_children(&self) {
+        let mut children = self.children.lock_unpoisoned();
+        if children.len() <= MAX_RETAINED_IDLE_CHILDREN {
+            return;
+        }
+        let mut idle_ids: Vec<(String, String)> = children
+            .iter()
+            .filter(|(_, child)| child.is_idle_tree())
+            .map(|(id, child)| (child.summary().updated_at, id.clone()))
+            .collect();
+        idle_ids.sort();
+        let excess = children.len().saturating_sub(MAX_RETAINED_IDLE_CHILDREN);
+        for (_, id) in idle_ids.into_iter().take(excess) {
+            children.remove(&id);
+        }
+    }
+
     /// Prepare a child before dispatch. A requested worktree must never silently fall back to shared files.
     fn spawn(
         self: &std::sync::Arc<Self>,
@@ -287,8 +310,7 @@ impl<L: Llm> Inner<L> {
                 child.set_effort(&effort)?;
             }
             self.children
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .insert(child.id().to_string(), child.clone());
             Ok(child)
         })();
@@ -321,8 +343,7 @@ impl<L: Llm> Inner<L> {
         };
         let (sender, receiver) = oneshot::channel();
         self.state
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .questions
             .insert(tool_use_id.to_string(), sender);
         let wait = tuning
@@ -453,6 +474,7 @@ impl<L: Llm> Inner<L> {
             Ok(tasks) => tasks,
             Err(message) => return Ok(ToolOutput::error(message)),
         };
+        let tasks_len = tasks.len();
         let parent_team = self.team.lock_unpoisoned().clone();
         let remaining = parent_team.as_ref().and_then(|member| member.budget.as_deref());
         let members = match super::team::batch(&tasks, remaining) {
@@ -464,6 +486,7 @@ impl<L: Llm> Inner<L> {
             name: String,
             agent: Option<String>,
             task: String,
+            sent: bool,
             child: Result<Session<L>, String>,
         }
         // Each task with its subagent, or why it could not be started.
@@ -521,18 +544,42 @@ impl<L: Llm> Inner<L> {
                 task: task.task,
                 name: task.name,
                 agent: agent_tag,
+                sent: false,
                 child,
             });
         }
         // Prepare every checkout before any agent can modify the source or contact its peers.
         for item in &mut started {
-            if let Ok(child) = &item.child
-                && !cancel.is_cancelled()
-            {
-                child.send(std::mem::take(&mut item.task));
+            if let Ok(child) = &item.child {
+                if !cancel.is_cancelled() {
+                    child.send(std::mem::take(&mut item.task));
+                    item.sent = true;
+                } else {
+                    // Cancelled before this subagent ever started: clean up any freshly created
+                    // unused worktree and drop its handle so cancelled spawns never leak checkouts.
+                    if let Some(wt) = child
+                        .worktree()
+                        .filter(|wt| Some(*wt) != self.worktree.as_ref())
+                        .cloned()
+                    {
+                        let _ = crate::worktree::remove(&wt);
+                    }
+                    self.children.lock_unpoisoned().remove(child.id());
+                }
             }
         }
-        let children: Vec<&Session<L>> = started.iter().filter_map(|item| item.child.as_ref().ok()).collect();
+        let sent_count = started.iter().filter(|item| item.sent).count();
+        if let Some(left) = remaining {
+            let unused = tasks_len.saturating_sub(sent_count);
+            if unused > 0 {
+                left.fetch_add(unused, std::sync::atomic::Ordering::AcqRel);
+            }
+        }
+        let children: Vec<&Session<L>> = started
+            .iter()
+            .filter(|item| item.sent)
+            .filter_map(|item| item.child.as_ref().ok())
+            .collect();
         let all_idle = async {
             for child in &children {
                 child.wait_idle().await;
@@ -560,12 +607,13 @@ impl<L: Llm> Inner<L> {
         for StartedDelegate {
             name,
             agent: agent_tag,
+            sent,
             child,
             ..
         } in &started
         {
             match child {
-                Ok(child) => {
+                Ok(child) if *sent => {
                     child.inner.team.lock_unpoisoned().take();
                     let (said, reason, error) = crate::session::report(&child.snapshot());
                     let note = match reason.as_str() {
@@ -606,6 +654,12 @@ impl<L: Llm> Inner<L> {
                     }
                     agents.push(entry);
                 }
+                Ok(_) => {
+                    parts.push(format!(
+                        "<subagent name=\"{name}\">\n[Cancelled before this subagent started.]\n</subagent>"
+                    ));
+                    agents.push(json!({ "name": name, "reason": "cancelled" }));
+                }
                 Err(error) => {
                     parts.push(format!(
                         "<subagent name=\"{name}\">\n[This subagent could not be started: {error}]\n</subagent>"
@@ -618,6 +672,7 @@ impl<L: Llm> Inner<L> {
                 }
             }
         }
+        self.prune_idle_children();
         Ok(ToolOutput {
             content: parts.join("\n\n"),
             is_error: finished == 0,

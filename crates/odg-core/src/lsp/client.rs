@@ -593,8 +593,7 @@ impl Client {
     ) -> Result<Vec<Value>, String> {
         let pulled = self
             .capabilities
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .get("diagnosticProvider")
             .is_some_and(|provider| !provider.is_null());
         if pulled {

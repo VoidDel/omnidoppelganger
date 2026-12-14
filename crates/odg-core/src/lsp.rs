@@ -402,8 +402,7 @@ impl LspHub {
     pub async fn insert(&self, root: &Path, language: &'static Language, client: Arc<Client>) {
         let cell = Arc::new(tokio::sync::OnceCell::new_with(Some(client)));
         self.clients
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .insert((root.to_path_buf(), language.key), cell);
     }
 }

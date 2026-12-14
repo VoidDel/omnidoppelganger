@@ -246,6 +246,16 @@ impl<L: Llm> Drop for TurnStatusGuard<'_, L> {
         if !self.armed {
             return;
         }
+        // Repair any open turn and unanswered `tool_use` blocks left behind by a panic unwind
+        // so the next in-process `send()` never submits a dangling `tool_use` to the provider.
+        if let Ok(appended) = self.inner.log.lock_unpoisoned().repair_tail() {
+            for envelope in appended {
+                self.inner.emit(UiEvent::Log {
+                    session_id: self.inner.id.clone(),
+                    envelope,
+                });
+            }
+        }
         {
             let mut state = self.inner.state.lock_unpoisoned();
             state.approvals.clear();
@@ -683,8 +693,7 @@ impl<L: Llm> Session<L> {
     pub fn has_session_file(&self, path: &str) -> bool {
         self.inner
             .log
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .events()
             .iter()
             .any(|envelope| match &envelope.event {
@@ -715,8 +724,7 @@ impl<L: Llm> Session<L> {
         }
         self.inner
             .log
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .events()
             .iter()
             .any(|envelope| match &envelope.event {
@@ -1105,8 +1113,7 @@ impl<L: Llm> Inner<L> {
         );
         let envelope = self
             .log
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .append(event)
             .map_err(|error| format!("cannot write the session log: {error}"))?;
         self.emit(UiEvent::Log {
@@ -1599,8 +1606,7 @@ impl<L: Llm> Inner<L> {
         };
         let wanted = real(path);
         self.log
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .events()
             .iter()
             .any(|envelope| match &envelope.event {
@@ -1643,8 +1649,7 @@ impl<L: Llm> Inner<L> {
     async fn run_turn(self: &Arc<Self>, (text, images, files): Said, cancel: &CancellationToken) {
         let turn = 1 + self
             .log
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .events()
             .iter()
             .filter(|envelope| matches!(envelope.event, Event::TurnStart { .. }))

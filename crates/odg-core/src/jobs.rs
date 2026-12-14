@@ -243,12 +243,10 @@ impl Jobs {
         for _ in 0..50 {
             if self
                 .jobs
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .get(id)?
                 .output
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .ended
                 .is_some()
             {
@@ -313,9 +311,29 @@ impl Jobs {
         self.jobs.lock_unpoisoned().get(id).map(|job| job.command.clone())
     }
 
+    /// Default maximum time [`Jobs::write`] waits for a child process to accept stdin bytes.
+    const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
     /// Write `text` to the job's standard input, then with `close` close it, which a program reading to the end of
-    /// its input takes as the end. What went wrong is said: no such job, it has ended, or its input is closed.
-    pub async fn write(&self, id: &str, text: &str, close: bool) -> Result<(), String> {
+    /// its input takes as the end. Honors `cancel` and a bounded write timeout so a child that ignores stdin
+    /// never hangs the turn or UI forever.
+    pub async fn write(&self, id: &str, text: &str, close: bool, cancel: &CancellationToken) -> Result<(), String> {
+        self.write_with_timeout(id, text, close, Self::WRITE_TIMEOUT, cancel)
+            .await
+    }
+
+    /// Like [`Jobs::write`], with an explicit `timeout`.
+    pub async fn write_with_timeout(
+        &self,
+        id: &str,
+        text: &str,
+        close: bool,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        if cancel.is_cancelled() {
+            return Err(format!("Writing input to job {id} was cancelled."));
+        }
         let (input, ended) = {
             let jobs = self.jobs.lock_unpoisoned();
             let job = jobs
@@ -327,15 +345,31 @@ impl Jobs {
         if ended {
             return Err(format!("Job {id} has ended: nothing reads its input any more."));
         }
-        let mut input = input.lock().await;
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut input = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(format!("Writing input to job {id} was cancelled.")),
+            () = tokio::time::sleep_until(deadline) => {
+                return Err(format!("Timed out writing input to job {id}: another write is still pending."));
+            }
+            guard = input.lock() => guard,
+        };
         let pipe = input.as_mut().ok_or_else(|| format!("Job {id}'s input was closed."))?;
         if !text.is_empty() {
-            pipe.write_all(text.as_bytes())
-                .await
-                .map_err(|error| format!("Job {id} took no input: {error}"))?;
-            pipe.flush()
-                .await
-                .map_err(|error| format!("Job {id} took no input: {error}"))?;
+            let write_fut = async {
+                pipe.write_all(text.as_bytes()).await?;
+                pipe.flush().await
+            };
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(format!("Writing input to job {id} was cancelled.")),
+                () = tokio::time::sleep_until(deadline) => {
+                    return Err(format!("Timed out writing input to job {id}: the program is not reading stdin."));
+                }
+                res = write_fut => {
+                    res.map_err(|error| format!("Job {id} took no input: {error}"))?;
+                }
+            }
         }
         if close {
             // Dropped, the pipe closes, and the program reads the end of its input.
@@ -351,12 +385,10 @@ impl Jobs {
         for _ in 0..50 {
             if self
                 .jobs
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .get(id)?
                 .output
-                .lock()
-                .unwrap()
+                .lock_unpoisoned()
                 .ended
                 .is_some()
             {
@@ -411,5 +443,100 @@ impl Jobs {
 impl Drop for Jobs {
     fn drop(&mut self) {
         self.kill_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn script_command(script: &str, dir: &std::path::Path) -> tokio::process::Command {
+        let mut cmd = if cfg!(windows) {
+            let mut c = tokio::process::Command::new("powershell.exe");
+            c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]);
+            c
+        } else {
+            let mut c = tokio::process::Command::new("sh");
+            c.args(["-c", script]);
+            c
+        };
+        cmd.current_dir(dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        cmd
+    }
+
+    #[tokio::test]
+    async fn start_write_read_close_and_remove_ended_lifecycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = Jobs::default();
+        let cancel = CancellationToken::new();
+        let script = if cfg!(windows) {
+            "$line = [Console]::In.ReadToEnd(); Write-Output \"GOT:$line\""
+        } else {
+            "cat | sed 's/^/GOT:/'"
+        };
+        let id = jobs.start("echo-stdin", script_command(script, dir.path())).unwrap();
+
+        jobs.write(&id, "hello-world\n", true, &cancel).await.unwrap();
+        let mut collected = String::new();
+        let mut ended = None;
+        for _ in 0..20 {
+            let rep = jobs.read(&id, Duration::from_millis(200), &cancel).await.unwrap();
+            collected.push_str(&rep.output);
+            if rep.ended.is_some() {
+                ended = rep.ended;
+                break;
+            }
+        }
+        assert!(collected.contains("GOT:hello-world"), "collected={collected:?}");
+        assert_eq!(ended, Some(Ended::Exited(Some(0))));
+        assert!(jobs.write(&id, "late", false, &cancel).await.is_err());
+        assert!(jobs.remove_ended(&id));
+        assert!(jobs.read(&id, Duration::from_millis(10), &cancel).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn write_honors_timeout_and_cancellation_when_child_ignores_stdin() {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = Jobs::default();
+        let sleep_script = if cfg!(windows) {
+            "Start-Sleep -Seconds 30"
+        } else {
+            "sleep 30"
+        };
+
+        // 1. Timeout when writing a payload larger than the OS pipe buffer to a process that never reads stdin.
+        let id = jobs
+            .start("sleep-timeout", script_command(sleep_script, dir.path()))
+            .unwrap();
+        let big = "x".repeat(4 * 1024 * 1024);
+        let cancel = CancellationToken::new();
+        let err = jobs
+            .write_with_timeout(&id, &big, false, Duration::from_millis(120), &cancel)
+            .await
+            .unwrap_err();
+        assert!(err.contains("Timed out writing input"), "unexpected error: {err}");
+        let stopped = jobs.stop(&id).await.unwrap();
+        assert!(stopped.ended.is_some());
+
+        // 2. Cancellation immediately aborts a blocked write.
+        let id2 = jobs
+            .start("sleep-cancel", script_command(sleep_script, dir.path()))
+            .unwrap();
+        let cancel2 = CancellationToken::new();
+        let trigger = cancel2.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            trigger.cancel();
+        });
+        let err2 = jobs
+            .write_with_timeout(&id2, &big, false, Duration::from_secs(10), &cancel2)
+            .await
+            .unwrap_err();
+        assert!(err2.contains("cancelled"), "unexpected error: {err2}");
+        let stopped2 = jobs.stop_from_ui(&id2).await.unwrap();
+        assert!(!stopped2.running);
     }
 }
