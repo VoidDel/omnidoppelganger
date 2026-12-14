@@ -105,14 +105,14 @@ pnpm run eval                                          # 确定性 Agent 场景�
 - **忘记先 `pnpm build` 导致 Cargo 报错或测到旧前端**：`src-tauri` 直接打包 `dist/`，改过前端或刚拉新分支时先跑 `pnpm build`。
 - **改动内置秘籍/斜杠命令触发 `check-docs.mjs` 失败**：
   - `scripts/check-docs.mjs` 会解析 `crates/odg-core/src/skills.rs` 中的 `pub const BUILTINS`，要求 `README.md` 和 `doc/user-guide.md` 同时包含每个秘籍的 `` `id` `` 以及对应的中文总数词（例如 16 部须写“十六部”，并禁止残留“十四部”、“十五部”等旧词）。
-  - 同时强校验 `/usage`、`/files`、`/git`、`/terminal`、`/init` 别名（`/立规矩`、`/规矩`）、“30 秒”超时说明、`doc/TOOLS.md`（`batch_inspect`、`read_only`、`v1.0.0`）与 `doc/privacy.md`（`auto_update_runtime`、`/v1/models`、`agy`）。
+  - 同时强校验 `/usage`、`/files`、`/git`、`/terminal`、`/plugins`、`/memory`、`/init` 别名（`/立规矩`、`/规矩`）、“30 秒”超时说明、`doc/TOOLS.md`（`batch_inspect`、`read_only` 与当前版本号）与 `doc/privacy.md`（`auto_update_runtime`、`/v1/models`、`agy`），以及 `README.md`（“当前是 X”）、`doc/ROADMAP.md` 的现状标题和 `doc/TOOLS.md` 的基准版本号，三者须与 `package.json` 版本一致。
 - **手改版本号漏掉清单**：发版改版本号不要手改单个文件，使用：
   ```bash
   node scripts/bump-version.mjs <版本号>
   cargo check --workspace
   node scripts/check-version.mjs
   ```
-  会自动同步根 `Cargo.toml`、`package.json`、`src-tauri/tauri.conf.json`、`packaging/arch/PKGBUILD` 与 `.SRCINFO`（各 crate 通过 `version.workspace = true` 继承）。
+  会自动同步根 `Cargo.toml`、`Cargo.lock` 里的工作区包、`package.json`、`src-tauri/tauri.conf.json`、`packaging/arch/PKGBUILD` 与 `.SRCINFO`，以及 `README.md` / `doc/ROADMAP.md` / `doc/TOOLS.md` 里的版本字样（各 crate 通过 `version.workspace = true` 继承）。
 - **切勿将根 `Cargo.toml` `[profile.release]` 的 `panic = "unwind"` 改为 `abort`**：`documents.rs` / `pdf.rs` 依赖 `std::panic::catch_unwind` 捕获第三方 PDF/Office 解析库内部 panic，改为 `abort` 会导致解析畸形文档直接杀掉整个应用。
 - **三端 CI 的 `#[cfg]` 死代码与导入警告**：CI 在 Windows、Ubuntu、macOS 均以 `clippy --all-targets -- -D warnings` 运行。修改 `notify.rs`（macOS 原生通知）、`sandbox.rs`（Linux Landlock / macOS `sandbox-exec`）、`pty.rs` 或 `cli_agents.rs`（Windows `.cmd` shim）时，所有平台专属类型、常量和 `use` 必须加齐 `#[cfg(...)]`。
 - **安全与权限红线**：

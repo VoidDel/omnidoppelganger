@@ -6,7 +6,7 @@
 
 在 [Issues](https://github.com/VoidDel/omnidoppelganger/issues/new/choose) 里选择对应的模板。反馈问题时请尽量写清楚：
 
-- **版本号**（“设置 › 外观 › 版本与更新”）与**操作系统**（Windows 10/11、macOS Apple Silicon、Linux 发行版与包格式）。
+- **版本号**（“设置 › 关于 › 版本与更新”）与**操作系统**（Windows 10/11、macOS Apple Silicon、Linux 发行版与包格式）。
 - **使用的宗门与心法**（例如 OpenAI / GLM / Gemini / 本机 `claude` 或 `agy` CLI）以及当时的**禁制**（如府内自便、放手施为）。
 - **做了什么、期望什么、实际发生了什么**；如果能稳定复现，请列出复现步骤。
 - 涉及会话或工具异常时，可以用会话的 **导出 Markdown**（`/export`）附上相关轮次的脱敏记录。**切勿上传含有真实密钥或令牌的 `~/.odg/credentials.json` 与 `~/.odg/mcp.json`**。
@@ -38,7 +38,7 @@ cargo run -p odg-cli -- --help
 | `src/` | React 19 + TypeScript 前端界面：从会话事件日志纯函数折叠渲染（`src/lib/fold.ts`）、代码工作台、Git 面板、终端与设置 |
 | `crates/odg-core/tests/evals.rs` | 确定性 Agent 核心评测集（覆盖多工具编辑、自定义压缩、审批拦截、提示词模板与批处理检索） |
 | `e2e/` | Windows WebView2 桌面端到端自动化测试（内置脚本化 Mock LLM 服务） |
-| `doc/` | [使用手册](doc/user-guide.md)、[常见问题](doc/faq.md)、[隐私政策](doc/privacy.md)、[工具设计](doc/TOOLS.md)、[Windows 沙箱设计](doc/WINDOWS_SANDBOX.md) 与 [路线图](doc/ROADMAP.md) |
+| `doc/` | [使用手册](doc/user-guide.md)、[常见问题](doc/faq.md)、[隐私政策](doc/privacy.md)、[工具设计](doc/TOOLS.md)、[灵宝（插件）](doc/PLUGINS.md)、[Windows 沙箱设计](doc/WINDOWS_SANDBOX.md) 与 [路线图](doc/ROADMAP.md) |
 
 计划做较大改动或引入新工具之前，建议先读一遍 [工具设计说明](doc/TOOLS.md) 和 [路线图](doc/ROADMAP.md)，并先开一个 Issue 对齐设计思路。
 
@@ -94,13 +94,13 @@ fix(pty): 响应 Windows ConPTY 光标位置查询避免测试挂起
 Rust 工作区下各 crate（`crates/odg-core`、`crates/odg-cli`、`src-tauri`）统一通过 `version.workspace = true` 继承根目录 `Cargo.toml` 中 `[workspace.package]` 的版本号。维护者发版时运行一键改版脚本同步全仓版本并执行门禁校验：
 
 ```bash
-node scripts/bump-version.mjs <版本号>   # 一键同步根 Cargo.toml [workspace.package]、package.json、src-tauri/tauri.conf.json 与 packaging/arch/PKGBUILD
+node scripts/bump-version.mjs <版本号>   # 一键同步根 Cargo.toml [workspace.package]、Cargo.lock、package.json、src-tauri/tauri.conf.json、packaging/arch/PKGBUILD 与 .SRCINFO，以及 README / 路线图 / 工具对照里的基准版本号
 cargo check --workspace                  # 更新 Cargo.lock 中的工作区包版本
 node scripts/check-version.mjs           # 校验全仓发布清单版本完全一致
 node scripts/check-docs.mjs              # 校验文档与内置秘籍/斜杠命令/工具源码一致
 ```
 
-提交版本变更并推送 `v<版本号>` 标签后，`.github/workflows/release.yml` 会自动校验标签版本，并在 Windows、macOS、Linux（Ubuntu 与 Arch）上构建经签名公证的桌面安装包、三端独立 `odg-cli` 压缩包、`latest.json` 自动更新清单与 `SHA256SUMS.txt` 发布到 GitHub Releases。
+提交版本变更并推送 `v<版本号>` 标签后，`.github/workflows/release.yml` 会自动校验标签版本，并在 Windows、macOS、Linux（Ubuntu 与 Arch）上构建桌面安装包、三端独立 `odg-cli` 压缩包、`latest.json` 自动更新清单与 `SHA256SUMS.txt` 发布到 GitHub Releases。商业代码签名（Windows）与 Apple 签名公证（macOS）需在仓库 Secrets 里配齐相应凭据才会启用（`APPLE_CERTIFICATE` / `APPLE_SIGNING_IDENTITY` / `WINDOWS_CERTIFICATE` 等）；未配置时仍会产出并发布安装包，但包是未签名 / Ad-hoc 签名的。Arch 包的 `sha256sums` 需发布后运行 `bash scripts/update-pkgbuild-sums.sh <版本号>` 回填。
 
 ## 许可
 

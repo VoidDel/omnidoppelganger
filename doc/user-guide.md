@@ -28,8 +28,8 @@
 
 从 [Releases](https://github.com/VoidDel/omnidoppelganger/releases) 下载对应系统的桌面安装包（同页还提供三平台独立的 `odg-cli` 命令行压缩包及 `SHA256SUMS.txt` 校验文件）：
 
-- **Windows 10 / 11（64 位）**：下载经代码签名的 `.exe`（NSIS 安装向导）或 `.msi` 安装包。Windows 10 若缺少 WebView2 运行时，安装程序会自动引导补装。
-- **macOS（Apple Silicon 与 Intel，macOS 12+）**：打开经 Apple Developer ID 签名与公证的 `.dmg`，把 **OmniDoppelganger** 拖进“应用程序”即可直接打开。（若运行的是本地无证书源码自编译的 Ad-hoc 包被系统拦截，可在终端执行一次 `xattr -cr /Applications/OmniDoppelganger.app` 放行。）
+- **Windows 10 / 11（64 位）**：下载 `.exe`（NSIS 安装向导）或 `.msi` 安装包。Windows 10 若缺少 WebView2 运行时，安装程序会自动引导补装。目前安装包尚未做商业代码签名，SmartScreen 拦下时点 **更多信息 › 仍要运行**（见[常见问题](faq.md)）。
+- **macOS（Apple Silicon 与 Intel，macOS 12+）**：下载 `.dmg`，把 **OmniDoppelganger** 拖进“应用程序”。目前安装包为本地 Ad-hoc 签名、尚未经 Apple 公证，首次打开若提示“已损坏 / 无法验证开发者”，可在终端执行一次 `xattr -cr /Applications/OmniDoppelganger.app` 放行。
 - **Linux（64 位）**：
   - Debian / Ubuntu：`sudo apt install ./OmniDoppelganger_*_amd64.deb`
   - Fedora / RHEL：`sudo dnf install ./OmniDoppelganger-*.x86_64.rpm`
@@ -142,6 +142,7 @@
 | `/mode` | `/禁制` | 切换当前分身的禁制（权限模式） |
 | `/rename <新名字>` | `/改名` | 修改当前会话标题 |
 | `/replay` | `/回溯` | 进入逐步回溯播放器，重演会话每一步 |
+| `/memory` | `/识海` `/记忆` | 打开识海页：查看与编辑跨会话记忆 |
 | `/plugins` · `/skills` · `/mcp` · `/schedule` · `/settings` | `/灵宝` · `/秘籍` · `/法器` · `/功课` · `/设置` | 打开对应的管理页 |
 
 此外，所有已启用的秘籍也会自动注册成 `/秘籍名 任务说明`，直接指定分身按该秘籍办事。以 `/` 开头但并非已知命令的句子（例如 `/usr/local/bin 找不到`）会照常当作普通消息发送。
@@ -213,7 +214,7 @@ arg-hint: <问题编号> [模块路径]
 ### 通行符与命令结界
 
 - **通行符（长期许可）**：审批命令、网站或 MCP 工具时，可选 **之后都准**（本会话有效）或 **此府永准**（写入 `~/.odg/grants.json`，重启后在该洞府依然有效，随时可在“设置 › 禁制 › 通行符”逐条收回）。带管道、重定向、子 shell 或 `sh` / `python` 等通用解释器的命令为防夹带任意逻辑，每次均需单独审批。
-- **结界（命令沙箱，macOS 与 Linux）**：在“设置 › 禁制”里开启结界后，分身执行的命令及其所有子进程只能向当前洞府、系统临时目录以及你显式填入的额外白名单目录写入文件（macOS 基于系统自带 `sandbox-exec`，Linux 基于内核 Landlock 5.13+，无需安装额外软件）。若包管理器因需写全局缓存被结界拦截，分身会说明原因并单独请示“出结界重跑一次”。
+- **结界（命令沙箱，macOS 与 Linux）**：在“设置 › 禁制”里开启结界后，分身执行的命令及其所有子进程只能向当前洞府、系统临时目录以及你显式填入的额外白名单目录写入文件（macOS 基于系统自带 `sandbox-exec`，Linux 基于内核 Landlock 5.13+，无需安装额外软件）。macOS 上还会自动拒绝写洞府及关联主仓的 `.git/{hooks,config,info}` 与 `.odg`；Linux 的 Landlock 只能按白名单放行，所以这项保护只在独立工作树分身里生效，普通仓库的 `.git` 目前没有内核级写保护。若包管理器因需写全局缓存被结界拦截，分身会说明原因并单独请示“出结界重跑一次”。
 
 ---
 
@@ -232,7 +233,7 @@ arg-hint: <问题编号> [模块路径]
 
 点左侧栏底部的 **法器**（或输入 `/mcp`）：
 
-- **10 件开箱即用内置法器**：远程直连的 **Context7**（查最新库文档）、**DeepWiki**（解读 GitHub 仓库）、**Microsoft Learn**、**Exa**（免密钥联网搜索）、**GitHub**（需填入个人访问令牌）；以及本机运行的 **Playwright**（自动化操作浏览器）、**Chrome DevTools**、**Sequential Thinking**、**Memory**（需本机装有 Node.js / `npx`）与 **Fetch**（需 `uvx`）。打开开关即可连接。
+- **10 件开箱即用内置法器**：远程直连的 **Context7**（查最新库文档）、**DeepWiki**（解读 GitHub 仓库）、**Microsoft Learn**、**Exa**（免密钥联网搜索）、**Magpie Search**（接入本机 Magpie 宗门的联网搜索与取网页）、**GitHub**（需填入个人访问令牌）；以及本机运行的 **Playwright**（自动化操作浏览器）、**Chrome DevTools**、**Sequential Thinking**（这三件需本机装有 Node.js / `npx`）与 **Fetch**（需 `uvx`）。打开开关即可连接。
 - **自定义 MCP 服务**：在页面下方粘贴通用 `mcpServers` JSON 配置（支持 `stdio` 本地进程与远程 HTTP/SSE 服务），或直接把 MCP 文档发给分身让它用 `add_mcp_server` 帮你写入 `~/.odg/mcp.json`（无论哪种禁制，新添置法器每次均需你核对并批准；已接入法器的工具与资源在“放手施为”下会自动放行）。
 - **内置联网搜索与取网页**：即使不配 MCP，分身也自带 `web_search`（在“设置 › 神通 › 天机阁”配置：支持智谱搜索接口，或无智谱密钥时自动回退到 Anthropic / OpenAI 官方自带搜索）与 `fetch_url`（将网页、在线 PDF、Office 文档转为纯文本读取）。
 
@@ -252,7 +253,7 @@ arg-hint: <问题编号> [模块路径]
 - **多层级安装与外挂**：可装入全局 `~/.odg/plugins/`，也可通过 `~/.odg/plugins.json` 外挂本机工程目录，或放在已授信项目的 `.odg/plugins/` 与 `.agents/plugins/`；界面支持一键启停与无侵入覆盖 MCP 环境变量（写入 `~/.odg/settings.json`，不改动插件原目录文件）。
 - **第三方灵宝坊（插件源/市场）**：切换到 **灵宝坊** 标签页，可添置 `owner/repo` GitHub 仓库、Git 地址、HTTPS `marketplace.json` 链接或本机目录作为插件源（兼容 `.claude-plugin/marketplace.json`、`marketplace.json` 及多插件仓库自动扫描，仅在添置或手动同步时联网，缓存于 `~/.odg/cache/marketplaces/`），支持关键词/分类检索、一键收入、Git 提交 SHA 校验及新版本升级。
 - **命令行管理**：`odg plugin list`、`odg plugin search [<关键词>]`、`odg plugin install <路径|Git仓库|插件名@源名> [--path 子目录] [--replace]`、`odg plugin enable|disable|remove <名称>`，以及 `odg plugin source list|add|remove|refresh`。
-- **让分身自行创建与打包插件**：直接在对话中描述你要封装的脚本、规则或工具（或调用 `/plugin-authoring`），分身会自动按内置 `plugin-authoring` 规范构建插件目录、完成自检并调用 `install_plugin` 请示安装。完整目录与字段规范见 [PLUGINS.md](PLUGINS.md)。
+- **让分身自行创建与打包插件**：直接在对话中描述你要封装的脚本、规则或工具，分身会自动按内置 `plugin-authoring` 规范构建插件目录、完成自检并调用 `install_plugin` 请示安装。（`/plugin-authoring` 要先在 **秘籍** 页启用内置秘籍 `plugin-authoring` 才会出现在 `/` 菜单里；直接说要做什么也可以，分身会自己 `load_skill`。）完整目录与字段规范见 [PLUGINS.md](PLUGINS.md)。
 
 ---
 
@@ -269,6 +270,7 @@ arg-hint: <问题编号> [模块路径]
 
 - **灵石用量与账单估算**：输入框下方的 **灵石** 实时展示当前上下文占用比例、累计输入/输出/缓存命中 Token 明细，并按主流模型公开单价估算本会话的美元开销（本机 CLI 与免密本地模型不计 API 费用）。点开灵石面板可直接调整自动压缩阈值（默认 20 万 Token）。
 - **上下文压缩（`/compact`）**：对话达到上限时会自动将前情浓缩为摘要；你也可以随时输入 `/compact`（或带保留重点，如 `/compact 保留数据库迁移约束与未修完的报错`）手动压缩。压缩时会自动原样保留最近刚完成的一整轮对话与文件上下文，避免刚讨论完的细节丢失，且旧消息仍完整保留在界面上供你翻阅。
+- **识海（跨会话记忆）**：分身用 `save_memory` / `delete_memory` 记下长期有效的偏好和洞府约定，存在 `~/.odg/memory/`（`global.md` 全局，`projects/<hash>.md` 按洞府分开）；每个会话开场自动带上（每段最多约 2000 字），保存后下一次请求起生效。可在 **设置 › 识海**（或 `/memory`）查看、编辑内容与开关。这两个工具只给主分身，子分身、旁聊与只读子分身看不到。
 - **按轮撤回文件改动**：分身每次用工具修改、新建、删除或移动文件前都会先拍下原貌快照（本机 CLI 引擎通过文件读写工具对洞府内普通文件所做的改动同样会自动记录前后快照）。点某轮消息上的撤回按钮，即可将该轮起由文件工具所做的改动一键还原（若某个文件后来又被你自己手动改过，程序会保护你的修改不予覆盖；注意：通过终端命令产生的文件变化不在撤回之列）。
 - **会话分叉与试错摘要**：想换一种实现思路时，点任意一轮消息下方的 **从这里分叉**（或标题栏的分叉按钮），即可带着此前全部上下文开启一个新分身；若原分支在那一点之后已经做过若干尝试，新分身还会收到一份简明的“原分支试错摘要”提示条，避免重蹈覆辙。分叉只复制对话记录，不复制磁盘文件。
 - **逐步回溯（`/replay`）**：点标题栏的回溯按钮，像播放录像一样按步重演整个会话的对话、工具调用、审批决策，右侧改动、终端、计划、产物四栏同步回到当时的状态，支持单步前后、倍速与拖拽进度。
@@ -333,7 +335,7 @@ odg --export <会话ID>                     # 换成实际 ID，查看已写入�
 
 ## 命令行 `odg`
 
-除桌面窗口外，还提供共用同一套 `~/.odg/` 配置、密钥、通行符、MCP 与秘籍的命令行工具 `odg`（可直接从 GitHub Releases 下载三平台独立 `odg-cli` 压缩包，macOS / Linux 也可在桌面端“设置 › 神通”一键软链至 `~/.local/bin/odg`，或源码构建 `cargo build --release -p odg-cli`）：
+除桌面窗口外，还提供共用同一套 `~/.odg/` 配置、密钥、通行符、MCP 与秘籍的命令行工具 `odg`（可从 GitHub Releases 下载三平台独立 `odg-cli` 压缩包，或源码构建 `cargo build --release -p odg-cli`；macOS / Linux 下已装好 `odg` 时，桌面端 **设置 › 通用 › 命令行工具** 可把它软链到 `~/.local/bin/odg`——桌面程序同目录及 `/usr/bin`、`/usr/local/bin` 下都找不到 `odg` 时会提示先从 Releases 下载 `odg-cli`）：
 
 ```bash
 # 查看当前 CLI 版本号
@@ -369,12 +371,17 @@ odg --export 8f3a1c > session-notes.md
 
 ## 检查更新与设置一览
 
-打开设置（左下角齿轮或 `/settings`），顶部按四页组织：
+打开设置（左下角齿轮或 `/settings`），左侧纵向页签依次是：
 
-- **心法**：添加/管理宗门、API 密钥与自定义接口地址，查看 Antigravity / Magpie 订阅额度，设置新分身默认的宗门、心法、境界及上下文窗口大小。
+- **心法**：添加/管理宗门、API 密钥、Kimi 账号登录与自定义接口地址，设置新分身默认的宗门、心法、境界及上下文窗口大小。
+- **账房**：查看 API 预估花费、订阅等效价值与订阅额度（含 Antigravity 与 Kimi 订阅），管理 models.dev 单价同步与自定义模型价格。
+- **识海**：查看、编辑和开关跨会话记忆（`~/.odg/memory/` 下的全局与按洞府 Markdown）。
+- **灵宝 / 秘籍 / 法器**：管理灵宝插件包与灵宝坊、秘籍（Skills）与 MCP 外部工具服务。
 - **禁制**：设置新分身默认禁制、开启/关闭护法及选用审核模型、调整“放手施为”请示超时秒数、开启/配置命令结界（macOS / Linux）、设置自动压缩上下文上限，以及按洞府查看和收回“通行符”（长期授权与项目信任）。
-- **神通**：配置“天机阁”联网搜索引擎、选定“丹青”生图画师、一键安装/更新或移除“文房”独立 Python 运行时（可按需开关 `auto_update_runtime`，默认关闭不静默联网）、管理“语言服务”（LSP），以及在 macOS / Linux 下将 `odg` CLI 一键链接到 `~/.local/bin/odg`。
-- **外观**：切换界面语言（**雅言中文** `zh-CN` / **现代中文** `zh-plain` / **English** `en`）、切换亮色/暗色宣纸主题（天色）、在 **版本与更新** 中查看当前静态版本号并一键检查/校验签名执行应用内平滑升级，以及在 **帮助与文档** 中直达本手册、常见问题、隐私说明和问题反馈页面。（当应用窗口不在前台时，分身完成回合或停下候旨还会自动推送系统桌面通知。）
+- **神通**：配置“天机阁”联网搜索引擎、选定“丹青”生图画师、一键安装/更新或移除“文房”独立 Python 运行时（可按需开关 `auto_update_runtime`，默认关闭不静默联网）、管理“语言服务”（LSP）。
+- **通用**：关闭到托盘、安装开机后台守护与“独立后台任务”的守护进程、提交后台任务，以及在 macOS / Linux 下把已装好的 `odg` 软链到 `~/.local/bin/odg`。
+- **外观**：切换界面语言（**雅言中文** `zh-CN` / **现代中文** `zh-plain` / **English** `en`）与亮色/暗色宣纸主题（天色）。
+- **关于**：在 **版本与更新** 中查看当前静态版本号并一键检查/校验签名执行应用内平滑升级，在 **帮助与文档** 中直达本手册、常见问题、隐私说明和问题反馈页面。（当应用窗口不在前台时，分身完成回合或停下候旨还会自动推送系统桌面通知。）
 
 ---
 
@@ -415,17 +422,23 @@ macOS 上把下面表里的 `Ctrl` 换成 `⌘`（切换到终端的 `` Ctrl+` `
 | `schedules.json` | 功课（定时任务）配置 |
 | `model-usage.json` | 本地各模型累计 Token 消耗统计与限流/额度冷却截止时间 |
 | `models.json` | 各供应商返回的模型上下文窗口大小缓存 |
+| `usage-ledger.v1.jsonl` | 逐次用量流水（时间、会话、宗门、模型、Token 与估算费用） |
+| `pricing-cache.json` · `custom-pricing.json` | 从 models.dev 同步的单价缓存，以及你自定义的单价覆盖 |
+| `memory/` | 识海（跨会话记忆）：`global.md` 全局偏好，`projects/<hash>.md` 按洞府记录，`projects/index.json` 为其索引 |
+| `kimi-oauth.json` · `kimi-device-id` | Kimi 订阅登录（OAuth）凭据与本机设备标识，`0600` 权限 |
 | `skills/` | 已启用或自建的全局秘籍（`<名称>/SKILL.md`） |
 | `prompts/` | 全局参数化提示词模板（`<命令名>.md`） |
+| `plugins/` · `plugins.json` · `cache/marketplaces/` | 收入全局的灵宝插件包、外挂的本机灵宝目录清单与第三方灵宝坊的本地缓存 |
 | `lsp/` · `runtime/` | 按需下载的独立语言服务可执行文件，以及文房 Python 3.12 与文档库 |
 | `worktrees/` | 独立工作树分身的 Git Worktree 目录 |
 | `闲谈/` | “闲谈”会话默认读写文件的目录 |
 | `pastes/` | 输入框粘贴超长文本生成的本地临时附件（超过 7 天或从草稿移除时自动清理） |
-| `mcp-memory.jsonl` | 启用内置 `memory` 本机 MCP 法器时的本地跨会话记忆文件 |
+| `background/` | 独立后台任务的队列与状态（任务文本、目录、状态、会话 ID） |
+| `logs/` | 开机后台守护进程（`odg daemon install`）的日志 |
 | `app-icon.png` | Windows / Linux 原生系统桌面通知使用的本地应用图标缓存 |
 | `tmp/` | 本机 CLI 通信、秘籍拉取与快照中转的私有临时目录（不写入系统公共 `/tmp`） |
 
-API 密钥默认保存在操作系统的安全凭据存储中（Windows 凭据管理器、macOS 钥匙串——官方签名包自动绑定 Developer ID Team ID ACL、Linux Secret Service，条目归在 `OmniDoppelganger` 名下）。在 macOS 与 Linux（Unix）下，`~/.odg/` 根目录及 `sessions/`、`pastes/`、`tmp/` 等敏感子目录统一强制设为 `0700`（仅当前用户可读写），`credentials.json` 与 `mcp.json` 等敏感配置以 `0600` 权限原子写入并拒绝悬空符号链接。卸载应用不会自动删除 `~/.odg/`；如需彻底清除所有本地记录，删除 `~/.odg/` 目录并在系统凭据管理器中移除 `OmniDoppelganger` 相关条目即可。
+API 密钥默认保存在操作系统的安全凭据存储中（Windows 凭据管理器、macOS 钥匙串——配置了 Developer ID 签名时绑定对应 Team ID 的 ACL、Linux Secret Service，条目归在 `OmniDoppelganger` 名下）；例外是 Kimi 订阅账号登录（OAuth）换来的访问与刷新令牌，按 `0600` 存在 `kimi-oauth.json` 里。在 macOS 与 Linux（Unix）下，`~/.odg/` 根目录及 `sessions/`、`pastes/`、`tmp/` 等敏感子目录统一强制设为 `0700`（仅当前用户可读写），`credentials.json` 与 `mcp.json` 等敏感配置以 `0600` 权限原子写入并拒绝悬空符号链接。卸载应用不会自动删除 `~/.odg/`；如需彻底清除所有本地记录，删除 `~/.odg/` 目录并在系统凭据管理器中移除 `OmniDoppelganger` 相关条目即可。
 
 ### 常用环境变量
 

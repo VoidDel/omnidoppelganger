@@ -12,8 +12,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-const REQUIRED_SLASH_COMMANDS = ["/usage", "/files", "/git", "/terminal"];
+const REQUIRED_SLASH_COMMANDS = ["/usage", "/files", "/git", "/terminal", "/plugins", "/memory"];
 const STALE_SKILL_COUNT_PHRASES = ["十四部", "十五部", "十余部"];
+// Features that were removed from the product; user docs must not describe them as present.
+const STALE_DOC_TOKENS = ["mcp-memory.jsonl"];
 
 function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -160,8 +162,8 @@ export function checkDocs(options = {}) {
     if (!/`?read_only`?/.test(toolsContent)) {
       errors.push(`${toolsRel}:1: missing read-only subagent (\`read_only: true\`) documentation`);
     }
-    if (!toolsContent.includes("v1.0.0")) {
-      errors.push(`${toolsRel}:1: baseline version has not been updated to v1.0.0`);
+    if (!/基线更新至\s*`v[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*`/.test(toolsContent)) {
+      errors.push(`${toolsRel}:1: missing baseline version claim (expected "基线更新至 \`v<版本号>\`")`);
     }
   }
 
@@ -175,6 +177,69 @@ export function checkDocs(options = {}) {
     for (const token of ["auto_update_runtime", "/v1/models", "agy"]) {
       if (!privacyContent.includes(token)) {
         errors.push(`${privacyRel}:1: missing required privacy disclosure token "${token}"`);
+      }
+    }
+  }
+
+  // 5. Version claims in user-facing docs must match package.json
+  const pkgRel = "package.json";
+  const pkgAbs = join(rootDir, pkgRel);
+  let pkgVersion = null;
+  if (!existsSync(pkgAbs)) {
+    errors.push(`${pkgRel}:1: file is missing`);
+  } else {
+    try {
+      const parsed = JSON.parse(readFileSync(pkgAbs, "utf8"));
+      if (typeof parsed?.version === "string" && parsed.version.trim() !== "") {
+        pkgVersion = parsed.version.trim();
+      }
+    } catch (err) {
+      errors.push(`${pkgRel}:1: invalid JSON (${err instanceof Error ? err.message : String(err)})`);
+    }
+    if (!pkgVersion) {
+      errors.push(`${pkgRel}:1: missing top-level string "version"`);
+    }
+  }
+
+  const versionClaims = [
+    { file: "README.md", label: "当前是 <版本号>", pattern: /当前是\s*([0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*)/ },
+    {
+      file: "doc/ROADMAP.md",
+      label: "## 现状（v<版本号>）",
+      pattern: /##\s*现状（v([0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*)）/,
+    },
+    {
+      file: "doc/TOOLS.md",
+      label: "基线更新至 `v<版本号>`",
+      pattern: /基线更新至\s*`v([0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*)`/,
+    },
+  ];
+  for (const claim of versionClaims) {
+    const abs = join(rootDir, claim.file);
+    if (!existsSync(abs)) {
+      continue;
+    }
+    const content = readFileSync(abs, "utf8");
+    const match = content.match(claim.pattern);
+    if (!match) {
+      errors.push(`${claim.file}:1: missing version claim (${claim.label})`);
+      continue;
+    }
+    if (pkgVersion && match[1] !== pkgVersion) {
+      errors.push(
+        `${claim.file}:${findLineNumber(content, match[0])}: claims version "${match[1]}" but ${pkgRel} is "${pkgVersion}"`,
+      );
+    }
+  }
+
+  // 6. Removed features must not linger in user-facing docs
+  for (const docRel of ["README.md", "doc/user-guide.md", "doc/privacy.md", "doc/faq.md"]) {
+    const abs = join(rootDir, docRel);
+    if (!existsSync(abs)) continue;
+    const content = readFileSync(abs, "utf8");
+    for (const token of STALE_DOC_TOKENS) {
+      if (content.includes(token)) {
+        errors.push(`${docRel}:${findLineNumber(content, token)}: mentions removed token "${token}"`);
       }
     }
   }
@@ -248,7 +313,8 @@ function main() {
     `Docs consistency check passed:\n` +
       `  - Built-in skills (${result.builtinSkills.length}, "${result.expectedCountPhrase}"): ${result.builtinSkills.join(", ")}\n` +
       `  - Slash commands verified in README.md & doc/user-guide.md: ${result.requiredSlashCommands.join(", ")} (plus /init aliases /立规矩, /规矩 & 30s inline timeout)\n` +
-      `  - Tool & privacy docs verified: doc/TOOLS.md (batch_inspect, read_only, v1.0.0), doc/privacy.md (auto_update_runtime, /v1/models, agy)`,
+      `  - Tool & privacy docs verified: doc/TOOLS.md (batch_inspect, read_only, baseline version), doc/privacy.md (auto_update_runtime, /v1/models, agy)\n` +
+      `  - Version claims verified against package.json: README.md, doc/ROADMAP.md, doc/TOOLS.md (no stale tokens: ${STALE_DOC_TOKENS.join(", ")})`,
   );
 }
 

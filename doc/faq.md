@@ -118,7 +118,7 @@ xattr -cr /Applications/OmniDoppelganger.app
 
 ### 启用本机 MCP 法器（如 Playwright、Fetch）时报找不到 `npx` 或 `uvx`？
 
-Playwright、Chrome DevTools、Memory、Sequential Thinking 依赖本机安装 [Node.js](https://nodejs.org/)（提供 `npx`），Fetch 依赖安装 [uv](https://docs.astral.sh/uv/)（提供 `uvx`）。装好后在“法器”页重新拨动开关即可连接；无需 Node / uv 的纯云端搜索可启用内置的 **Exa** 或 **Context7**。
+Playwright、Chrome DevTools、Sequential Thinking 依赖本机安装 [Node.js](https://nodejs.org/)（提供 `npx`），Fetch 依赖安装 [uv](https://docs.astral.sh/uv/)（提供 `uvx`）。装好后在“法器”页重新拨动开关即可连接；无需 Node / uv 的纯云端搜索可启用内置的 **Exa** 或 **Context7**。
 
 ### 代码导航（`code_nav`）第一次调用为什么比较慢？
 
@@ -138,7 +138,7 @@ Playwright、Chrome DevTools、Memory、Sequential Thinking 依赖本机安装 [
 
 ### 在哪里看版本更新？检查更新失败是怎么回事？
 
-打开 **设置 › 外观 › 版本与更新** 点 **检查更新**，应用会请求 GitHub Releases 接口比对最新正式版。如果本机网络无法直连 `api.github.com`，检查会提示网络错误，直接浏览器访问 [Releases 页面](https://github.com/VoidDel/omnidoppelganger/releases) 查看即可。
+打开 **设置 › 关于 › 版本与更新** 点 **检查更新**，应用会请求 GitHub Releases 接口比对最新正式版。如果本机网络无法直连 `api.github.com`，检查会提示网络错误，直接浏览器访问 [Releases 页面](https://github.com/VoidDel/omnidoppelganger/releases) 查看即可。
 
 ### 反馈 Bug 时怎么附上排查信息又不泄露隐私？
 

@@ -12,6 +12,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkVersions } from "./check-version.mjs";
+import { checkDocs } from "./check-docs.mjs";
 
 const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SEMVER_REGEX = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -93,11 +94,45 @@ function updateSrcinfo(content, oldPkgver, nextVersion) {
   const eol = content.includes("\r\n") ? "\r\n" : "\n";
   const pkgverSafe = nextVersion.replace(/-/g, "_");
   let out = content.replace(/^(\s*pkgver\s*=\s*)\S+/gm, `$1${pkgverSafe}`);
+  // Pin the release tarball source line to this version even when it had drifted behind.
+  out = out.replace(
+    /^(\s*source\s*=\s*\S+?-)[0-9][^\s:]*?(\.tar\.gz::\S*?\/archive\/refs\/tags\/v)[^\s]+?(\.tar\.gz)/gm,
+    `$1${pkgverSafe}$2${pkgverSafe}$3`,
+  );
   if (oldPkgver && oldPkgver !== pkgverSafe) {
     out = out.replaceAll(`omnidoppelganger-${oldPkgver}.tar.gz`, `omnidoppelganger-${pkgverSafe}.tar.gz`);
     out = out.replaceAll(`/refs/tags/v${oldPkgver}.tar.gz`, `/refs/tags/v${pkgverSafe}.tar.gz`);
   }
   return out.replace(/\r?\n/g, eol);
+}
+
+/** Version claims written into user-facing docs; kept in sync with the manifests above. */
+const DOC_VERSION_CLAIMS = [
+  { file: "README.md", pattern: /(当前是\s*)[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*/, replacement: (v) => `$1${v}` },
+  {
+    file: "doc/ROADMAP.md",
+    pattern: /(##\s*现状（v)[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*(）)/,
+    replacement: (v) => `$1${v}$2`,
+  },
+  {
+    file: "doc/TOOLS.md",
+    pattern: /(基线更新至\s*`v)[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*(`)/,
+    replacement: (v) => `$1${v}$2`,
+  },
+];
+
+function updateDocVersionClaims(rootDir, version, touched) {
+  for (const claim of DOC_VERSION_CLAIMS) {
+    const abs = join(rootDir, claim.file);
+    if (!existsSync(abs)) continue;
+    const before = readFileSync(abs, "utf8");
+    if (!claim.pattern.test(before)) continue;
+    const after = before.replace(claim.pattern, claim.replacement(version));
+    if (after !== before) {
+      writeFileSync(abs, after, "utf8");
+      touched.push(claim.file);
+    }
+  }
 }
 
 function updateCargoLock(content, pkgNames, version) {
@@ -166,9 +201,16 @@ export function bumpVersion(options) {
     touched.push(srcinfoRel);
   }
 
+  // 4. Version claims in user-facing docs
+  updateDocVersionClaims(rootDir, version, touched);
+
   const check = checkVersions({ rootDir, expectedTagVersion: version.replace(/-/g, "_") === version ? version : null });
   if (!check.ok && version.indexOf("-") === -1) {
     throw new Error(`post-bump verification failed:\n${[...check.errors, ...check.mismatches.map((m) => `${m.file}:${m.line}: ${m.version}`)].join("\n")}`);
+  }
+  const docs = checkDocs({ rootDir });
+  if (!docs.ok) {
+    throw new Error(`post-bump docs verification failed:\n${docs.errors.join("\n")}`);
   }
 
   return { version, touched };
