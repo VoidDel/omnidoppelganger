@@ -921,3 +921,69 @@ fn lands_isolated_worktree_session_into_origin_and_rejects_invalid_targets() {
         String::from_utf8_lossy(&busy_land.stderr)
     );
 }
+
+#[test]
+fn daemon_completes_after_submitter_exits_and_exposes_session() {
+    use std::time::{Duration, Instant};
+    struct Process(std::process::Child);
+    impl Drop for Process {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let (address, server) = serve(vec![Reply {
+        text: "background result",
+        tool: None,
+    }]);
+    let cli = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_odg"));
+        cmd.env("ODG_HOME", home.path())
+            .current_dir(workspace.path())
+            .stdin(Stdio::null());
+        cmd
+    };
+    let _daemon = Process(
+        cli()
+            .args(["daemon", "run"])
+            .env("ANTHROPIC_BASE_URL", address)
+            .env("ANTHROPIC_API_KEY", "test-key")
+            .spawn()
+            .unwrap(),
+    );
+    let queue = odg_core::background::Queue::open(home.path()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !queue.online().unwrap() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !cli()
+            .args(["daemon", "submit", "--yes", "unsafe"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let sent = cli().args(["daemon", "submit", "test task"]).output().unwrap();
+    assert!(sent.status.success(), "{sent:?}");
+    let job = loop {
+        let jobs = cli().args(["daemon", "jobs"]).output().unwrap();
+        let list: Value = serde_json::from_slice(&jobs.stdout).unwrap();
+        let job = &list[0];
+        assert_eq!(job["id"], String::from_utf8_lossy(&sent.stdout).trim());
+        if job["state"] == "completed" {
+            break job.clone();
+        }
+        assert!(Instant::now() < deadline && job["state"] != "failed", "{job}");
+        std::thread::sleep(Duration::from_millis(150));
+    };
+    let export = cli()
+        .args(["--export", job["session"].as_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&export.stdout).contains("background result"));
+    assert_eq!(server.join().unwrap().len(), 1);
+}

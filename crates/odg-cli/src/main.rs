@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use odg_core::agent::{Services, Session, Status, Tuning, UiEvent};
 use odg_core::anthropic::{AnthropicClient, DEFAULT_BASE_URL};
+use odg_core::background::{Job, Queue, State};
 use odg_core::events::{Decision, Event, Question, QuestionKind, Reply};
 use odg_core::grants::GrantStore;
 use odg_core::llm::StreamDelta;
@@ -33,7 +34,8 @@ Usage:
   odg --export <session-id>
   odg --land <session-id>
   odg plugin <list|install|enable|disable|remove> [args]
-  odg daemon <run|install|uninstall|status>
+  odg daemon <run|install|uninstall|status|jobs>
+  odg daemon submit [-C <workspace>] [-w] <task>  (at most edit mode, deny prompts)
 
 Options:
   -C, --workspace <dir>   The folder to work in. Default: the current folder.
@@ -467,6 +469,10 @@ fn resolve_effective_mode(
 }
 
 async fn run(options: Options) -> Result<ExitOutcome, RunError> {
+    run_turn(options, None).await
+}
+
+async fn run_turn(options: Options, background: Option<(&Queue, &mut Job)>) -> Result<ExitOutcome, RunError> {
     tokio::task::spawn_blocking(|| {
         odg_core::fsutil::prune_stale_temp_files(Duration::from_secs(86_400));
     });
@@ -757,7 +763,11 @@ async fn run(options: Options) -> Result<ExitOutcome, RunError> {
         is_cli_provider,
         existing_summary.is_some(),
         session.mode(),
-        saved.mode,
+        if background.is_some() && matches!(saved.mode, Mode::Auto | Mode::Bypass) {
+            Mode::Edit
+        } else {
+            saved.mode
+        },
     ) {
         session.set_mode(effective_mode);
     }
@@ -830,6 +840,10 @@ async fn run(options: Options) -> Result<ExitOutcome, RunError> {
         );
     }
     let mut signals = ShutdownSignals::new();
+    if let Some((queue, job)) = background {
+        job.session = Some(session.id().to_owned());
+        queue.save(job).map_err(|e| e.to_string())?;
+    }
     session.send(task_to_send);
 
     // Whether the agent's words on standard output still lack their closing newline.
@@ -1201,8 +1215,46 @@ fn main() -> ExitCode {
     runtime_main()
 }
 
-/// Run the headless schedule daemon (`odg daemon <run|install|uninstall|status>`).
-async fn run_daemon(subcommand: &str) -> ExitCode {
+async fn run_background(queue: &Queue, mut job: Job) -> std::io::Result<()> {
+    let opts = Options {
+        task: job.task.clone(),
+        workspace: job.workspace.clone(),
+        worktree: job.worktree,
+        answer: Some(Answer::No),
+        ..Options::default()
+    };
+    job.state = match run_turn(opts, Some((queue, &mut job))).await {
+        Ok(ExitOutcome::Completed) => State::Completed,
+        Ok(ExitOutcome::Failed) => State::Failed,
+        Ok(ExitOutcome::Interrupted) => State::Interrupted,
+        Err(RunError::Runtime(e)) => {
+            job.error = Some(e);
+            State::Failed
+        }
+    };
+    queue.save(&job)
+}
+
+fn submit_background(queue: &Queue, args: &[String]) -> Result<Job, String> {
+    let opts = parse(args.iter().cloned())?;
+    if opts.resume.is_some()
+        || opts.continue_latest
+        || opts.export.is_some()
+        || opts.land.is_some()
+        || opts.mode.is_some()
+        || opts.answer.is_some()
+        || opts.provider.is_some()
+        || opts.model.is_some()
+        || opts.json
+    {
+        return Err("daemon submit accepts only -C, -w and a task".into());
+    }
+    queue
+        .submit(&opts.workspace, &opts.task, opts.worktree)
+        .map_err(|e| e.to_string())
+}
+
+async fn run_daemon(subcommand: &str, args: &[String]) -> ExitCode {
     let home = settings::home();
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
@@ -1211,8 +1263,36 @@ async fn run_daemon(subcommand: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let queue = match Queue::open(&home) {
+        Ok(queue) => queue,
+        Err(e) => {
+            eprintln!("odg daemon: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     match subcommand {
+        "submit" => match submit_background(&queue, args) {
+            Ok(job) => {
+                println!("{}", job.id);
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("odg daemon submit: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        "jobs" => match queue.list() {
+            Ok(jobs) => {
+                println!("{}", json!(jobs));
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("odg daemon jobs: {e}");
+                ExitCode::FAILURE
+            }
+        },
         "status" => {
+            println!("worker: {}", queue.online().unwrap_or(false));
             let st = odg_core::daemon::status(&exe);
             println!(
                 "platform: {}\ninstalled: {}\nrunning: {}\nservice: {}\nexecutable: {}",
@@ -1241,12 +1321,24 @@ async fn run_daemon(subcommand: &str) -> ExitCode {
             }
         },
         "run" => {
-            eprintln!("odg daemon: watching schedules in {}", home.display());
+            let mut worker = match queue.worker() {
+                Ok(worker) => worker,
+                Err(e) => {
+                    eprintln!("odg daemon: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let mut signals = ShutdownSignals::new();
+            let mut jobs = tokio::time::interval(Duration::from_secs(1));
+            jobs.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            eprintln!("odg daemon: watching jobs and schedules in {}", home.display());
             let schedules = odg_core::schedule::ScheduleStore::new(home.join("schedules.json"));
             let mut tick = tokio::time::interval(Duration::from_secs(5));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {
+                    biased;
+                    _ = signals.recv() => {
                         eprintln!("odg daemon: shutting down.");
                         break;
                     }
@@ -1293,12 +1385,26 @@ async fn run_daemon(subcommand: &str) -> ExitCode {
                             let _ = schedules.record(&item.id, run_rec);
                         }
                     }
+                    _ = jobs.tick() => {
+                        match worker.claim() {
+                            Ok(Some(job)) => {
+                                if let Err(e) = run_background(&worker.queue, job).await {
+                                    eprintln!("odg daemon: {e}");
+                                    return ExitCode::FAILURE;
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(e) => eprintln!("odg daemon: {e}"),
+                        }
+                    }
                 }
             }
             ExitCode::SUCCESS
         }
         other => {
-            eprintln!("odg daemon: unknown subcommand `{other}` (expected run, install, uninstall, or status)");
+            eprintln!(
+                "odg daemon: unknown subcommand `{other}` (expected run, install, uninstall, status, submit or jobs)"
+            );
             ExitCode::from(2)
         }
     }
@@ -1771,7 +1877,7 @@ async fn runtime_main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     if raw_args.first().map(String::as_str) == Some("daemon") {
         let sub = raw_args.get(1).map(String::as_str).unwrap_or("status");
-        return run_daemon(sub).await;
+        return run_daemon(sub, raw_args.get(2..).unwrap_or_default()).await;
     }
     if matches!(raw_args.first().map(String::as_str), Some("plugin" | "plugins")) {
         return run_plugin(&raw_args[1..]).await;

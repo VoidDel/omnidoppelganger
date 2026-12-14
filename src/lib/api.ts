@@ -280,6 +280,9 @@ export const api = {
   checkAppUpdate: () => invoke<UpdateStatus>("check_app_update"),
   installAppUpdate: () => invoke<boolean>("install_app_update"),
   installCliLink: () => invoke<string>("install_cli_link"),
+  backgroundJobs: () => invoke<[boolean, BackgroundJob[]]>("background_jobs"),
+  submitBackground: (workspace: string, task: string, worktree: boolean) =>
+    invoke<string>("submit_background", { workspace, task, worktree }),
   daemonStatus: () => invoke<DaemonStatus>("daemon_status"),
   installDaemon: () => invoke<DaemonStatus>("install_daemon"),
   uninstallDaemon: () => invoke<DaemonStatus>("uninstall_daemon"),
@@ -325,3 +328,12 @@ export const api = {
   removeRuntime: () => invoke<RuntimeView>("remove_runtime"),
   onRuntimeProgress: (handler: (step: RuntimeProgress) => void) => listen<RuntimeProgress>("runtime-progress", (event) => handler(event.payload)),
 };
+
+export interface BackgroundJob {
+  id: string;
+  task: string;
+  workspace: string;
+  state: "queued" | "running" | "completed" | "failed" | "interrupted";
+  session: string | null;
+  error: string | null;
+}

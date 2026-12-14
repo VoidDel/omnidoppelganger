@@ -232,6 +232,8 @@ app-icon.svg       应用图标的源文件
 
 ## 命令行
 
+运行 `odg daemon run` 后，可在另一个终端用 `odg daemon submit -C . "梳理模块依赖"` 或通过 **设置 › 通用 › 独立后台任务** 提交任务。退出桌面应用后守护进程继续执行，用 `odg daemon jobs` 查看状态。详见[独立后台任务](doc/user-guide.md#独立后台任务)。
+
 不开窗口也能跑一次任务（Releases 提供三平台独立 `odg-cli` 压缩包，macOS / Linux 也可在桌面端设置页一键软链至 `~/.local/bin/odg`）：
 
 ```sh

@@ -432,8 +432,8 @@ fn invoke_handler_registers_all_102_frontend_api_commands() {
 
     assert_eq!(
         frontend_cmds.len(),
-        130,
-        "expected 130 invoke commands in api.ts, got: {frontend_cmds:?}"
+        132,
+        "expected 132 invoke commands in api.ts, got: {frontend_cmds:?}"
     );
     assert!(frontend_cmds.contains("list_plugins"));
     assert!(frontend_cmds.contains("switch_plugin"));
@@ -444,6 +444,8 @@ fn invoke_handler_registers_all_102_frontend_api_commands() {
     assert!(frontend_cmds.contains("add_plugin_source"));
     assert!(frontend_cmds.contains("remove_plugin_source"));
     assert!(frontend_cmds.contains("refresh_plugin_sources"));
+    assert!(frontend_cmds.contains("background_jobs"));
+    assert!(frontend_cmds.contains("submit_background"));
     assert!(frontend_cmds.contains("daemon_status"));
     assert!(frontend_cmds.contains("install_daemon"));
     assert!(frontend_cmds.contains("uninstall_daemon"));

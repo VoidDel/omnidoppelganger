@@ -1,7 +1,7 @@
 import "../styles/pages.css";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { LOCALE_OPTIONS, resolveLocale, useI18n } from "../i18n";
-import { api } from "../lib/api";
+import { api, type BackgroundJob } from "../lib/api";
 import { effortName, effortNote } from "../lib/efforts";
 import { localizeBackendError } from "../lib/errorCode";
 import { mcpTool, shortCount } from "../lib/fold";
@@ -865,6 +865,81 @@ function MemorySection() {
   );
 }
 
+const jobLabels = { queued: "排队中", running: "执行中", completed: "已完成", failed: "失败", interrupted: "已中断" };
+
+function BackgroundJobs() {
+  const [online, setOnline] = useState<boolean | null>(null);
+  const [jobs, setJobs] = useState<BackgroundJob[]>([]);
+  const [task, setTask] = useState("");
+  const [isolated, setIsolated] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [readError, setReadError] = useState("");
+
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      try {
+        const [active, list] = await api.backgroundJobs();
+        if (stopped) return;
+        setOnline(active);
+        setJobs(list.reverse());
+        setReadError("");
+      } catch (err) {
+        if (stopped) return;
+        setOnline(null);
+        setReadError(String(err));
+      }
+      timer = setTimeout(refresh, 3000);
+    }
+    void refresh();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, []);
+
+  async function submit() {
+    setBusy(true);
+    setError("");
+    try {
+      const folder = await api.pickFolder("选择后台任务的洞府");
+      if (!folder) return;
+      await api.submitBackground(folder, task, isolated);
+      setTask("");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="field">
+      <h3>独立后台任务 · {online === null ? "检测中" : online ? "在线" : "离线"}</h3>
+      <p className="hint">
+        在终端运行 <code>odg daemon run</code>，保持该进程运行即可完全退出桌面端。上方的托盘自启动不包含此服务。
+        后台分身使用默认模型，权限最高为洞府内编辑，需请示的操作自动拒绝。执行期间请勿同时编辑同一会话。
+      </p>
+      <textarea aria-label="后台任务" placeholder="交代后台任务…" value={task} disabled={busy} onChange={(e) => setTask(e.target.value)} />
+      <div className="usage-actions">
+        <label className="check"><input type="checkbox" checked={isolated} disabled={busy} onChange={(e) => setIsolated(e.target.checked)} />独立 Git 工作树</label>
+        <button type="button" className="button primary small" disabled={!online || busy || !task.trim()} onClick={submit}>选择洞府并提交</button>
+      </div>
+      {(readError || error) && <p role="alert" className="hint missing">{readError || error}</p>}
+      {jobs.map((job) => (
+        <details key={job.id}>
+          <summary>{!online && job.state === "running" ? "等待服务确认" : jobLabels[job.state]} · {job.task.slice(0, 48)}</summary>
+          <p className="hint">{job.workspace} · {job.task}</p>
+          {job.session && <code>odg --export {job.session}</code>}
+          {job.error && <p className="hint missing">{job.error}</p>}
+        </details>
+      ))}
+    </div>
+  );
+}
+
 function BackgroundDaemonSection({
   closeToTray,
   onToggleCloseToTray,
@@ -969,6 +1044,7 @@ function BackgroundDaemonSection({
             </button>
           </div>
         </div>
+        <BackgroundJobs />
       </section>
       {!isWindowsClient && (
         <section>

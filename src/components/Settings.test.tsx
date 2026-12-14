@@ -20,6 +20,31 @@ describe("SettingsPage component (P1-15 & P2-14)", () => {
     vi.spyOn(api, "languageServers").mockResolvedValue([]);
   });
 
+  it("submits an isolated background task to the independent worker", async () => {
+    vi.spyOn(api, "daemonStatus").mockRejectedValue(new Error("no login service"));
+    vi.spyOn(api, "backgroundJobs").mockResolvedValue([true, []]);
+    vi.spyOn(api, "pickFolder").mockResolvedValue("/project");
+    const submit = vi.spyOn(api, "submitBackground").mockResolvedValue("job-id");
+    render(
+      <SettingsPage
+        view={makeMockSettingsView()}
+        listModels={vi.fn().mockResolvedValue([])}
+        onRefresh={vi.fn()}
+        onRevoke={vi.fn()}
+        onSave={vi.fn()}
+        onSaveKey={vi.fn()}
+        onAddProvider={vi.fn()}
+        onRemoveProvider={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "通用" }));
+    await screen.findByText("独立后台任务 · 在线");
+    fireEvent.change(screen.getByLabelText("后台任务"), { target: { value: "分析项目" } });
+    fireEvent.click(screen.getByLabelText("独立 Git 工作树"));
+    fireEvent.click(screen.getByRole("button", { name: "选择洞府并提交" }));
+    await waitFor(() => expect(submit).toHaveBeenCalledWith("/project", "分析项目", true));
+  });
+
   it("statically displays the current app version offline before checking updates and falls back to __APP_VERSION__", async () => {
     const checkSpy = vi.spyOn(api, "checkAppUpdate").mockRejectedValue(new Error("offline"));
     const view = makeMockSettingsView({ version: "0.9.0" });

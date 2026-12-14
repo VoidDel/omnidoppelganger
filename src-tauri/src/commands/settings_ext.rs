@@ -959,3 +959,33 @@ pub async fn open_memory_file(
     .await
     .map_err(|e| e.to_string())?
 }
+
+#[tauri::command]
+pub async fn background_jobs(app: State<'_, App>) -> Result<(bool, Vec<odg_core::background::Job>), String> {
+    let home = app.home.clone();
+    tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+        let queue = odg_core::background::Queue::open(&home)?;
+        Ok((queue.online()?, queue.list()?))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn submit_background(
+    app: State<'_, App>,
+    workspace: String,
+    task: String,
+    worktree: bool,
+) -> Result<String, String> {
+    let home = app.home.clone();
+    tokio::task::spawn_blocking(move || {
+        odg_core::background::Queue::open(&home)
+            .and_then(|queue| queue.submit(Path::new(&workspace), &task, worktree))
+            .map(|job| job.id.to_string())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
