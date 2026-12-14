@@ -108,6 +108,37 @@ function buildFixtureFiles(overrides: Partial<Record<string, string>> = {}): Rec
       "pkgrel=1",
       "",
     ].join("\n"),
+    "packaging/arch/.SRCINFO": [
+      "pkgbase = omnidoppelganger",
+      "\tpkgver = 0.8.0",
+      "\tpkgrel = 1",
+      "\tsource = omnidoppelganger-0.8.0.tar.gz::https://github.com/VoidDel/omnidoppelganger/archive/refs/tags/v0.8.0.tar.gz",
+      "\tsource = omnidoppelganger.desktop",
+      `\tsha256sums = ${"a".repeat(64)}`,
+      `\tsha256sums = ${"b".repeat(64)}`,
+      "",
+    ].join("\n"),
+    "Cargo.lock": [
+      "version = 4",
+      "",
+      "[[package]]",
+      'name = "odg-core"',
+      'version = "0.8.0"',
+      "",
+      "[[package]]",
+      'name = "odg-cli"',
+      'version = "0.8.0"',
+      "",
+      "[[package]]",
+      'name = "omnidoppelganger"',
+      'version = "0.8.0"',
+      "",
+      "[[package]]",
+      'name = "serde"',
+      'version = "1.0.0"',
+      'source = "registry+https://github.com/rust-lang/crates.io-index"',
+      "",
+    ].join("\n"),
   };
 
   for (const [key, value] of Object.entries(overrides)) {
@@ -163,6 +194,69 @@ describe("scripts/check-version.mjs", () => {
     expect(res.stderr).toContain("packaging/arch/PKGBUILD:");
   });
 
+  it("catches a stale .SRCINFO tarball source even when pkgver matches", async () => {
+    const { runCheckVersion, withTempRepo } = await loadHarness();
+    const staleSrcinfo = [
+      "pkgbase = omnidoppelganger",
+      "\tpkgver = 0.8.0",
+      "\tpkgrel = 1",
+      "\tsource = omnidoppelganger-0.7.9.tar.gz::https://github.com/VoidDel/omnidoppelganger/archive/refs/tags/v0.7.9.tar.gz",
+      "\tsource = omnidoppelganger.desktop",
+      `\tsha256sums = ${"a".repeat(64)}`,
+      `\tsha256sums = ${"b".repeat(64)}`,
+      "",
+    ].join("\n");
+
+    withTempRepo(buildFixtureFiles({ "packaging/arch/.SRCINFO": staleSrcinfo }), (tempRoot) => {
+      const res = runCheckVersion(["--root", tempRoot]);
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain("packaging/arch/.SRCINFO:4");
+      expect(res.stderr).toContain('"0.7.9"');
+    });
+  });
+
+  it("catches Cargo.lock workspace package drift and bad sha256sums shape", async () => {
+    const { runCheckVersion, withTempRepo } = await loadHarness();
+    const driftedLock = [
+      "version = 4",
+      "",
+      "[[package]]",
+      'name = "odg-core"',
+      'version = "0.8.0"',
+      "",
+      "[[package]]",
+      'name = "odg-cli"',
+      'version = "0.7.0"',
+      "",
+      "[[package]]",
+      'name = "omnidoppelganger"',
+      'version = "0.8.0"',
+      "",
+    ].join("\n");
+    const shortSums = [
+      "pkgbase = omnidoppelganger",
+      "\tpkgver = 0.8.0",
+      "\tpkgrel = 1",
+      "\tsource = omnidoppelganger-0.8.0.tar.gz::https://github.com/VoidDel/omnidoppelganger/archive/refs/tags/v0.8.0.tar.gz",
+      "\tsource = omnidoppelganger.desktop",
+      "\tsha256sums = SKIP",
+      "\tsha256sums = SKIP",
+      "",
+    ].join("\n");
+
+    withTempRepo(
+      buildFixtureFiles({ "Cargo.lock": driftedLock, "packaging/arch/.SRCINFO": shortSums }),
+      (tempRoot) => {
+        const res = runCheckVersion(["--root", tempRoot]);
+        expect(res.status).toBe(1);
+        expect(res.stderr).toContain("Cargo.lock:9");
+        expect(res.stderr).toContain('"0.7.0"');
+        expect(res.stderr).toContain("packaging/arch/.SRCINFO:6");
+        expect(res.stderr).toContain("64-character lowercase hex digest");
+      },
+    );
+  });
+
   it("supports [workspace.package] version inheritance with version.workspace = true", async () => {
     const { runCheckVersion, withTempRepo } = await loadHarness();
     const inheritedFiles = buildFixtureFiles({
@@ -183,6 +277,32 @@ describe("scripts/check-version.mjs", () => {
         "\n",
       ),
       "packaging/arch/PKGBUILD": ["pkgname=omnidoppelganger", "pkgver=1.0.0", "pkgrel=1", ""].join("\n"),
+      "packaging/arch/.SRCINFO": [
+        "pkgbase = omnidoppelganger",
+        "\tpkgver = 1.0.0",
+        "\tpkgrel = 1",
+        "\tsource = omnidoppelganger-1.0.0.tar.gz::https://github.com/VoidDel/omnidoppelganger/archive/refs/tags/v1.0.0.tar.gz",
+        "\tsource = omnidoppelganger.desktop",
+        `\tsha256sums = ${"a".repeat(64)}`,
+        `\tsha256sums = ${"b".repeat(64)}`,
+        "",
+      ].join("\n"),
+      "Cargo.lock": [
+        "version = 4",
+        "",
+        "[[package]]",
+        'name = "odg-core"',
+        'version = "1.0.0"',
+        "",
+        "[[package]]",
+        'name = "odg-cli"',
+        'version = "1.0.0"',
+        "",
+        "[[package]]",
+        'name = "omnidoppelganger"',
+        'version = "1.0.0"',
+        "",
+      ].join("\n"),
     });
 
     withTempRepo(inheritedFiles, (tempRoot) => {
