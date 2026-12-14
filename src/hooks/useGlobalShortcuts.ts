@@ -44,25 +44,24 @@ export function useCompactLayout() {
   return compact;
 }
 
-export function usePanel() {
-  const [panel, setPanel] = useState<{ width: number; hidden: boolean }>(() => {
+export function usePanel(workspace?: string) {
+  const key = workspace ? PANEL_KEY + "." + workspace : PANEL_KEY;
+  const load = () => {
     try {
-      const kept = JSON.parse(localStorage.getItem(PANEL_KEY) ?? "{}");
-      return {
-        width: typeof kept.width === "number" ? fitPanel(kept.width) : PANEL_WIDTH.initial,
-        hidden: kept.hidden === true,
-      };
-    } catch {
-      return { width: PANEL_WIDTH.initial, hidden: false };
-    }
-  });
+      const kept = JSON.parse(localStorage.getItem(key) ?? localStorage.getItem(PANEL_KEY) ?? "{}");
+      return { width: typeof kept.width === "number" ? fitPanel(kept.width) : PANEL_WIDTH.initial,
+        hidden: kept.hidden === true, pinned: kept.pinned === true };
+    } catch { return { width: PANEL_WIDTH.initial, hidden: false, pinned: false }; }
+  };
+  const [scope, setScope] = useState(key);
+  const [panel, setPanel] = useState(load);
+  if (key !== scope) {
+    setScope(key);
+    setPanel(load());
+  }
   useEffect(() => {
-    try {
-      localStorage.setItem(PANEL_KEY, JSON.stringify(panel));
-    } catch {
-      // Storage may be unavailable
-    }
-  }, [panel]);
+    try { localStorage.setItem(scope, JSON.stringify(panel)); } catch { /* private mode */ }
+  }, [scope, panel]);
   return [panel, setPanel] as const;
 }
 

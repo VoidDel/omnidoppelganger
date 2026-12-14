@@ -1761,6 +1761,35 @@ pub struct PullRequestResult {
     pub branch: String,
 }
 
+/// Read a PR without checking out its branch, publishing a review, or modifying the working tree.
+pub async fn pr_diff(directory: &Path, number: u32) -> Result<String, String> {
+    if number == 0 {
+        return Err("请输入有效的 PR 编号。".into());
+    }
+    let gh = crate::cli_agents::find_named_binary("ODG_GH_BIN", "gh", &[])
+        .ok_or_else(|| "请安装 GitHub CLI 并运行 gh auth login。".to_string())?;
+    let mut cmd = tokio::process::Command::new(gh);
+    cmd.current_dir(directory).env("GH_PROMPT_DISABLED", "1").args([
+        "pr",
+        "diff",
+        &number.to_string(),
+        "--color=never",
+    ]);
+    let (status, out, err) =
+        run_async_command_with_timeout(cmd, SYNC_TIMEOUT, "读取 PR 超时".into(), "无法执行 gh pr diff").await?;
+    if !status.success() {
+        return Err(format!(
+            "无法读取 PR #{}：{}",
+            number,
+            String::from_utf8_lossy(&err).trim()
+        ));
+    }
+    if out.len() > 2 * 1024 * 1024 {
+        return Err("差异超过 2 MiB，请在 GitHub 上查看完整 PR。".into());
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
 /// Inspect the current branch and commits ahead of the default base branch to prefill a PR form.
 pub fn pr_defaults(directory: &Path) -> Result<PrDefaults, String> {
     let (top, _) = repo_context(directory).ok_or_else(|| "当前洞府不是 Git 仓库".to_string())?;

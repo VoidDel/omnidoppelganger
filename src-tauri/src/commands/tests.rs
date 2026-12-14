@@ -432,8 +432,8 @@ fn invoke_handler_registers_all_102_frontend_api_commands() {
 
     assert_eq!(
         frontend_cmds.len(),
-        132,
-        "expected 132 invoke commands in api.ts, got: {frontend_cmds:?}"
+        134,
+        "expected 134 invoke commands in api.ts, got: {frontend_cmds:?}"
     );
     assert!(frontend_cmds.contains("list_plugins"));
     assert!(frontend_cmds.contains("switch_plugin"));

@@ -16,6 +16,7 @@ import { Guard, lazyWithRetry } from "./Guard";
 import { ReplayBar } from "./Replay";
 import { SessionHeader } from "./SessionHeader";
 import { type PanelTab, SidePanel } from "./SidePanel";
+import { Studio } from "./Studio";
 import { Transcript } from "./Transcript";
 import { Workbench, WorkbenchTabsBar } from "./Workbench";
 
@@ -285,6 +286,7 @@ export function ActiveSessionStage(props: ActiveSessionStageProps) {
 }
 
 export interface AppRightPanelProps {
+  onOpenSession: (id: string) => void;
   active: SessionItem | undefined;
   activeId: string | null;
   sessions: SessionItem[];
@@ -381,6 +383,10 @@ export function AppRightPanel(props: AppRightPanelProps) {
       <div ref={drawerHostRef} style={{ display: "contents" }}>
         <Guard name={t("guard.panel")} className="panel" resetKey={props.activeId}>
           <SidePanel
+            key={JSON.stringify([active?.workspace, replaying])}
+            studioPane={active && props.isProjectSession && !replaying ? (
+              <Studio key={active.id} active={active} sessions={props.sessions} onOpen={props.onOpenSession} onError={props.onError} onQuote={props.onQuoteIntoChat} />
+            ) : undefined}
             files={props.files}
             runs={props.runs}
             todos={props.plan}

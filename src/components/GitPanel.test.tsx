@@ -274,3 +274,16 @@ describe("GitPanel & DiffViewer multi-repo / merge / UTF-8 guards (P1-15 & P2-3)
     );
   });
 });
+
+it("reads a numbered PR diff from the selected repository without creating a PR", async () => {
+  vi.spyOn(api, "gitLog").mockResolvedValue([]);
+  const diff = vi.spyOn(api, "gitPrDiff").mockResolvedValue("-before\n+after");
+  const create = vi.spyOn(api, "gitCreatePr");
+  renderGitPanel({ status: makeMockGitStatus({ active_repo: "web" }) });
+  fireEvent.click(screen.getByText("查看 PR 差异"));
+  fireEvent.change(screen.getByLabelText("PR 编号"), { target: { value: "15" } });
+  fireEvent.click(screen.getByText("读取差异"));
+  expect(await screen.findByText("+after")).toBeTruthy();
+  expect(diff).toHaveBeenCalledWith("sess-git", 15, "web");
+  expect(create).not.toHaveBeenCalled();
+});

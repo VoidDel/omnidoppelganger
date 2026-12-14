@@ -722,6 +722,7 @@ export function GitPanel({
         </div>
       </div>
 
+      <ReviewDiff key={JSON.stringify([sessionId, activeRepo])} sessionId={sessionId} repo={activeRepo} />
       {prOpen && (
         <div className="git-branches-box">
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, marginBottom: 6 }}>
@@ -1405,4 +1406,36 @@ export function GitPanel({
         )}
     </div>
   );
+}
+
+function ReviewDiff({ sessionId, repo }: { sessionId: string; repo?: string }) {
+  const [number, setNumber] = useState("");
+  const [patch, setPatch] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [limit, setLimit] = useState(400);
+  const lines = useMemo(() => patch?.split("\n") ?? [], [patch]);
+  return <details className="pr-review">
+    <summary>查看 PR 差异</summary>
+    <form className="studio-line" onSubmit={async (event) => {
+      event.preventDefault();
+      if (busy || !/^[1-9]\d*$/.test(number)) return;
+      setBusy(true);
+      setError("");
+      setPatch(undefined);
+      setLimit(400);
+      try { setPatch(await api.gitPrDiff(sessionId, Number(number), repo)); }
+      catch (err) { setError(String(err)); }
+      finally { setBusy(false); }
+    }}>
+      <input type="number" aria-label="PR 编号" placeholder="PR 编号" value={number} required min={1} max={4294967295}
+        disabled={busy} onChange={(e) => { setNumber(e.target.value); setPatch(undefined); setError(""); }} />
+      <button className="button small outline" disabled={busy || !number}>{busy ? "读取中…" : "读取差异"}</button>
+    </form>
+    {error && <p role="alert">{error}</p>}
+    {patch === "" && <p>没有文件差异。</p>}
+    {patch && <pre aria-label="PR 差异">{lines.slice(0, limit).map((line, i) =>
+      <span key={i} className={line.startsWith("+") ? "added" : line.startsWith("-") ? "removed" : ""}>{line}{"\n"}</span>)}</pre>}
+    {lines.length > limit && <button className="button small outline" onClick={() => setLimit(limit + 400)}>再显示 400 行</button>}
+  </details>;
 }

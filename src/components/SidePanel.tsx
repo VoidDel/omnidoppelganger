@@ -13,7 +13,7 @@ const TODO_SEALS: Record<Todo["status"], string> = { pending: "", in_progress: "
 /** The panel's width while there is nothing in it: a strip that holds its tabs (`--side-rail-w`, one caption button wide). */
 export const PANEL_STRIP = 46;
 
-export type PanelTab = "products" | "workspace_files" | "git" | "jobs" | "terminal" | "files" | "plan" | "chat";
+export type PanelTab = "studio" | "products" | "workspace_files" | "git" | "jobs" | "terminal" | "files" | "plan" | "chat";
 
 interface TabDef {
   id: PanelTab;
@@ -24,6 +24,13 @@ interface TabDef {
 }
 
 const TAB_DEFS: Record<PanelTab, TabDef> = {
+  studio: {
+    id: "studio",
+    name: "分屏工作台",
+    desc: "并排对话、服务预览和工作树终端",
+    title: "分屏工作台 · 分身、预览与运行环境",
+    icon: <Icon name="signpost-split" size={15} />,
+  },
   products: {
     id: "products",
     name: "交付物",
@@ -82,7 +89,7 @@ const TAB_DEFS: Record<PanelTab, TabDef> = {
   },
 };
 
-const ADDABLE_ORDER: PanelTab[] = ["workspace_files", "git", "jobs", "terminal", "files", "plan", "chat"];
+const ADDABLE_ORDER: PanelTab[] = ["studio", "workspace_files", "git", "jobs", "terminal", "files", "plan", "chat"];
 
 const VERSION_HOW: Record<ProductVersion["how"], string> = {
   painted: "作画",
@@ -379,6 +386,7 @@ export interface SidePanelProps {
   working: boolean;
   /** The page is in replay mode: mutating actions (restore/copy) are disabled. */
   frozen?: boolean;
+  studioPane?: ReactNode;
   /** Optional workspace file tree pane (`workspace_files` tab). */
   workspaceFilesPane?: ReactNode;
   /** Optional Git repository panel (`git` tab). */
@@ -422,6 +430,7 @@ export function SidePanel({
   onWiden,
   working,
   frozen,
+  studioPane,
   workspaceFilesPane,
   gitPane,
   gitCount = 0,
@@ -440,14 +449,36 @@ export function SidePanel({
   const hasAside = !!renderAside;
   const hasWorkspaceFiles = !!workspaceFilesPane;
   const hasGit = !!gitPane;
+  const hasStudio = !!studioPane;
+  const layoutKey = workspace && hasWorkspaceFiles ? "odg.tabs." + workspace : "";
+  const [saved] = useState(() => {
+    try {
+      const value = JSON.parse(localStorage.getItem(layoutKey) ?? "null");
+      if (!layoutKey || !Array.isArray(value?.tabs)) return null;
+      const tabs = [...new Set<PanelTab>(value.tabs.filter((id: PanelTab) => ADDABLE_ORDER.includes(id)))];
+      return { tabs, selected: tabs.find((id) => id === value.selected) ?? "products" as PanelTab };
+    } catch { return null; }
+  });
   const [openTabs, setOpenTabs] = useState<PanelTab[]>(() => {
     const initial: PanelTab[] = ["products"];
+    if (saved) return [...initial, ...saved.tabs];
+    if (studioPane) initial.push("studio");
     if (hasWorkspaceFiles) initial.push("workspace_files");
     if (hasGit) initial.push("git");
     if (todos.length > 0) initial.push("plan");
     return initial;
   });
-  const [tab, setTab] = useState<PanelTab>("products");
+  const [tab, setTab] = useState<PanelTab>(saved?.selected ?? "products");
+  useEffect(() => {
+    if (!layoutKey || frozen) return;
+    try { localStorage.setItem(layoutKey, JSON.stringify({ tabs: openTabs, selected: tab })); } catch { /* private mode */ }
+  }, [layoutKey, frozen, openTabs, tab]);
+  // Restore tab buttons without spawning a shell for a hidden tab.
+  const [visited, setVisited] = useState<Set<PanelTab>>(() => new Set());
+  useEffect(() => {
+    if (narrow || visited.has(tab)) return;
+    setVisited((prev) => new Set(prev).add(tab));
+  }, [tab, narrow, visited]);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const addBtnRef = useRef<HTMLButtonElement>(null);
   const addMenuRef = useRef<HTMLDivElement>(null);
@@ -488,18 +519,20 @@ export function SidePanel({
   }, [todos.length, products.length]);
 
   const isTabAvailable = (id: PanelTab) =>
-    (id !== "chat" || hasAside) && (id !== "workspace_files" || hasWorkspaceFiles) && (id !== "git" || hasGit);
+    (id !== "studio" || !!studioPane) && (id !== "chat" || hasAside) && (id !== "workspace_files" || hasWorkspaceFiles) && (id !== "git" || hasGit);
 
   const openAndSelect = (id: PanelTab) => {
     if (!isTabAvailable(id)) return;
     setOpenTabs((prev) => (prev.includes(id) ? prev : [...prev, id]));
     setTab(id);
+    if (id === "studio" && width < 440) onResize(fitPanel(480, sidebarWidth));
     setAddMenuOpen(false);
     if (narrow) onWiden();
   };
 
   const closeTab = (id: PanelTab) => {
     if (id === "products") return;
+    setVisited((prev) => new Set([...prev].filter((item) => item !== id)));
     setOpenTabs((prev) => {
       const next = prev.filter((item) => item !== id);
       if (tab === id) {
@@ -511,11 +544,12 @@ export function SidePanel({
   };
 
   useEffect(() => {
+    if (!hasStudio && tab === "studio") setTab("products");
     if (!hasAside) {
       setOpenTabs((prev) => prev.filter((item) => item !== "chat"));
       if (tab === "chat") setTab("products");
     }
-  }, [hasAside, tab]);
+  }, [hasAside, tab, hasStudio]);
 
   useEffect(() => {
     if (!addMenuOpen) return;
@@ -567,6 +601,7 @@ export function SidePanel({
   }, [narrow, tab]);
 
   const counts: Record<PanelTab, number> = {
+    studio: 0,
     products: products.length,
     workspace_files: 0,
     git: gitCount,
@@ -653,8 +688,7 @@ export function SidePanel({
             aria-label={narrow ? each.name : undefined}
             title={tip}
             onClick={() => {
-              setTab(each.id);
-              if (narrow) onWiden();
+              openAndSelect(each.id);
             }}
             onAuxClick={(event) => {
               if (!narrow && event.button === 1 && each.id !== "products") {
@@ -808,12 +842,15 @@ export function SidePanel({
           {renderAside(!narrow && tab === "chat")}
         </div>
       )}
-      {terminalPane && openTabs.includes("terminal") && (
+      {studioPane && openTabs.includes("studio") && (visited.has("studio") || (tab === "studio" && !narrow)) && (
+        <div className="studio-host" style={{ display: tab === "studio" ? "flex" : "none" }}>{studioPane}</div>
+      )}
+      {terminalPane && openTabs.includes("terminal") && (visited.has("terminal") || (tab === "terminal" && !narrow)) && (
         <div className="side-terminal-host" style={{ display: tab === "terminal" ? "flex" : "none" }}>
           {terminalPane}
         </div>
       )}
-      {(tab === "workspace_files" && hasWorkspaceFiles) ||
+      {(tab === "studio" && studioPane) || (tab === "workspace_files" && hasWorkspaceFiles) ||
       (tab === "git" && hasGit) ||
       (tab === "chat" && hasAside) ||
       (tab === "terminal" && terminalPane) ? null : tab === "plan" ? (

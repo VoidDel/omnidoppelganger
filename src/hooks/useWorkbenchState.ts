@@ -37,6 +37,31 @@ export function renameWorkbenchTabs(
   return { tabs: nextTabs, activeTabId: nextActiveId };
 }
 
+function restoreEditors(scope: string) {
+  const tabs: WorkbenchTab[] = [];
+  const empty = { scope, tabs, selected: null, visible: false };
+  if (!scope) return empty;
+  try {
+    const data = JSON.parse(localStorage.getItem("odg.editors." + scope) ?? "null");
+    if (!Array.isArray(data?.tabs)) return empty;
+    const relative = (path: unknown): path is string => typeof path === "string" && !!path && !/^(?:[a-z]:|[/\\])/i.test(path) && !path.split(/[/\\]/).includes("..");
+    for (const t of data.tabs.slice(0, 80)) {
+      if (!relative(t?.path)) continue;
+      const path = t.path;
+      const name = path.split("/").pop() || path;
+      if (t.kind === "file") {
+        tabs.push({ kind: "file", id: "file:" + path, path, name });
+      } else if (t.kind === "diff" && ["staged", "unstaged", "commit"].includes(t.stage)
+          && (!t.repo || relative(t.repo)) && (t.stage !== "commit" || /^[a-f0-9]{7,64}$/i.test(t.commit))) {
+        const commit = t.stage === "commit" ? t.commit : undefined;
+        tabs.push({ kind: "diff", id: diffTabId(t.stage, commit, t.repo, path), stage: t.stage, repo: t.repo, path, name, commit });
+      }
+    }
+    const selected = tabs.find((t) => t.id === data.selected)?.id ?? tabs[0]?.id ?? null;
+    return { scope, tabs, selected, visible: !!selected && data.visible === true };
+  } catch { return empty; }
+}
+
 export interface UseWorkbenchStateOptions {
   inChat: boolean;
   isProjectSession: boolean;
@@ -56,25 +81,35 @@ export function useWorkbenchState({
   leftTab,
   setLeftTab,
 }: UseWorkbenchStateOptions) {
-  const [wbTabs, setWbTabs] = useState<WorkbenchTab[]>([]);
-  const [activeTabId, setActiveTabId] = useState<string | null>(null);
-  const [inWorkbench, setInWorkbench] = useState(false);
+  const scope = isProjectSession ? activeWorkspace : "";
+  const [loaded, setLoaded] = useState(() => restoreEditors(scope));
+  const [wbTabs, setWbTabs] = useState<WorkbenchTab[]>(loaded.tabs);
+  const [activeTabId, setActiveTabId] = useState<string | null>(loaded.selected);
+  const [inWorkbench, setInWorkbench] = useState(loaded.visible);
 
   const selectedRepoRef = useRef(selectedGitRepo);
   selectedRepoRef.current = selectedGitRepo;
 
-  const lastWorkspaceRef = useRef(activeWorkspace);
+  // Switch before rendering children so a stale file is never opened against the new workspace.
+  if (loaded.scope !== scope) {
+    const next = restoreEditors(scope);
+    setLoaded(next);
+    setWbTabs(next.tabs);
+    setActiveTabId(next.selected);
+    setInWorkbench(next.visible);
+  }
   useEffect(() => {
-    if (lastWorkspaceRef.current !== activeWorkspace) {
-      lastWorkspaceRef.current = activeWorkspace;
-      setWbTabs([]);
-      setActiveTabId(null);
-      setInWorkbench(false);
-    }
+    if (!scope) return;
+    try {
+      localStorage.setItem("odg.editors." + scope, JSON.stringify({ tabs: wbTabs, selected: activeTabId, visible: inWorkbench }));
+    } catch { /* private mode */ }
+  }, [scope, wbTabs, activeTabId, inWorkbench]);
+
+  useEffect(() => {
     if (!isProjectSession && leftTab !== "sessions") {
       setLeftTab("sessions");
     }
-  }, [activeWorkspace, isProjectSession, leftTab, setLeftTab]);
+  }, [isProjectSession, leftTab, setLeftTab]);
 
   const openWorkbenchFile = useCallback((relPath: string, _pin = false, line?: number) => {
     const clean = relPath.replace(/\\/g, "/").replace(/^\/+/, "");

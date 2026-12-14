@@ -50,7 +50,7 @@ export default function App() {
   const compactLayout = useCompactLayout();
   const [sidebar, setSidebar] = useSidebar();
   const [leftTab, setLeftTab] = useState<SidebarTab>("sessions");
-  const [panel, setPanel] = usePanel();
+  const [panel, setPanel] = usePanel(active?.workspace);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [peek, setPeek] = useState(false);
   const [summonPanelTab, setSummonPanelTab] = useState<{ id: number; tab: PanelTab } | null>(null);
@@ -59,6 +59,7 @@ export default function App() {
     if (prevActiveIdRef.current !== activeId) {
       prevActiveIdRef.current = activeId;
       setPeek(false);
+      setSummonPanelTab(null);
       setDrawerOpen(false);
     }
   });
@@ -87,13 +88,13 @@ export default function App() {
   });
 
   const canAside = !!active && !active.parent && !replay;
-  const strip = !compactLayout && (panel.hidden || (ctl.made.length === 0 && ctl.plan.length === 0 && !peek));
+  const strip = !compactLayout && (panel.hidden || (ctl.made.length === 0 && ctl.plan.length === 0 && !peek && !panel.pinned));
   const panelHidden = compactLayout ? !drawerOpen : strip;
   const showPanel = inChat && !!active && (!compactLayout || drawerOpen);
   const drawerInert = compactLayout && drawerOpen && showPanel;
   const togglePanel = () => {
     if (compactLayout) setDrawerOpen((o) => (!o && setPeek(true), !o));
-    else if (strip) (setPeek(true), setPanel({ ...panel, hidden: false }));
+    else if (strip) (setPeek(true), setPanel({ ...panel, hidden: false, pinned: true }));
     else setPanel({ ...panel, hidden: true });
   };
   const showWorkbenchRef = useRef(wb.showWorkbench);
@@ -102,7 +103,7 @@ export default function App() {
   const summonPanel = useCallback(
     (tab: PanelTab) => {
       dispatch({ type: "page", page: "chat" });
-      setPanel((cur) => ({ ...cur, hidden: false }));
+      setPanel((cur) => ({ ...cur, hidden: false, pinned: true }));
       setDrawerOpen(true);
       setPeek(true);
       setSummonPanelTab({ id: Date.now(), tab });
@@ -455,6 +456,7 @@ export default function App() {
         {showPanel && (
           <Suspense fallback={null}>
             <AppRightPanel
+              onOpenSession={ctl.open}
               active={active}
               activeId={activeId}
               sessions={state.sessions}
@@ -526,7 +528,7 @@ export default function App() {
               onForwardFromAside={handleForwardFromAside}
               onQuoteIntoChat={quoteIntoChat}
               onResize={(width) => setPanel({ ...panel, width })}
-              onWiden={() => (setPeek(true), setPanel((cur) => (cur.hidden ? { ...cur, hidden: false } : cur)))}
+              onWiden={() => (setPeek(true), setPanel((cur) => ({ ...cur, hidden: false, pinned: true })))}
               onTogglePanel={togglePanel}
               onCloseDrawer={() => setDrawerOpen(false)}
               onTabActivated={(tab) => {

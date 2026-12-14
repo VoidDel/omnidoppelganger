@@ -488,3 +488,13 @@ pub async fn cancel_turn(app: State<'_, App>, id: String) -> Result<(), String> 
 pub async fn deliver_queued(app: State<'_, App>, id: String) -> Result<bool, String> {
     Ok(app.0.live(&id).await?.deliver_queued())
 }
+
+/// Snapshot a split pane without changing the foreground session or its model.
+#[tauri::command]
+pub async fn peek_session(app: State<'_, App>, id: String) -> Result<SessionView, String> {
+    let core = app.0.clone();
+    let session = core.live(&id).await?;
+    tokio::task::spawn_blocking(move || core.view(&session))
+        .await
+        .map_err(|e| e.to_string())
+}

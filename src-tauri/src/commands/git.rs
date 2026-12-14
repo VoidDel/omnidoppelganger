@@ -234,3 +234,12 @@ pub async fn git_create_pr(
     let (_, repo_dir, trusted) = session_git_workspace(&app.0, &id, repo.as_deref()).await?;
     odg_core::git::create_pr_with_trust(&repo_dir, &title, &body, base.as_deref(), draft, trusted).await
 }
+
+#[tauri::command]
+pub async fn git_pr_diff(app: State<'_, App>, id: String, repo: Option<String>, number: u32) -> Result<String, String> {
+    let (_, dir, trusted) = session_git_workspace(&app.0, &id, repo.as_deref()).await?;
+    if !trusted {
+        return Err("请先信任此工作区，再调用 GitHub CLI 读取 PR。".into());
+    }
+    odg_core::git::pr_diff(&dir, number).await
+}

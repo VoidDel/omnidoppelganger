@@ -23,6 +23,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         sessions::export_session_markdown,
         sessions::preset_workspace,
         sessions::open_session,
+        sessions::peek_session,
         sessions::land_session,
         sessions::rename_session,
         sessions::delete_session,
@@ -68,6 +69,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         git::git_commit_files,
         git::git_sync,
         git::git_pr_defaults,
+        git::git_pr_diff,
         git::git_create_pr,
         // Runtime, LSP, background jobs, PTY & inline shell
         runtime_lsp::runtime_status,

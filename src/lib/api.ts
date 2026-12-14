@@ -88,6 +88,7 @@ export const api = {
   /** Called when a schedule came due and the list changed by itself. */
   onSchedulesChanged: (handler: () => void) => listen("schedules-changed", handler),
   onOpenSchedules: (handler: () => void) => listen("open-schedules", handler),
+  peekSession: (id: string) => invoke<SessionView>("peek_session", { id }),
   openSession: (id: string) => invoke<SessionView>("open_session", { id }),
   renameSession: (id: string, title: string) => invoke<SessionItem>("rename_session", { id, title }),
   /** Remove the session and its file snapshots for good. Rejects while its agent is working. */
@@ -229,6 +230,7 @@ export const api = {
   gitLog: (id: string, limit = 30, repo?: string, all = false) => invoke<GitCommitItem[]>("git_log", { id, limit, repo: repo ?? null, all }),
   gitCommitFiles: (id: string, commit: string, repo?: string) => invoke<GitFile[]>("git_commit_files", { id, commit, repo: repo ?? null }),
   gitSync: (id: string, action: "fetch" | "pull" | "push", repo?: string) => invoke<string>("git_sync", { id, action, repo: repo ?? null }),
+  gitPrDiff: (id: string, number: number, repo?: string) => invoke<string>("git_pr_diff", { id, number, repo: repo ?? null }),
   gitPrDefaults: (id: string, repo?: string) => invoke<GitPrDefaults>("git_pr_defaults", { id, repo: repo ?? null }),
   gitCreatePr: (id: string, title: string, body: string, base: string | null, draft: boolean, repo?: string) =>
     invoke<GitPrResult>("git_create_pr", { id, title, body, base, draft, repo: repo ?? null }),
