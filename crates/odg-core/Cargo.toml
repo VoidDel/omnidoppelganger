@@ -6,7 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-calamine = { version = "0.38.0", features = ["dates"] }
+calamine = { version = "0.40.0", features = ["dates"] }
 chrono = "0.4.45"
 dirs = "7.0.0"
 flate2 = "1.1.11"
