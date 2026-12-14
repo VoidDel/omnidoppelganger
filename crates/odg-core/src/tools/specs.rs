@@ -405,11 +405,11 @@ pub fn memory_specs() -> Vec<Value> {
 }
 
 /// The definition of `delegate`. The agent loop runs it, since it starts
-/// sessions; a subagent is not offered it, so subagents do not multiply.
+/// sessions. Only explicitly authorized leads can delegate once more.
 pub fn delegate_spec() -> Value {
     json!({
         "name": "delegate",
-        "description": format!("Hand parts of the work to subagents. Each task goes to its own subagent, which has the tools you have and works in the same workspace; they all work at the same time, and this call returns once every one has finished, with what each reported. Use it when the work splits into parts that do not depend on each other: looking into several areas of the code at once, or changing files that have nothing to do with each other. A subagent knows nothing of this conversation, so each task must stand on its own: say what to do, where, what is already known, and what to report back. Set `read_only` true on tasks that only read, search, or analyze, so those subagents cannot modify files. Give tasks that run together different files to change, since they share the workspace. Keep for yourself what is quick, and what depends on something you have yet to learn. At most {SUBAGENTS} tasks a call."),
+        "description": format!("Hand parts of the work to subagents. Each task goes to its own subagent, which shares your workspace unless worktree is true; they all work at the same time, and this call returns once every one has finished, with what each reported. Use it when the work splits into parts that do not depend on each other: looking into several areas of the code at once, or changing files that have nothing to do with each other. A subagent knows nothing of this conversation, so each task must stand on its own: say what to do, where, what is already known, and what to report back. Set `read_only` true on tasks that only read, search, or analyze, so those subagents cannot modify files. Use unique names. Prefer worktree=true for parallel Git edits unless tasks need uncommitted files. Review and land each branch separately. For coordination, tell teammates who should send and who should receive via team_message. External CLI agents may not support these tools. Keep for yourself what is quick, and what depends on something you have yet to learn. At most {SUBAGENTS} tasks a call."),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -421,6 +421,10 @@ pub fn delegate_spec() -> Value {
                         "properties": {
                             "name": { "type": "string", "description": "A few words to tell this subagent from the others, shown to the user." },
                             "task": { "type": "string", "description": "Everything the subagent needs to do the part on its own." },
+                            "provider": {"type":"string","description":"Optional configured provider instance ID (e.g. openai or anthropic). Use only when requested; changing providers can share code with another service."},
+                            "model": {"type":"string","description":"Optional model ID. Inherit current model or use new provider default."},
+                            "worktree": {"type":"boolean","description":"Create a separate Git worktree from HEAD. No uncommitted files or automatic merge."},
+                            "allow_delegate": {"type":"boolean","description":"Authorize a first-level lead to delegate once more. Eight agents total across this batch including descendants."},
                             "agent": { "type": "string", "description": "Optional specialized subagent persona name from `<subagents>` (for example `cad-engineer`). Omit for a general-purpose subagent." },
                             "read_only": { "type": "boolean", "description": "Restrict this subagent to read-only inspection: it cannot edit, write, delete, or move files, paint pictures, or run commands that change files. Set true for analysis, review, and search tasks. Default false." }
                         },

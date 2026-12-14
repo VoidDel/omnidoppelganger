@@ -181,12 +181,13 @@ export function Sidebar({
   const listed = new Set(shown.map((session) => session.id));
   const childOf = (session: SessionItem) => (session.parent && listed.has(session.parent) ? session.parent : null);
   const family = (id: string) => shown.filter((session) => childOf(session) === id);
-  const open = (parent: string) => !!found || parent === activeId || family(parent).some((child) => child.id === activeId || child.status !== "idle");
+  const descendants = (id: string) => family(id).flatMap((child) => [child, ...family(child.id)]);
+  const open = (parent: string) => !!found || parent === activeId || descendants(parent).some((child) => child.id === activeId || child.status !== "idle");
   const groups = new Map<string, SessionItem[]>();
   // A session in a worktree of its own is listed with the folder it stands for.
   const homeOf = (session: SessionItem) => session.worktree?.origin ?? session.workspace;
   for (const session of shown.filter((session) => !childOf(session))) {
-    const rows = [session, ...(open(session.id) ? family(session.id) : [])];
+    const rows = [session, ...(open(session.id) ? descendants(session.id) : [])];
     groups.set(homeOf(session), [...(groups.get(homeOf(session)) ?? []), ...rows]);
   }
   const titleOf = (session: SessionItem) =>

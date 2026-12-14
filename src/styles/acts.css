@@ -619,6 +619,7 @@
 }
 
 .did .agent {
+  flex-wrap: wrap;
   width: 100%;
   min-height: 40px;
   padding: 6px var(--s-3);
@@ -641,6 +642,12 @@
   cursor: default;
 }
 
+.did .agent .chip.kin {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .did .agent-name {
   flex: none;
   max-width: 40%;
@@ -651,7 +658,7 @@
 }
 
 .did .agent-task {
-  flex: 1;
+  flex: 1 1 10em;
   min-width: 0;
   font-size: var(--t-small);
   color: var(--ink-2);

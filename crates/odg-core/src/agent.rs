@@ -7,6 +7,7 @@
 
 mod actions;
 mod prompts;
+mod team;
 #[cfg(test)]
 mod tests;
 
@@ -142,6 +143,7 @@ struct Inner<L: Llm> {
     brief: Mutex<Option<BriefSource>>,
     /// The subagents this session's agent has set off since the app started, by session id.
     children: Mutex<HashMap<String, Session<L>>>,
+    team: Mutex<Option<Arc<team::Member>>>,
     /// Where this session's log is kept, and its subagents' logs are created.
     store: SessionStore,
     /// What a subagent is given to share, as this session was.
@@ -363,6 +365,7 @@ impl<L: Llm> Session<L> {
                 aside,
                 brief: Mutex::new(None),
                 children: Mutex::default(),
+                team: Mutex::default(),
                 store,
                 services,
                 watch: tokio::sync::watch::Sender::new(Status::Idle),
@@ -486,12 +489,19 @@ impl<L: Llm> Session<L> {
 
     /// Whether both this session and all of its spawned subagents are currently [`Status::Idle`].
     pub fn is_idle_tree(&self) -> bool {
-        self.status() == Status::Idle && self.children().iter().all(|child| child.status() == Status::Idle)
+        self.status() == Status::Idle && self.children().iter().all(Session::is_idle_tree)
     }
 
     /// The subagent with this session id, if this session's agent set it off.
     pub fn child(&self, id: &str) -> Option<Session<L>> {
-        self.inner.children.lock_unpoisoned().get(id).cloned()
+        self.children()
+            .into_iter()
+            .find_map(|child| if child.id() == id { Some(child) } else { child.child(id) })
+    }
+
+    /// Detach a deleted child so future lookups cannot reopen its stale log.
+    pub fn forget_child(&self, id: &str) {
+        self.inner.children.lock_unpoisoned().remove(id);
     }
 
     /// Returns once no turn is running: at once when none is.
@@ -1445,13 +1455,29 @@ impl<L: Llm> Inner<L> {
         }
     }
 
+    fn can_delegate(&self) -> bool {
+        !self.read_only
+            && !self.chatting
+            && self.aside.is_none()
+            && (self.parent.is_none()
+                || self
+                    .team
+                    .lock_unpoisoned()
+                    .as_ref()
+                    .is_some_and(|member| member.budget.is_some()))
+    }
+
     /// The tools of the next request: the built-in ones, then those of the MCP servers connected right now.
     fn tool_specs(&self) -> Vec<Value> {
         let mut specs = tools::specs();
-        // Subagents do not set off subagents of their own.
-        // Nor do they ask the user: they report to the agent that set them off.
-        if self.parent.is_none() {
+        if self.can_delegate() {
             specs.push(tools::delegate_spec());
+        }
+        if let Some(member) = self.team.lock_unpoisoned().as_ref().filter(|m| m.has_peers()) {
+            specs.push(member.spec());
+        }
+        // Only the root can interact with the user.
+        if self.parent.is_none() {
             specs.push(tools::ask_user_spec());
             specs.push(tools::present_plan_spec());
         }
@@ -1488,7 +1514,11 @@ impl<L: Llm> Inner<L> {
             }
         }
         if self.parent.is_some() {
-            specs.retain(|spec| !spec["name"].as_str().is_some_and(Self::withheld_from_subagent));
+            let authorized = self.can_delegate();
+            specs.retain(|spec| {
+                (authorized && spec["name"] == "delegate")
+                    || !spec["name"].as_str().is_some_and(Self::withheld_from_subagent)
+            });
         }
         if let Some(persona) = &self.persona
             && !persona.tools.is_empty()
@@ -1577,6 +1607,7 @@ impl<L: Llm> Inner<L> {
             let Some(next) = state.inbox.pop_front() else {
                 state.status = Status::Idle;
                 drop(state);
+                self.team.lock_unpoisoned().take();
                 turn_guard.disarm();
                 self.emit_status(Status::Idle);
                 return;
@@ -1948,7 +1979,10 @@ impl<L: Llm> Inner<L> {
                     )?;
                     continue;
                 }
-                if self.parent.is_some() && Self::withheld_from_subagent(&name) {
+                if self.parent.is_some()
+                    && Self::withheld_from_subagent(&name)
+                    && !(name == "delegate" && self.can_delegate())
+                {
                     let message = match name.as_str() {
                         "delegate" => "A subagent cannot delegate. Do the task yourself.".to_string(),
                         tools::ASK_USER => "A subagent cannot ask the user. Decide yourself, and say in your report what you decided and why.".to_string(),
@@ -2159,6 +2193,13 @@ impl<L: Llm> Inner<L> {
                 }
                 // `delegate` starts sessions and `ask_user` waits on the user, which only the loop can; every other tool is the executor's.
                 let output = match name.as_str() {
+                    "team_message" => {
+                        let member = self.team.lock_unpoisoned().clone();
+                        match member {
+                            Some(member) if member.has_peers() => member.exchange(&input, cancel).await,
+                            _ => ToolOutput::error("No active teammates in this batch."),
+                        }
+                    }
                     "delegate" => self.delegate(&id, &input, cancel).await?,
                     tools::ASK_USER => match self.ask_user(&id, &input, &tuning, cancel).await? {
                         Some(output) => output,

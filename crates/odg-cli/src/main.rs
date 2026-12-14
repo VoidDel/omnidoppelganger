@@ -232,6 +232,7 @@ fn describe(name: &str, input: &serde_json::Value) -> String {
 /// Ask on the terminal whether to allow what the agent wants to do.
 fn ask(reason: &str, detail: &str, session_wide: bool) -> Decision {
     let what = match reason {
+        "delegate_provider" => "share project context with the specified agent providers",
         "command" => "run this command",
         "outside_command" => "run a command outside the workspace (or in .git)",
         "edit" => "change this file",
@@ -1011,6 +1012,12 @@ async fn run_turn(options: Options, background: Option<(&Queue, &mut Job)>) -> R
             let name = subagents.get(&from).cloned().unwrap_or_else(|| "subagent".to_string());
             if let UiEvent::Log { envelope, .. } = event {
                 match envelope.event {
+                    Event::SubagentStarted {
+                        session, name: child, ..
+                    } => {
+                        eprintln!("  [{name}/{child}] set off");
+                        subagents.insert(session, format!("{name}/{child}"));
+                    }
                     Event::AssistantMessage { content, .. } => {
                         close_line(&mut mid_line);
                         for block in content.iter().filter(|block| block["type"] == "tool_use") {

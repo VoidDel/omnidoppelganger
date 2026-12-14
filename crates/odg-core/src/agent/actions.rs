@@ -177,80 +177,121 @@ fn escape_xml(s: &str) -> String {
 }
 
 impl<L: Llm> Inner<L> {
-    /// Start a subagent: a session of its own in this workspace, on this
-    /// session's provider, model, and effort, in its mode and with what the
-    /// user has allowed it so far.
+    /// Prepare a child before dispatch. A requested worktree must never silently fall back to shared files.
     fn spawn(
         self: &std::sync::Arc<Self>,
-        name: &str,
-        read_only: bool,
+        task: &tools::DelegateTask,
         persona: Option<crate::plugins::SubagentPersona>,
+        member: super::team::Member,
     ) -> Result<Session<L>, String> {
-        let provider = self.provider();
-        let effective_read_only = read_only || persona.as_ref().is_some_and(|p| p.read_only);
-        let new = NewSession {
-            workspace: &self.workspace,
-            provider: &provider,
-            model: &self.model(),
-            parent: Some(&self.id),
-            worktree: self.worktree.clone(),
-            schedule: None,
-            aside: None,
-        };
-        let log = self.store.create_with(new).map_err(|error| error.to_string())?;
-        let root_user_messages: super::RootUserMessages = match &self.root_user_messages {
-            Some(existing) => existing.clone(),
-            None => {
-                let root = std::sync::Arc::downgrade(self);
-                std::sync::Arc::new(move || {
-                    let Some(root) = root.upgrade() else { return Vec::new() };
-                    let log = root.log.lock_unpoisoned();
-                    log.events()
-                        .iter()
-                        .filter_map(|envelope| match &envelope.event {
-                            Event::UserMessage { text, .. } => Some(text.clone()),
-                            _ => None,
-                        })
-                        .collect()
-                })
+        let current = self.provider();
+        let provider = task.provider.as_deref().unwrap_or(&current);
+        let model = if let Some(id) = &task.provider {
+            let known = providers::provider(id).ok_or_else(|| format!("Unknown provider: {id}"))?;
+            if id == &current {
+                task.model.clone().unwrap_or_else(|| self.model())
+            } else {
+                task.model
+                    .clone()
+                    .or_else(|| known.models.first().map(|(id, _)| id.to_string()))
+                    .ok_or_else(|| format!("Specify a model for {provider}."))?
             }
+        } else {
+            task.model.clone().unwrap_or_else(|| self.model())
         };
-        let child = Session::new_with_read_only(
-            log,
-            self.llm.clone(),
-            self.tuning.clone(),
-            self.services.clone(),
-            self.events.clone(),
-            self.runtime.clone(),
-            effective_read_only,
-            Some(root_user_messages),
-            persona,
-        )
-        .map_err(|error| error.to_string())?;
-        if let Some(mem_src) = self.memory.lock_unpoisoned().clone() {
-            child.set_memory_source(mem_src);
+        let effective_read_only = task.read_only || persona.as_ref().is_some_and(|p| p.read_only);
+        if task.allow_delegate && (effective_read_only || persona.as_ref().is_some_and(|p| !p.tools.is_empty())) {
+            return Err("Restricted agents cannot delegate.".into());
         }
-        if let Some(plugin_src) = self.plugins.lock_unpoisoned().clone() {
-            child.set_plugin_source(plugin_src);
+        if task.worktree && self.mode() == Mode::Plan {
+            return Err("Cannot create worktrees in plan mode.".into());
         }
-        let (mode, grants) = {
-            let state = self.state.lock_unpoisoned();
-            (state.mode, state.grants.clone())
+        let isolated = if task.worktree {
+            let root = self.store.root();
+            let home = if root.ends_with("sessions") {
+                root.parent().unwrap_or(root)
+            } else {
+                root
+            };
+            Some(crate::worktree::create(&self.workspace, &home.join("worktrees"))?)
+        } else {
+            None
         };
+        let result = (|| {
+            let new = NewSession {
+                workspace: isolated.as_ref().map_or(&self.workspace, |(path, _)| path),
+                provider,
+                model: &model,
+                parent: Some(&self.id),
+                worktree: isolated
+                    .as_ref()
+                    .map(|(_, wt)| wt.clone())
+                    .or_else(|| self.worktree.clone()),
+                schedule: None,
+                aside: None,
+            };
+            let log = self.store.create_with(new).map_err(|error| error.to_string())?;
+            let root_user_messages: super::RootUserMessages = match &self.root_user_messages {
+                Some(existing) => existing.clone(),
+                None => {
+                    let root = std::sync::Arc::downgrade(self);
+                    std::sync::Arc::new(move || {
+                        let Some(root) = root.upgrade() else { return Vec::new() };
+                        let log = root.log.lock_unpoisoned();
+                        log.events()
+                            .iter()
+                            .filter_map(|envelope| match &envelope.event {
+                                Event::UserMessage { text, .. } => Some(text.clone()),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                }
+            };
+            let child = Session::new_with_read_only(
+                log,
+                self.llm.clone(),
+                self.tuning.clone(),
+                self.services.clone(),
+                self.events.clone(),
+                self.runtime.clone(),
+                effective_read_only,
+                Some(root_user_messages),
+                persona,
+            )
+            .map_err(|error| error.to_string())?;
+            if let Some(mem_src) = self.memory.lock_unpoisoned().clone() {
+                child.set_memory_source(mem_src);
+            }
+            if let Some(plugin_src) = self.plugins.lock_unpoisoned().clone() {
+                child.set_plugin_source(plugin_src);
+            }
+            let (mode, grants) = {
+                let state = self.state.lock_unpoisoned();
+                (state.mode, state.grants.clone())
+            };
+            {
+                let mut state = child.inner.state.lock_unpoisoned();
+                state.mode = mode;
+                state.grants = grants;
+            }
+            *child.inner.team.lock_unpoisoned() = Some(std::sync::Arc::new(member));
+            child.rename(&task.name)?;
+            if let Some(effort) = self.effort.lock_unpoisoned().clone() {
+                child.set_effort(&effort)?;
+            }
+            self.children
+                .lock()
+                .unwrap()
+                .insert(child.id().to_string(), child.clone());
+            Ok(child)
+        })();
+        if result.is_err()
+            && let Some((_, wt)) = isolated
         {
-            let mut state = child.inner.state.lock_unpoisoned();
-            state.mode = mode;
-            state.grants = grants;
+            let _ = crate::worktree::remove(&wt);
         }
-        child.rename(name)?;
-        if let Some(effort) = self.effort.lock_unpoisoned().clone() {
-            child.set_effort(&effort)?;
-        }
-        self.children
-            .lock()
-            .unwrap()
-            .insert(child.id().to_string(), child.clone());
-        Ok(child)
+        result
     }
 
     /// Put the agent's questions to the user and wait for the answers: for good where the user is
@@ -399,22 +440,32 @@ impl<L: Llm> Inner<L> {
         input: &Value,
         cancel: &CancellationToken,
     ) -> Result<ToolOutput, String> {
-        if self.parent.is_some() {
+        if !self.can_delegate() {
             return Ok(ToolOutput::error("A subagent cannot delegate. Do the task yourself."));
         }
         let tasks = match tools::delegate_tasks(input) {
             Ok(tasks) => tasks,
             Err(message) => return Ok(ToolOutput::error(message)),
         };
+        let parent_team = self.team.lock_unpoisoned().clone();
+        let remaining = parent_team.as_ref().and_then(|member| member.budget.as_deref());
+        let members = match super::team::batch(&tasks, remaining) {
+            Ok(members) => members,
+            Err(e) => return Ok(ToolOutput::error(e)),
+        };
         let available_personas = crate::plugins::active_subagents(&self.discovered_plugins());
         struct StartedDelegate<L: crate::llm::Llm> {
             name: String,
             agent: Option<String>,
+            task: String,
             child: Result<Session<L>, String>,
         }
         // Each task with its subagent, or why it could not be started.
         let mut started: Vec<StartedDelegate<L>> = Vec::new();
-        for task in tasks {
+        for (task, member) in tasks.into_iter().zip(members) {
+            if cancel.is_cancelled() {
+                break;
+            }
             let resolved_persona = match &task.agent {
                 Some(wanted) => match available_personas
                     .iter()
@@ -441,7 +492,17 @@ impl<L: Llm> Inner<L> {
                 .ok()
                 .and_then(|p| p.as_ref().map(|p| p.name.clone()))
                 .or_else(|| task.agent.clone());
-            let child = resolved_persona.and_then(|persona| self.spawn(&task.name, task.read_only, persona));
+            let child = match resolved_persona {
+                Err(e) => Err(e),
+                Ok(persona) => {
+                    let owner = self.clone();
+                    let spec = task.clone();
+                    tokio::task::spawn_blocking(move || owner.spawn(&spec, persona, member))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|result| result)
+                }
+            };
             if let Ok(child) = &child {
                 self.append(Event::SubagentStarted {
                     tool_use_id: tool_use_id.to_string(),
@@ -449,13 +510,21 @@ impl<L: Llm> Inner<L> {
                     name: task.name.clone(),
                     agent: agent_tag.clone(),
                 })?;
-                child.send(task.task);
             }
             started.push(StartedDelegate {
+                task: task.task,
                 name: task.name,
                 agent: agent_tag,
                 child,
             });
+        }
+        // Prepare every checkout before any agent can modify the source or contact its peers.
+        for item in &mut started {
+            if let Ok(child) = &item.child
+                && !cancel.is_cancelled()
+            {
+                child.send(std::mem::take(&mut item.task));
+            }
         }
         let children: Vec<&Session<L>> = started.iter().filter_map(|item| item.child.as_ref().ok()).collect();
         let all_idle = async {
@@ -486,10 +555,12 @@ impl<L: Llm> Inner<L> {
             name,
             agent: agent_tag,
             child,
+            ..
         } in &started
         {
             match child {
                 Ok(child) => {
+                    child.inner.team.lock_unpoisoned().take();
                     let (said, reason, error) = crate::session::report(&child.snapshot());
                     let note = match reason.as_str() {
                         "completed" => {
@@ -513,6 +584,17 @@ impl<L: Llm> Inner<L> {
                     };
                     parts.push(format!("<subagent {attr}>\n{note}{said}\n</subagent>"));
                     let mut entry = json!({ "session": child.id(), "name": name, "reason": reason });
+                    entry["provider"] = json!(child.inner.provider());
+                    entry["model"] = json!(child.inner.model());
+                    if let Some(wt) = child.worktree().filter(|wt| Some(*wt) != self.worktree.as_ref()) {
+                        entry["branch"] = json!(wt.branch);
+                        parts.push(format!(
+                            "Independent branch {} in {}. Review before merging with odg --land {}.",
+                            wt.branch,
+                            wt.checkout,
+                            child.id()
+                        ));
+                    }
                     if let Some(a) = agent_tag {
                         entry["agent"] = json!(a);
                     }
@@ -522,7 +604,7 @@ impl<L: Llm> Inner<L> {
                     parts.push(format!(
                         "<subagent name=\"{name}\">\n[This subagent could not be started: {error}]\n</subagent>"
                     ));
-                    let mut entry = json!({ "session": Value::Null, "name": name, "reason": "error" });
+                    let mut entry = json!({ "session": Value::Null, "name": name, "reason": "error", "error": error });
                     if let Some(a) = agent_tag {
                         entry["agent"] = json!(a);
                     }

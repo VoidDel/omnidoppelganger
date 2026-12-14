@@ -211,6 +211,18 @@ pub fn check(mode: Mode, tool: &str, input: &Value, workspace: &Path) -> Verdict
         grant: Some(reason.to_string()),
     };
     match tool {
+        "delegate"
+            if input["tasks"]
+                .as_array()
+                .is_some_and(|tasks| tasks.iter().any(|task| task.get("provider").is_some())) =>
+        {
+            Verdict::Ask {
+                reason: "delegate_provider",
+                detail: input["tasks"].to_string(),
+                grant: None,
+            }
+        }
+        "team_message" => Verdict::Allow,
         "run_command" => {
             let command = input["command"].as_str().unwrap_or_default();
             let detail = command_detail(command, input, workspace);

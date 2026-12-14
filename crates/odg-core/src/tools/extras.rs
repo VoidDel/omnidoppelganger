@@ -127,8 +127,12 @@ pub(super) async fn generate_image(input: &Value, context: &ToolContext) -> Resu
 }
 
 /// One task handed to `delegate`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DelegateTask {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub worktree: bool,
+    pub allow_delegate: bool,
     pub name: String,
     pub task: String,
     pub agent: Option<String>,
@@ -176,7 +180,28 @@ pub fn delegate_tasks(input: &Value) -> Result<Vec<DelegateTask>, String> {
                 .filter(|a| !a.is_empty())
                 .map(str::to_string);
             let read_only = entry["read_only"].as_bool().unwrap_or(false);
+            let option = |key: &str| -> Result<Option<String>, String> {
+                entry
+                    .get(key)
+                    .map(|v| {
+                        v.as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                            .ok_or_else(|| format!("Task {} requires a nonempty {key}.", index + 1))
+                    })
+                    .transpose()
+            };
+            for key in ["worktree", "allow_delegate", "read_only"] {
+                if entry.get(key).is_some_and(|v| !v.is_boolean()) {
+                    return Err(format!("{key} must be boolean."));
+                }
+            }
             Ok(DelegateTask {
+                provider: option("provider")?,
+                model: option("model")?,
+                worktree: entry["worktree"] == true,
+                allow_delegate: entry["allow_delegate"] == true,
                 name,
                 task: task.to_string(),
                 agent,

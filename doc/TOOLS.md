@@ -59,3 +59,17 @@
 | 分身自己建功课、定时回来查看结果 | 中 |
 | 子分身脱离主回合在后台异步运行、完成后支持单独续聊（只读探查型 `read_only: true` 已完成） | 中 |
 | MCP 工具很多时按需加载工具定义，省上下文 | 中 |
+
+## 协作工具
+
+`delegate` 的每个任务可指定 `name`、`task`、`agent`（插件角色）、`read_only`、`provider`、`model`、`worktree` 和 `allow_delegate`。同批名称唯一，最多八个名额，获授权的第一层成员共同消耗余下名额。受限角色与只读任务不能再委派。显式指定供应商需要逐次审批，全权托付除外。返回的 `meta.agents` 按输入顺序记录会话、供应商、模型、状态及独立分支或启动错误。示例：
+
+```json
+{"tasks":[
+  {"name":"api","task":"实现列表接口，用 team_message 给 ui 发送约定","worktree":true,"allow_delegate":true},
+  {"name":"ui","task":"用 team_message 查收 api 的约定，再实现列表","worktree":true},
+  {"name":"audit","task":"检查现有测试范围","read_only":true,"provider":"openai","model":"gpt-5"}
+]}
+```
+
+`team_message` 仅在多成员批次内可用。发送用 `{"to":"ui","message":"GET /items"}`，查收用 `{}`，或用 `{"wait":true}` 等待最多五秒。接收一次取出当前队列中的消息，每条带有系统设置的发件人。每条最多 2000 字符，每个收件箱最多 16 条。禁止发给自己或其他批次，队列满或成员已结束会返回错误。收发走普通工具调用与结果日志，消息不能授予新权限。详见[多分身协作](user-guide.md#多分身协作)。

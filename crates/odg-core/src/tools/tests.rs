@@ -1821,13 +1821,15 @@ fn delegate_tasks_parses_read_only_flag_and_agent_persona() {
                 name: "audit".into(),
                 task: "Inspect auth.".into(),
                 agent: None,
-                read_only: true
+                read_only: true,
+                ..Default::default()
             },
             DelegateTask {
                 name: "fix".into(),
                 task: "Patch parser.".into(),
                 agent: Some("cad-engineer".into()),
-                read_only: false
+                read_only: false,
+                ..Default::default()
             },
         ]
     );

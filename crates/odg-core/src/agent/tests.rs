@@ -3819,3 +3819,107 @@ async fn agent_loads_builtin_plugin_authoring_skill_scaffolds_bundle_and_install
             .contains("Always run team lint checks before committing.")
     );
 }
+
+#[tokio::test]
+async fn team_routes_nested_requests_and_limits_delegation_to_authorized_leads() {
+    let input = json!({"tasks":[{"name":"lead","task":"coordinate","provider":"openai","model":"custom","allow_delegate":true}]});
+    assert!(matches!(
+        policy::check(Mode::Auto, "delegate", &input, Path::new(".")),
+        Verdict::Ask {
+            reason: "delegate_provider",
+            grant: None,
+            ..
+        }
+    ));
+    let f = fixture(ScriptedLlm::new(
+        vec![
+            calls(&[("d1", "delegate", input)]),
+            delegates("d2", &[("worker", "inspect")]),
+            says("leaf result"),
+            says("lead report"),
+            says("done"),
+        ],
+        None,
+    ));
+    f.session.set_mode(Mode::Bypass);
+    f.session.send("coordinate".into());
+    f.session.wait_idle().await;
+    let lead = f.session.children().pop().unwrap();
+    let leaf = lead.children().pop().unwrap();
+    assert_eq!(f.session.child(leaf.id()).unwrap().parent(), Some(lead.id()));
+    assert!(f.session.is_idle_tree());
+    let requests = f.llm.requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    for req in &requests[1..4] {
+        assert_eq!((&*req.provider, &*req.model), ("openai", "custom"));
+        assert_eq!(
+            req.tools.iter().any(|tool| tool["name"] == "delegate"),
+            req.session == lead.id()
+        );
+    }
+    assert_eq!(requests[4].provider, "anthropic");
+    assert!(f.results()[0].2.contains("lead report"));
+}
+
+#[tokio::test]
+async fn team_invalid_tasks_do_not_silently_use_parent_permissions_or_files() {
+    let f = fixture(ScriptedLlm::new(
+        vec![
+            calls(&[(
+                "bad",
+                "delegate",
+                json!({"tasks":[
+                    {"name":"a","task":"read","read_only":true,"allow_delegate":true},
+                    {"name":"b","task":"write","worktree":true},
+                    {"name":"c","task":"route","provider":"nonexistent"}
+                ]}),
+            )]),
+            says("done"),
+        ],
+        None,
+    ));
+    f.session.set_mode(Mode::Bypass);
+    f.session.send("try".into());
+    f.session.wait_idle().await;
+    assert!(f.session.children().is_empty());
+    let result = &f.results()[0];
+    assert!(
+        result.1
+            && result.2.contains("Restricted")
+            && result.2.contains("Git repository")
+            && result.2.contains("Unknown provider")
+    );
+}
+
+#[tokio::test]
+async fn team_message_tool_delivers_to_peer_model_and_expires_after_the_turn() {
+    let tasks =
+        tools::delegate_tasks(&json!({"tasks":[{"name":"api","task":"define"},{"name":"ui","task":"consume"}]}))
+            .unwrap();
+    let mut team = team::batch(&tasks, None).unwrap();
+    let api = fixture(ScriptedLlm::new(
+        vec![
+            calls(&[("send", "team_message", json!({"to":"ui","message":"GET /items"}))]),
+            says("sent"),
+        ],
+        None,
+    ));
+    let ui = fixture(ScriptedLlm::new(
+        vec![
+            calls(&[("receive", "team_message", json!({"wait":true}))]),
+            says("received"),
+        ],
+        None,
+    ));
+    *ui.session.inner.team.lock().unwrap() = Some(Arc::new(team.pop().unwrap()));
+    *api.session.inner.team.lock().unwrap() = Some(Arc::new(team.pop().unwrap()));
+    ui.session.send("consume".into());
+    api.session.send("define".into());
+    tokio::join!(ui.session.wait_idle(), api.session.wait_idle());
+    let requests = ui.llm.requests.lock().unwrap();
+    assert!(requests[0].tools.iter().any(|tool| tool["name"] == "team_message"));
+    assert!(requests[1].messages.last().unwrap().to_string().contains("GET /items"));
+    assert!(ui.results()[0].2.contains("api"));
+    assert!(!api.results()[0].1);
+    assert!(ui.session.inner.team.lock().unwrap().is_none());
+}

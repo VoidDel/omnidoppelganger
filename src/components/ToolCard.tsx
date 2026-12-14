@@ -304,6 +304,8 @@ export function sealOf(tool: ToolItem): string {
     case "update_todos":
     case "update_steps":
       return "谋";
+    case "team_message":
+      return "信";
     case "delegate":
     case "invoke_subagent":
     case "Task":
@@ -564,6 +566,8 @@ function describe(tool: ToolItem): { verb: string; target: string; outcome: stri
           waiting ||
           (meta?.state === "ready" ? `已连上，${meta.tools?.length ?? 0} 个工具` : meta?.state === "failed" ? "加进清单了，没连上" : meta?.state === "connecting" ? "加进清单了，正在连接" : "没加成"),
       };
+    case "team_message":
+      return { verb: text("to") ? "传信给" : "查收同伴来信", target: text("to"), outcome: waiting || (result!.isError ? "未送达" : text("to") ? "已投递" : "已查收") };
     case "ask_user":
       return { verb: "请教本尊", target: "", outcome: waiting || (result!.isError ? "没问成" : "已答") };
     case "language_server": {
@@ -621,7 +625,8 @@ export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family 
   const ended = tool.result?.meta?.agents ?? [];
   // A task gets its 子分身 as each one starts; until then, and if it never does, the task stands alone.
   const agents = tasks.map((task, at) => {
-    const started = tool.agents?.[at];
+    const record = ended[at];
+    const started = record ? (record.session ? record : undefined) : tool.agents?.find((a) => a.name === text(task.name)) ?? (!task.name ? tool.agents?.[at] : undefined);
     const live = started && family.sessions.find((session) => session.id === started.session);
     const reason = ended[at]?.reason;
     const persona = started?.agent || ended[at]?.agent || text(task.agent);
@@ -630,9 +635,12 @@ export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family 
     return {
       name: started?.name ?? (text(task.name) || `子分身 ${at + 1}`),
       persona,
-      task: text(task.task),
+      route: [record?.provider ?? live?.provider ?? text(task.provider), record?.model ?? live?.model ?? text(task.model)].filter(Boolean).join(" / "),
+      branch: record?.branch ?? (task.worktree === true ? "独立工作树" : ""),
+      lead: task.allow_delegate === true,
+      task: record?.error ?? text(task.task),
       readOnly: task.read_only === true,
-      session: started?.session,
+      session: started?.session ?? undefined,
       state,
     };
   });
@@ -640,7 +648,7 @@ export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family 
   const count = (state: string) => agents.filter((agent) => agent.state === state).length;
   const outcome = tool.approval?.decision === "deny" ? "本尊驳回了" : !tool.result ? (count("await") ? `${count("await")} 个候旨` : "运功中") : `${count("done")} / ${agents.length} 已回报`;
   // A call the model got wrong sets nobody off; what was wrong is all there is to show.
-  const failure = tool.result?.isError && agents.length === 0 ? tool.result.content : undefined;
+  const failure = tool.result?.isError && ended.length === 0 ? tool.result.content : undefined;
   return (
     <div className={`did delegate ${weigh(tool)} ${fresh.className}`} style={fresh.style}>
       <div className="did-head">
@@ -666,6 +674,9 @@ export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family 
                 <span className={`chip ${agent.state}`}>{STATES[agent.state]}</span>
                 <span className="agent-name">{agent.name}</span>
                 {agent.persona && <span className="chip kin">@{agent.persona}</span>}
+                {agent.route && <span className="chip kin">{agent.route}</span>}
+                {agent.branch && <span className="chip kin">{agent.branch}</span>}
+                {agent.lead && <span className="chip kin">可再委派</span>}
                 {agent.readOnly && <span className="chip kin">只读</span>}
                 <span className="agent-task">{agent.task}</span>
               </button>
@@ -856,6 +867,11 @@ const ASK: Record<string, { title: string; note: string; always: string }> = {
   outside_command: {
     title: "分身要在洞府之外或 .git 目录中运行命令，请本尊定夺",
     note: "这条命令的工作目录不在当前洞府内（或在 .git 目录中），所以每次都要请示。",
+    always: "",
+  },
+  delegate_provider: {
+    title: "子分身要使用指定供应商，请本尊定夺",
+    note: "任务、同伴消息和读取到的项目内容可能发给下列供应商，并产生费用。请核对模型和任务。",
     always: "",
   },
   unsandboxed: {

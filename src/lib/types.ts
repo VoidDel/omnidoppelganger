@@ -239,7 +239,7 @@ export interface ToolMeta {
   width?: number | null;
   height?: number | null;
   /** The subagents a `delegate` call set off, and why each one's turn ended; `session` is null for one that could not start. */
-  agents?: { session: string | null; name: string; reason: string; agent?: string }[];
+  agents?: { session: string | null; name: string; reason: string; agent?: string; provider?: string; model?: string; branch?: string; error?: string }[];
 }
 
 /** Result of restoring a deliverable to one of its snapshotted versions. */

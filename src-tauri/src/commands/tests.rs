@@ -1737,3 +1737,35 @@ async fn app_core_marketplace_view_syncs_local_catalog_and_tracks_installed_stat
     assert!(after.items[0].installed);
     assert_eq!(after.items[0].installed_version.as_deref(), Some("0.2.0"));
 }
+
+#[tokio::test]
+async fn delegated_worktree_is_independent_lands_and_is_cleaned_up_with_parent() {
+    let (_tmp, ws, llm, core, _rx) = setup_core();
+    init_git_repo(&ws);
+    llm.push_tool(
+        "d",
+        "delegate",
+        json!({"tasks":[{"name":"branch","task":"write","worktree":true}]}),
+    );
+    llm.push_tool("w", "write_file", json!({"path":"feature.txt","content":"new feature"}));
+    llm.push_text("finished");
+    llm.push_text("done");
+    let parent = core.start(ws.clone(), false, None).unwrap();
+    parent.set_mode(Mode::Edit);
+    parent.send("test".into());
+    tokio::time::timeout(Duration::from_secs(15), parent.wait_idle())
+        .await
+        .unwrap();
+    let child = parent.children().pop().unwrap();
+    let checkout = PathBuf::from(&child.worktree().unwrap().checkout);
+    assert!(checkout.join("feature.txt").is_file());
+    assert!(!ws.join("feature.txt").exists());
+    land_session_core(&core, child.id()).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(ws.join("feature.txt")).unwrap().trim(),
+        "new feature"
+    );
+    core.delete_session_blocking(parent.id()).unwrap();
+    assert!(!checkout.exists());
+    assert!(ws.join("feature.txt").exists());
+}

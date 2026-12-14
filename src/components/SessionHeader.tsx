@@ -52,6 +52,7 @@ export function SessionHeader({
   onRename,
   onDelete,
 }: SessionHeaderProps) {
+  const ownsCheckout = !session.parent || (parent && parent.worktree?.checkout !== session.worktree?.checkout);
   const [draft, setDraft] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   // Another session shown in the same header starts clean.
@@ -140,7 +141,7 @@ export function SessionHeader({
               <span className="sr-only">导出为 Markdown</span>
             </button>
           )}
-          {session.worktree && !session.parent && (
+          {session.worktree && ownsCheckout && (
             <button type="button" className="icon-button" disabled={busy} title={busy ? "分身还在运功，先收回它" : "并回：把这个分身在独立工作树里的改动提交，合并进洞府当前的分支"} onClick={onLand}>
               <Icon name="git" size={16} />
               <span className="sr-only">并回</span>
@@ -153,8 +154,8 @@ export function SessionHeader({
             </button>
             {deleting && (
               <ConfirmBubble label="删除这个分身" confirm="确认删除" onConfirm={onDelete} onCancel={() => setDeleting(false)}>
-                <p>这个分身的全部记录和改文件前存的原样都会删掉，找不回来。</p>
-                {session.worktree && !session.parent && (
+                <p>这个分身和下属子分身的记录、文件快照及独立工作树都会删除。请先并回需要保留的改动。</p>
+                {session.worktree && ownsCheckout && (
                   <p>
                     它的独立工作树也一并删掉：没提交的改动就没了，提交过但没并回的留在分支 <span className="mono">{session.worktree.branch}</span> 上。
                   </p>

@@ -384,9 +384,7 @@ impl<L: Llm + 'static> AppCore<L> {
 
         for (id, slot) in sessions.iter() {
             let Some(session) = slot.cell.get() else { continue };
-            let is_idle = session.status() == Status::Idle
-                && session.children().iter().all(|c| c.status() == Status::Idle)
-                && !session.jobs().list().iter().any(|j| j.running);
+            let is_idle = session.is_idle_tree() && !session.jobs().list().iter().any(|j| j.running);
             if !is_idle {
                 continue;
             }
@@ -592,8 +590,14 @@ impl<L: Llm + 'static> AppCore<L> {
             .iter()
             .filter_map(|(id, slot)| slot.cell.get().cloned().map(|s| (id.clone(), s)))
             .collect();
-        for child in live.values().flat_map(Session::children).collect::<Vec<_>>() {
-            live.entry(child.id().to_string()).or_insert(child);
+        let mut pending: Vec<_> = live.values().cloned().collect();
+        while let Some(session) = pending.pop() {
+            for child in session.children() {
+                if let std::collections::hash_map::Entry::Vacant(slot) = live.entry(child.id().to_string()) {
+                    pending.push(child.clone());
+                    slot.insert(child);
+                }
+            }
         }
         live
     }
@@ -894,19 +898,6 @@ impl<L: Llm + 'static> AppCore<L> {
             Some(session) => Some(session.summary()),
             None => self.store.peek_idle(target).ok(),
         };
-        let made = summary_of(id)
-            .filter(|summary| summary.parent.is_none())
-            .and_then(|summary| summary.worktree)
-            .filter(|made| {
-                !self
-                    .store
-                    .ids()
-                    .iter()
-                    .filter(|other| other.as_str() != id)
-                    .filter_map(|other| summary_of(other))
-                    .any(|other| other.parent.is_none() && other.worktree.as_ref() == Some(made))
-            });
-
         let all_ids = self.store.ids();
         let mut removed = HashSet::from([id.to_string()]);
         let mut subagents: Vec<String> = Vec::new();
@@ -936,23 +927,42 @@ impl<L: Llm + 'static> AppCore<L> {
                 break;
             }
         }
-        drop(live);
-
-        let mut sessions = self.sessions.lock_unpoisoned();
-        let busy = |session: &Session<L>| {
-            session.status() != Status::Idle || session.children().iter().any(|child| child.status() != Status::Idle)
-        };
-        if std::iter::once(id)
-            .chain(subagents.iter().map(String::as_str))
-            .filter_map(|sid| sessions.get(sid).and_then(|slot| slot.cell.get()))
-            .any(busy)
-        {
-            return Err(
-                "the agent of this session, one of its subagents, or its side conversation is working; stop it before deleting the session"
-                    .to_string(),
-            );
+        // Remove owned checkouts deepest first, retaining any still referenced by a surviving session.
+        let mut checkouts = Vec::new();
+        for sid in subagents.iter().rev().map(String::as_str).chain(std::iter::once(id)) {
+            if live.get(sid).is_some_and(|session| !session.is_idle_tree()) {
+                return Err("the agent of this session, one of its subagents, or its side conversation is working; stop it before deleting the session".to_string());
+            }
+            if let Some(wt) = summary_of(sid).and_then(|s| s.worktree)
+                && !checkouts.contains(&wt)
+                && !all_ids
+                    .iter()
+                    .filter(|other| !removed.contains(*other))
+                    .filter_map(|other| summary_of(other))
+                    .any(|s| s.worktree.as_ref() == Some(&wt))
+            {
+                checkouts.push(wt);
+            }
         }
-
+        let mut sessions = self.sessions.lock_unpoisoned();
+        if removed.iter().any(|sid| {
+            sessions
+                .get(sid)
+                .and_then(|slot| slot.cell.get())
+                .is_some_and(|s| !s.is_idle_tree())
+        }) {
+            return Err("the agent is working; stop it before deleting the session".into());
+        }
+        for sid in &removed {
+            if let Some(parent) = live
+                .get(sid)
+                .and_then(Session::parent)
+                .and_then(|parent| live.get(parent))
+            {
+                parent.forget_child(sid);
+            }
+        }
+        drop(live);
         let versions_root = self.versions_dir();
         for sid in std::iter::once(id).chain(subagents.iter().map(String::as_str)) {
             self.pty.close_session(sid);
@@ -979,15 +989,15 @@ impl<L: Llm + 'static> AppCore<L> {
             }
         }
 
-        match made {
-            Some(made) => worktree::remove(&made).map_err(|error| {
+        for made in checkouts {
+            worktree::remove(&made).map_err(|error| {
                 format!(
                     "the session is deleted, but its worktree at {} could not be removed: {error}",
                     made.checkout
                 )
-            }),
-            None => Ok(()),
+            })?;
         }
+        Ok(())
     }
 
     pub fn fire(&self, schedule: &Schedule) -> Run {

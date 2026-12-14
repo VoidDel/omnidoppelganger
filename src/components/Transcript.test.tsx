@@ -420,3 +420,25 @@ describe("Transcript component (P1-15 & P1-13)", () => {
     expect(screen.getByText("100 行")).toBeTruthy();
   });
 });
+
+it("keeps a failed delegation separate from the next agent and opens the right branch", () => {
+  const row = makeRow({
+    items: [{
+      kind: "tool", id: "d", name: "delegate", turn: 1,
+      input: { tasks: [{ name: "missing" }, { name: "api", task: "Update API", worktree: true }] },
+      agents: [{ name: "api", session: "worker" }],
+      result: {
+        content: "report", isError: false,
+        meta: { agents: [
+          { name: "missing", session: null, reason: "error", error: "Unknown provider" },
+          { name: "api", session: "worker", reason: "completed", provider: "openai", model: "custom", branch: "odg/test" },
+        ] },
+      },
+    }],
+  });
+  const { props } = renderTranscript({ rows: [row] });
+  expect(screen.getByText("Unknown provider").closest("button")?.disabled).toBe(true);
+  expect(screen.getByText("openai / custom")).toBeTruthy();
+  fireEvent.click(screen.getByText("odg/test"));
+  expect(props.onOpen).toHaveBeenCalledWith("worker");
+});
