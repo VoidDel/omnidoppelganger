@@ -39,10 +39,12 @@ interface CardProps {
 
 /** One 秘籍: its seal and names, what it is for, and its switch, or for one of the user's own, a way to take it away. */
 function Card({ skill, held, onChange }: CardProps) {
+  const { locale, t } = useI18n();
   /** A change that loses something waits here to be confirmed: switching off one the user changed, or taking one away. */
   const [confirming, setConfirming] = useState(false);
   const [wrong, setWrong] = useState<string | null>(null);
   const look = LOOKS[skill.name];
+  const displayTitle = locale === "en" ? skill.name : (look?.title ?? skill.name);
   const change = (on: boolean, force = false) =>
     onChange(skill, on, force).then((error) => {
       if (error === "edited") return setConfirming(true);
@@ -56,15 +58,15 @@ function Card({ skill, held, onChange }: CardProps) {
       </span>
       <div className="mcp-body">
         <div className="mcp-head">
-          <strong>{look?.title ?? skill.name}</strong>
+          <strong>{displayTitle}</strong>
           <span className="mcp-runs mono">/{skill.name}</span>
-          {skill.edited && <span className="chip pending">改过</span>}
+          {skill.edited && <span className="chip pending">{t("skills.editedChip")}</span>}
         </div>
         <p className="mcp-summary" title={skill.description}>
           {skill.description}
         </p>
         {skill.installed && (
-          <p className="mcp-launch mono" title={`收在这里，对所有分身生效：${skill.directory}`}>
+          <p className="mcp-launch mono" title={t("skills.dirTitle", { dir: skill.directory })}>
             {skill.directory}
           </p>
         )}
@@ -77,22 +79,43 @@ function Card({ skill, held, onChange }: CardProps) {
       {/* What loses something asks in a bubble from the switch or the icon that asked for it. */}
       <span className="bubble-anchor">
         {skill.builtin ? (
-          <label className="mcp-switch" title={skill.installed ? `收起「${look?.title ?? skill.name}」` : `收入「${look?.title ?? skill.name}」：所有分身都能研读它`}>
+          <label
+            className="mcp-switch"
+            title={
+              skill.installed
+                ? t("skills.switchOffTitle", { title: displayTitle })
+                : t("skills.switchOnTitle", { title: displayTitle })
+            }
+          >
             <input type="checkbox" role="switch" checked={skill.installed} disabled={held} onChange={(event) => change(event.target.checked)} />
             <span className="track" aria-hidden="true" />
             <span className="sr-only">
-              {skill.installed ? "收起" : "收入"} {look?.title ?? skill.name}
+              {skill.installed
+                ? t("skills.switchOffSr", { title: displayTitle })
+                : t("skills.switchOnSr", { title: displayTitle })}
             </span>
           </label>
         ) : (
-          <button type="button" className="icon-button danger" aria-expanded={confirming} title="删掉这部秘籍" disabled={held} onClick={() => setConfirming(!confirming)}>
+          <button
+            type="button"
+            className="icon-button danger"
+            aria-expanded={confirming}
+            title={t("skills.removeTitle")}
+            aria-label={t("skills.removeSr", { name: skill.name })}
+            disabled={held}
+            onClick={() => setConfirming(!confirming)}
+          >
             <Icon name="trash3" size={14} />
-            <span className="sr-only">删掉 {skill.name}</span>
           </button>
         )}
         {confirming && (
-          <ConfirmBubble label={skill.builtin ? "关掉改过的秘籍" : "删掉这部秘籍"} confirm={skill.builtin ? "仍然关掉" : "确认删除"} onConfirm={() => change(false, true)} onCancel={() => setConfirming(false)}>
-            <p>{skill.builtin ? "这部秘籍改过，关掉会连改动一起删掉。" : "删掉这部秘籍，连同它文件夹里的东西。"}</p>
+          <ConfirmBubble
+            label={skill.builtin ? t("skills.confirmDisableLabel") : t("skills.removeTitle")}
+            confirm={skill.builtin ? t("skills.confirmDisableBtn") : t("skills.confirmRemoveBtn")}
+            onConfirm={() => change(false, true)}
+            onCancel={() => setConfirming(false)}
+          >
+            <p>{skill.builtin ? t("skills.confirmDisableBody") : t("skills.confirmRemoveBody")}</p>
           </ConfirmBubble>
         )}
       </span>
@@ -101,12 +124,6 @@ function Card({ skill, held, onChange }: CardProps) {
 }
 
 type Way = "write" | "folder" | "git";
-
-const WAYS: [Way, string][] = [
-  ["write", "自己写"],
-  ["folder", "从文件夹"],
-  ["git", "从 Git 仓库"],
-];
 
 /** A skill's name as skills are named everywhere: lower-case letters, digits and `-`. */
 const SKILL_NAME = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
@@ -134,18 +151,23 @@ function SkillDialog({ onDone, onClose }: { onDone: (view: SkillsView) => void; 
       set(value);
       setWrong(null);
     };
+  const ways: [Way, string][] = [
+    ["write", t("skills.wayWrite")],
+    ["folder", t("skills.wayFolder")],
+    ["git", t("skills.wayGit")],
+  ];
   const put = (close: () => void, replace = false, inside?: string) => {
     const missing =
       way === "write"
         ? !SKILL_NAME.test(name.trim())
           ? t("err.skillInvalidName")
           : !description.trim()
-            ? "写一句说明：分身靠它决定什么时候翻开这部秘籍。"
+            ? t("skills.missingDesc")
             : !body.trim()
-              ? "写上做法：分身翻开秘籍时照着做的就是这些。"
+              ? t("skills.missingBody")
               : null
         : way === "folder"
-          ? !folder.trim() && "选一个带 SKILL.md 的文件夹。"
+          ? !folder.trim() && t("skills.missingFolder")
           : !/^(https?:\/\/|git@|ssh:\/\/)/.test(address.trim()) && !address.trim().endsWith(".git") && t("err.skillInvalidSource");
     if (missing) return setWrong({ text: missing });
     setSaving(true);
@@ -169,8 +191,8 @@ function SkillDialog({ onDone, onClose }: { onDone: (view: SkillsView) => void; 
   return (
     <FormDialog
       seal="籍"
-      title="新的秘籍"
-      modes={WAYS}
+      title={t("skills.dialogTitle")}
+      modes={ways}
       mode={way}
       onMode={(next) => {
         setWay(next);
@@ -183,7 +205,7 @@ function SkillDialog({ onDone, onClose }: { onDone: (view: SkillsView) => void; 
             {wrong.text}
             {wrong.replace && (
               <button type="button" className="button outline red small" disabled={saving} onClick={() => put(close, true)}>
-                替换它
+                {t("skills.replaceBtn")}
               </button>
             )}
             {wrong.choices && (
@@ -213,43 +235,43 @@ function SkillDialog({ onDone, onClose }: { onDone: (view: SkillsView) => void; 
       actions={(close) => (
         <>
           <button type="submit" className="button primary" disabled={saving}>
-            {saving ? (way === "git" ? "正在下载…" : "正在收入…") : "收入"}
+            {saving ? (way === "git" ? t("skills.downloadingBtn") : t("skills.installingBtn")) : t("skills.submitBtn")}
           </button>
           <button type="button" className="button text" onClick={close}>
-            算了
+            {t("skills.cancelBtn")}
           </button>
         </>
       )}
     >
       {way === "write" && (
         <>
-          <Row label="名称" htmlFor="skill-name" hint="小写字母、数字和 -。在输入框打 /名称，就能叫分身照它办事。">
+          <Row label={t("skills.nameLabel")} htmlFor="skill-name" hint={t("skills.nameHint")}>
             <input
               id="skill-name"
               className="input mono"
               autoFocus
               autoComplete="off"
               spellCheck={false}
-              placeholder="例如 weekly-report"
+              placeholder={t("skills.namePlaceholder")}
               value={name}
               onChange={(event) => typed(setName)(event.target.value)}
             />
           </Row>
-          <Row label="说明" htmlFor="skill-description" hint="一句话：它管什么事、什么时候该用。分身平时只看得到这一句，靠它决定要不要翻开。">
+          <Row label={t("skills.descLabel")} htmlFor="skill-description" hint={t("skills.descHint")}>
             <input
               id="skill-description"
               className="input"
-              placeholder="例如：写周报时用，汇总这周合进主干的改动，按模块分组"
+              placeholder={t("skills.descPlaceholder")}
               value={description}
               onChange={(event) => typed(setDescription)(event.target.value)}
             />
           </Row>
-          <Row label="做法" htmlFor="skill-body" hint="照着做的说明，用 Markdown 写。分身翻开这部秘籍时读的就是这些。">
+          <Row label={t("skills.bodyLabel")} htmlFor="skill-body" hint={t("skills.bodyHint")}>
             <textarea
               id="skill-body"
               className="input config"
               rows={10}
-              placeholder={"## 步骤\n\n1. 用 git log 列出这周合进主干的提交\n2. 按模块分组，每组一两句话\n3. 末尾写下周要做的"}
+              placeholder={"## Steps\n\n1. ...\n2. ..."}
               value={body}
               onChange={(event) => typed(setBody)(event.target.value)}
             />
@@ -257,7 +279,7 @@ function SkillDialog({ onDone, onClose }: { onDone: (view: SkillsView) => void; 
         </>
       )}
       {way === "folder" && (
-        <Row label="文件夹" htmlFor="skill-folder" hint="带 SKILL.md 的文件夹，会整个复制进你的秘籍目录，原来的文件夹不动。">
+        <Row label={t("skills.folderLabel")} htmlFor="skill-folder" hint={t("skills.folderHint")}>
           <div className="inline wide">
             <input
               id="skill-folder"
@@ -272,19 +294,19 @@ function SkillDialog({ onDone, onClose }: { onDone: (view: SkillsView) => void; 
               type="button"
               className="button outline"
               onClick={() =>
-                api.pickFolder("选一个带 SKILL.md 的文件夹").then((picked) => {
+                api.pickFolder(t("skills.pickTitle")).then((picked) => {
                   if (picked) typed(setFolder)(picked);
                 })
               }
             >
-              选择…
+              {t("skills.pickBtn")}
             </button>
           </div>
         </Row>
       )}
       {way === "git" && (
         <>
-          <Row label="地址" htmlFor="skill-address" hint="仓库的地址，或 GitHub 上某个文件夹的地址。要装有 Git，只取最新的一次提交。">
+          <Row label={t("skills.gitAddressLabel")} htmlFor="skill-address" hint={t("skills.gitAddressHint")}>
             <input
               id="skill-address"
               className="input mono"
@@ -295,12 +317,12 @@ function SkillDialog({ onDone, onClose }: { onDone: (view: SkillsView) => void; 
               onChange={(event) => typed(setAddress)(event.target.value)}
             />
           </Row>
-          <Row label="子文件夹" htmlFor="skill-within" hint="可选。秘籍不在仓库顶上时，填它所在的文件夹。">
+          <Row label={t("skills.gitSubpathLabel")} htmlFor="skill-within" hint={t("skills.gitSubpathHint")}>
             <input
               id="skill-within"
               className="input mono"
               spellCheck={false}
-              placeholder="例如 skills/pdf"
+              placeholder={t("skills.gitSubpathPlaceholder")}
               value={within}
               onChange={(event) => typed(setWithin)(event.target.value)}
             />
@@ -316,6 +338,7 @@ function SkillDialog({ onDone, onClose }: { onDone: (view: SkillsView) => void; 
  * user's own, in the user's skills directory.
  */
 export function SkillsPage({ onChanged, embedded = false }: { onChanged: () => void; embedded?: boolean }) {
+  const { t } = useI18n();
   const [view, setView] = useState<SkillsView | null>(null);
   const [wrong, setWrong] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -346,10 +369,8 @@ export function SkillsPage({ onChanged, embedded = false }: { onChanged: () => v
     <>
         <section>
           <h1>
-            秘籍
-            <Info>
-              秘籍是专项的做事说明。收入的秘籍，分身只记得它的名字和一句说明，不占心神；遇到对得上的事才翻出来研读，照着做。也可以在输入框打 /秘籍名，叫分身照某一部办事。
-            </Info>
+            {t("skills.heading")}
+            <Info>{t("skills.leadInfo")}</Info>
           </h1>
           {wrong && (
             <p className="hint failed" role="alert">
@@ -360,8 +381,8 @@ export function SkillsPage({ onChanged, embedded = false }: { onChanged: () => v
 
         <section>
           <h2>
-            内置秘籍
-            <Info>随程序带来的，默认都不收入。打开就写进你的秘籍目录，对所有分身生效，下一轮起列给分身；关掉就收起。收入后可以照自己的习惯改它，改过的关掉前会先问。</Info>
+            {t("skills.builtinHeading")}
+            <Info>{t("skills.builtinInfo")}</Info>
           </h2>
           <div className="mcp-list">
             {builtIn.map((skill) => (
@@ -373,18 +394,16 @@ export function SkillsPage({ onChanged, embedded = false }: { onChanged: () => v
         <section>
           <div className="section-head">
             <h2>
-              自己的秘籍
-              <Info label="怎么写一部秘籍">
-                每部秘籍是一个文件夹，里面一份 SKILL.md，开头用 --- 围起来写上 name 和 description，后面是做事说明；说明里提到的脚本、模板放在同一个文件夹里。放在{" "}
-                <span className="mono">{view?.folder ?? "~/.odg/skills"}</span> 的对所有分身生效；放在某处洞府的 <span className="mono">.odg/skills</span>{" "}
-                里的只对那处洞府生效，重名时以洞府里的为准。
+              {t("skills.ownHeading")}
+              <Info label={t("skills.ownInfoLabel")}>
+                SKILL.md (<span className="mono">{view?.folder ?? "~/.odg/skills"}</span> / <span className="mono">.odg/skills</span>)
               </Info>
             </h2>
             <button type="button" className="button outline small" disabled={saving} onClick={() => setAdding({})}>
-              ＋ 添加秘籍
+              {t("skills.addBtn")}
             </button>
           </div>
-          {view && own.length === 0 && <p className="muted">还没有。点「添加秘籍」自己写一部，或者从文件夹、Git 仓库收入；也可以叫分身装一部，它会先请示你。</p>}
+          {view && own.length === 0 && <p className="muted">{t("skills.ownEmpty")}</p>}
           <div className="mcp-list">
             {own.map((skill) => (
               <Card key={skill.directory} skill={skill} held={saving} onChange={change} />

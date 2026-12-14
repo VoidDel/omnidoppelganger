@@ -5,16 +5,18 @@ import { formatMessage, getCurrentLocale } from "../i18n";
 import { api } from "../lib/api";
 import {
   type FoldCache,
+  type SessionCostCache,
+  type UsageCache,
   changedFiles,
   commandRuns,
   foldIncremental,
   products,
-  sessionCostUsd,
+  sessionCostUsdIncremental,
   todos,
-  usage,
+  usageIncremental,
 } from "../lib/fold";
 import { notifyBackground } from "../lib/notify";
-import { replayStops } from "../lib/replay";
+import { type ReplayStopsCache, replayStopsIncremental } from "../lib/replay";
 import { initial, reduce, removedSessionIds } from "../lib/sessionState";
 import { streamStore } from "../lib/streamStore";
 import type { Decision, Image, Mode, Reply, Schedule, SessionItem, SettingsView } from "../lib/types";
@@ -54,17 +56,28 @@ export function useSessionController() {
         if (event.status === "idle") streamStore.clear(event.session_id);
         const prev = lastStatusRef.current.get(event.session_id);
         lastStatusRef.current.set(event.session_id, event.status);
-        const title = stateRef.current.sessions.find((s) => s.id === event.session_id)?.title || "分身";
+        const loc = getCurrentLocale();
+        const title =
+          stateRef.current.sessions.find((s) => s.id === event.session_id)?.title ||
+          formatMessage(loc, "session.defaultName");
         if (event.status === "waiting_approval" && prev !== "waiting_approval") {
-          notifyBackground(`分身候旨 · ${title}`, "有操作或提问等待本尊定夺。", {
-            sessionId: event.session_id,
-            onActivate: () => openRef.current(event.session_id),
-          });
+          notifyBackground(
+            formatMessage(loc, "session.notifyApprovalTitle", { title }),
+            formatMessage(loc, "session.notifyApprovalBody"),
+            {
+              sessionId: event.session_id,
+              onActivate: () => openRef.current(event.session_id),
+            },
+          );
         } else if (event.status === "idle" && prev === "running") {
-          notifyBackground(`分身收功 · ${title}`, "本轮任务已完成。", {
-            sessionId: event.session_id,
-            onActivate: () => openRef.current(event.session_id),
-          });
+          notifyBackground(
+            formatMessage(loc, "session.notifyDoneTitle", { title }),
+            formatMessage(loc, "session.notifyDoneBody"),
+            {
+              sessionId: event.session_id,
+              onActivate: () => openRef.current(event.session_id),
+            },
+          );
         }
         api.getSessionItem(event.session_id).then(
           (item) => dispatch({ type: "session", item }),
@@ -91,7 +104,12 @@ export function useSessionController() {
 
   const [replay, setReplay] = useState<{ at: number; playing: boolean; speed: number } | null>(null);
   useEffect(() => setReplay(null), [state.activeId, state.page]);
-  const stops = useMemo(() => replayStops(state.events), [state.events]);
+  const replayStopsCacheRef = useRef<ReplayStopsCache | null>(null);
+  const stops = useMemo(() => {
+    const next = replayStopsIncremental(replayStopsCacheRef.current, state.events);
+    replayStopsCacheRef.current = next;
+    return next.stops;
+  }, [state.events]);
   const playing = !!replay?.playing;
   const speed = replay?.speed ?? 1;
   useEffect(() => {
@@ -121,43 +139,57 @@ export function useSessionController() {
   const files = useMemo(() => changedFiles(rows), [rows]);
   const runs = useMemo(() => commandRuns(rows), [rows]);
   const made = useMemo(() => products(rows), [rows]);
-  const spent = useMemo(() => usage(state.events), [state.events]);
+  const madeRef = useRef(made);
+  madeRef.current = made;
+  const usageCacheRef = useRef<UsageCache | null>(null);
+  const spent = useMemo(() => {
+    const next = usageIncremental(usageCacheRef.current, state.events);
+    usageCacheRef.current = next;
+    return next.value;
+  }, [state.events]);
   const plan = useMemo(() => todos(rows), [rows]);
   const active = state.sessions.find((session) => session.id === state.activeId);
   const activeId = state.activeId;
-  const costUsd = useMemo(
-    () => (active ? sessionCostUsd(state.events, active.provider, active.model) : null),
-    [state.events, active?.provider, active?.model],
-  );
+  const costCacheRef = useRef<SessionCostCache | null>(null);
+  const costUsd = useMemo(() => {
+    if (!active) return null;
+    const next = sessionCostUsdIncremental(costCacheRef.current, state.events, active.provider, active.model);
+    costCacheRef.current = next;
+    return next.value;
+  }, [state.events, active?.provider, active?.model]);
 
   const openFile = useCallback(
     (path: string, reveal: boolean, snapshot?: string, version?: number) =>
-      activeId ? api.openAttachment(activeId, path, reveal, snapshot, version) : Promise.reject("没有打开的分身"),
+      activeId
+        ? api.openAttachment(activeId, path, reveal, snapshot, version)
+        : Promise.reject(formatMessage(getCurrentLocale(), "session.noActive")),
     [activeId],
   );
   const pictureOf = useCallback(
-    (path: string, snapshot?: string) => (activeId ? api.picture(activeId, path, snapshot) : Promise.reject("没有打开的分身")),
+    (path: string, snapshot?: string) =>
+      activeId ? api.picture(activeId, path, snapshot) : Promise.reject(formatMessage(getCurrentLocale(), "session.noActive")),
     [activeId],
   );
   const restoreArtifact = useCallback(
     (path: string, snapshot: string, version: number) =>
-      activeId ? api.restoreArtifact(activeId, path, snapshot, version) : Promise.reject("没有打开的分身"),
+      activeId
+        ? api.restoreArtifact(activeId, path, snapshot, version)
+        : Promise.reject(formatMessage(getCurrentLocale(), "session.noActive")),
     [activeId],
   );
   const saveArtifactCopy = useCallback(
     (path: string, snapshot: string, version: number) =>
-      activeId ? api.saveArtifactCopy(activeId, path, snapshot, version) : Promise.reject("没有打开的分身"),
+      activeId
+        ? api.saveArtifactCopy(activeId, path, snapshot, version)
+        : Promise.reject(formatMessage(getCurrentLocale(), "session.noActive")),
     [activeId],
   );
-  const versionOf = useCallback(
-    (path: string, snapshot?: string) => {
-      if (!snapshot) return undefined;
-      const product = made.find((entry) => entry.path === path);
-      if (!product || product.versions.length <= 1) return undefined;
-      return product.versions.find((entry) => entry.snapshot === snapshot)?.version;
-    },
-    [made],
-  );
+  const versionOf = useCallback((path: string, snapshot?: string) => {
+    if (!snapshot) return undefined;
+    const product = madeRef.current.find((entry) => entry.path === path);
+    if (!product || product.versions.length <= 1) return undefined;
+    return product.versions.find((entry) => entry.snapshot === snapshot)?.version;
+  }, []);
 
   const dispatchDeleted = useCallback(
     (id: string) => {
@@ -193,7 +225,9 @@ export function useSessionController() {
           break;
         }
       }
-      if (removed > 0) dispatch({ type: "note", note: `已清扫 ${removed} 个已收功的功课分身。` });
+      if (removed > 0) {
+        dispatch({ type: "note", note: formatMessage(getCurrentLocale(), "session.cleanedScheduled", { count: removed }) });
+      }
     },
     [dispatchDeleted, fail],
   );
@@ -232,20 +266,25 @@ export function useSessionController() {
       api.forkSession(id, turn).then((view) => {
         dispatch({ type: "opened", view, navSeq });
         if (navSeq !== navSeqRef.current) return;
+        const loc = getCurrentLocale();
         const quote = view.abandoned_brief
-          ? { label: "原分支试错摘要", meta: "点 × 可不带入", content: view.abandoned_brief }
+          ? {
+              label: formatMessage(loc, "session.forkBriefLabel"),
+              meta: formatMessage(loc, "session.forkBriefMeta"),
+              content: view.abandoned_brief,
+            }
           : undefined;
         if (text !== undefined || quote) setSeed({ id: Date.now(), text, quote });
         const point =
           turn === undefined
-            ? "带着到现在为止的全部对话"
+            ? formatMessage(loc, "session.forkPointAll")
             : turn > 1
-              ? `带着第 ${turn} 轮之前的对话，那一轮的话放回了输入框`
-              : "从头来过，头一句话放回了输入框";
-        const extra = quote ? "（输入框已附上原分支试错摘要，不需要可点 × 移除）" : "";
+              ? formatMessage(loc, "session.forkPointBefore", { turn })
+              : formatMessage(loc, "session.forkPointRestart");
+        const extra = quote ? formatMessage(loc, "session.forkExtraBrief") : "";
         dispatch({
           type: "note",
-          note: `已分叉：这是一个新的分身，${point}${extra}。只分了对话：洞府里的文件是同一份，还是现在的样子。`,
+          note: formatMessage(loc, "session.forkNote", { point, extra }),
         });
       }, fail);
     },
@@ -261,7 +300,7 @@ export function useSessionController() {
         if (navSeq === navSeqRef.current) {
           dispatch({
             type: "note",
-            note: "已分叉：这是一个新的分身，带着到现在为止的全部对话。只分了对话：洞府里的文件是同一份，还是现在的样子。",
+            note: formatMessage(getCurrentLocale(), "session.forkByIdNote"),
           });
         }
       }, fail);
@@ -272,7 +311,9 @@ export function useSessionController() {
   const exportSession = useCallback(
     (id: string, title: string) => {
       api.exportSessionMarkdown(id, title).then((savedPath) => {
-        if (savedPath) dispatch({ type: "note", note: `已导出会话为 Markdown：${savedPath}` });
+        if (savedPath) {
+          dispatch({ type: "note", note: formatMessage(getCurrentLocale(), "session.exportedMarkdown", { path: savedPath }) });
+        }
       }, fail);
     },
     [fail],

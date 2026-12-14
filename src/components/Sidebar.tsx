@@ -204,7 +204,9 @@ export function Sidebar({
           className={`sidebar-edge ${dragging ? "dragging" : ""}`}
           role="separator"
           aria-orientation="vertical"
-          aria-label="拖动调整左侧栏宽度，双击恢复"
+          aria-label={t("sidebar.resizeAria")}
+          aria-valuemin={SIDEBAR_WIDTH.least}
+          aria-valuemax={SIDEBAR_WIDTH.most}
           aria-valuenow={width}
           tabIndex={0}
           onPointerDown={(e) => {

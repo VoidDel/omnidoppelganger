@@ -16,6 +16,59 @@ export interface UseWorkspaceGitSyncOptions {
   onExternalBranchChange: () => void;
 }
 
+const GIT_REFRESH_TOOLS = new Set(["edit_file", "write_file", "delete_file", "move_file", "run_command"]);
+
+export interface GitRefreshEventCache {
+  length: number;
+  firstEvent: Envelope | undefined;
+  lastEvent: Envelope | undefined;
+  count: number;
+}
+
+function isGitRefreshEvent(env: Envelope): boolean {
+  return (
+    env.type === "files/made" ||
+    env.type === "files/restored" ||
+    env.type === "artifact/restored" ||
+    (env.type === "tool/result" && !env.data.is_error && GIT_REFRESH_TOOLS.has(env.data.tool))
+  );
+}
+
+/** Incrementally count workspace-mutating log events in O(delta) for append-only session logs. */
+export function countGitRefreshEventsIncremental(
+  prev: GitRefreshEventCache | null,
+  events: Envelope[],
+): GitRefreshEventCache {
+  if (
+    prev &&
+    events.length >= prev.length &&
+    (prev.length === 0 || (events[0] === prev.firstEvent && events[prev.length - 1] === prev.lastEvent))
+  ) {
+    if (events.length === prev.length) return prev;
+    let count = prev.count;
+    for (let i = prev.length; i < events.length; i++) {
+      if (isGitRefreshEvent(events[i])) count++;
+    }
+    return {
+      length: events.length,
+      firstEvent: events[0],
+      lastEvent: events[events.length - 1],
+      count,
+    };
+  }
+
+  let count = 0;
+  for (const env of events) {
+    if (isGitRefreshEvent(env)) count++;
+  }
+  return {
+    length: events.length,
+    firstEvent: events[0],
+    lastEvent: events[events.length - 1],
+    count,
+  };
+}
+
 export function useWorkspaceGitSync({
   inChat,
   isProjectSession,
@@ -40,22 +93,13 @@ export function useWorkspaceGitSync({
     }
   }, [activeWorkspace]);
 
-  const gitRefreshTick = useMemo(() => {
-    let count = manualTick;
-    for (const env of events) {
-      if (
-        env.type === "files/made" ||
-        env.type === "files/restored" ||
-        env.type === "artifact/restored" ||
-        (env.type === "tool/result" &&
-          !env.data.is_error &&
-          ["edit_file", "write_file", "delete_file", "move_file", "run_command"].includes(env.data.tool))
-      ) {
-        count++;
-      }
-    }
-    return count;
-  }, [events, manualTick]);
+  const gitEventsCacheRef = useRef<GitRefreshEventCache | null>(null);
+  const gitEventCount = useMemo(() => {
+    const next = countGitRefreshEventsIncremental(gitEventsCacheRef.current, events);
+    gitEventsCacheRef.current = next;
+    return next.count;
+  }, [events]);
+  const gitRefreshTick = manualTick + gitEventCount;
 
   const fsRefreshTick = gitRefreshTick + buildTick;
   const bumpRefresh = useCallback(() => setManualTick((n) => n + 1), []);

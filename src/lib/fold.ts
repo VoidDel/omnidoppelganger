@@ -555,38 +555,176 @@ function estimateEnvelopeTokens(event: Envelope): CachedTokenEst {
   return est;
 }
 
-export function usage(events: Envelope[]): Usage {
-  const spent: Tokens = { input: 0, cached: 0, output: 0 };
-  let context = 0;
-  const raw: UsageBreakdown = { prompt: 0, input: 0, output: 0, skill: 0, mcp: 0, tools: 0 };
-  let instructionsTokens = 0;
-  let skillsCatalogTokens = 0;
-  const turnTokens = new Map<number, UsageBreakdown>();
-  let currentTurn = 0;
+interface UsageState {
+  spent: Tokens;
+  context: number;
+  raw: UsageBreakdown;
+  instructionsTokens: number;
+  skillsCatalogTokens: number;
+  turnTokens: Map<number, UsageBreakdown>;
+  currentTurn: number;
+}
 
-  const add = (tokens: Tokens | undefined) => {
-    if (!tokens) return;
-    spent.input += tokens.input;
-    spent.cached += tokens.cached;
-    spent.output += tokens.output;
-  };
+export interface UsageCache {
+  length: number;
+  firstEvent: Envelope | undefined;
+  lastEvent: Envelope | undefined;
+  state: UsageState;
+  value: Usage;
+}
 
-  const recordTurnDelta = (turn: number, est: CachedTokenEst) => {
-    let bucket = turnTokens.get(turn);
-    if (!bucket) {
-      bucket = { prompt: 0, input: 0, output: 0, skill: 0, mcp: 0, tools: 0 };
-      turnTokens.set(turn, bucket);
+function addTokens(spent: Tokens, tokens: Tokens | undefined): void {
+  if (!tokens) return;
+  spent.input += tokens.input;
+  spent.cached += tokens.cached;
+  spent.output += tokens.output;
+}
+
+function recordTurnUsageDelta(state: UsageState, turn: number, est: CachedTokenEst): void {
+  const existing = state.turnTokens.get(turn);
+  const bucket: UsageBreakdown = existing
+    ? { ...existing }
+    : { prompt: 0, input: 0, output: 0, skill: 0, mcp: 0, tools: 0 };
+  bucket.input += est.input;
+  bucket.output += est.output;
+  bucket.skill += est.skill;
+  bucket.mcp += est.mcp;
+  bucket.tools += est.tools;
+  state.turnTokens.set(turn, bucket);
+  state.raw.input += est.input;
+  state.raw.output += est.output;
+  state.raw.skill += est.skill;
+  state.raw.mcp += est.mcp;
+  state.raw.tools += est.tools;
+}
+
+function applyUsageStep(state: UsageState, event: Envelope): void {
+  if (event.type === "turn/start") {
+    state.currentTurn = event.data.turn;
+    return;
+  }
+  if (event.type === "instructions/loaded") {
+    state.instructionsTokens = estimateEnvelopeTokens(event).instructions ?? 0;
+  } else if (event.type === "skills/listed") {
+    state.skillsCatalogTokens = estimateEnvelopeTokens(event).skillsCatalog ?? 0;
+  } else if (event.type === "user/message") {
+    recordTurnUsageDelta(state, state.currentTurn, estimateEnvelopeTokens(event));
+  } else if (event.type === "assistant/message") {
+    addTokens(state.spent, event.data.tokens);
+    if (event.data.tokens) state.context = event.data.tokens.input + event.data.tokens.output;
+    recordTurnUsageDelta(state, state.currentTurn, estimateEnvelopeTokens(event));
+  } else if (event.type === "guardian/reviewed") {
+    addTokens(state.spent, event.data.tokens);
+  } else if (event.type === "tool/result") {
+    addTokens(state.spent, event.data.meta?.tokens);
+    recordTurnUsageDelta(state, state.currentTurn, estimateEnvelopeTokens(event));
+  } else if (event.type === "context/compacted") {
+    addTokens(state.spent, event.data.tokens);
+    const est = estimateEnvelopeTokens(event);
+    const summaryOut = est.summary ?? 0;
+    const keptFrom = event.data.kept_from_turn;
+    state.raw.input = 0;
+    state.raw.output = summaryOut;
+    state.raw.skill = 0;
+    state.raw.mcp = 0;
+    state.raw.tools = 0;
+
+    if (keptFrom !== undefined) {
+      for (const [turn, tb] of [...state.turnTokens.entries()]) {
+        if (turn < keptFrom) {
+          state.turnTokens.delete(turn);
+        } else {
+          state.raw.input += tb.input;
+          state.raw.output += tb.output;
+          state.raw.skill += tb.skill;
+          state.raw.mcp += tb.mcp;
+          state.raw.tools += tb.tools;
+        }
+      }
+      const retainedEst =
+        state.raw.input + (state.raw.output - summaryOut) + state.raw.skill + state.raw.mcp + state.raw.tools;
+      state.context =
+        (event.data.tokens?.output ?? summaryOut) +
+        state.instructionsTokens +
+        state.skillsCatalogTokens +
+        retainedEst;
+    } else {
+      state.turnTokens.clear();
+      state.context = event.data.tokens?.output ?? 0;
     }
-    bucket.input += est.input;
-    bucket.output += est.output;
-    bucket.skill += est.skill;
-    bucket.mcp += est.mcp;
-    bucket.tools += est.tools;
-    raw.input += est.input;
-    raw.output += est.output;
-    raw.skill += est.skill;
-    raw.mcp += est.mcp;
-    raw.tools += est.tools;
+  }
+}
+
+function finalizeUsage(state: UsageState): Usage {
+  const raw: UsageBreakdown = {
+    prompt: state.instructionsTokens,
+    input: state.raw.input,
+    output: state.raw.output,
+    skill: state.raw.skill + state.skillsCatalogTokens,
+    mcp: state.raw.mcp,
+    tools: state.raw.tools,
+  };
+  const nonPrompt = raw.input + raw.output + raw.skill + raw.mcp + raw.tools;
+  const totalEst = raw.prompt + nonPrompt;
+  let breakdown: UsageBreakdown = raw;
+  if (state.context > 0) {
+    if (totalEst <= state.context) {
+      breakdown = { ...raw, prompt: raw.prompt + (state.context - totalEst) };
+    } else if (totalEst > 0) {
+      const scale = state.context / totalEst;
+      breakdown = {
+        prompt: Math.round(raw.prompt * scale),
+        input: Math.round(raw.input * scale),
+        output: Math.round(raw.output * scale),
+        skill: Math.round(raw.skill * scale),
+        mcp: Math.round(raw.mcp * scale),
+        tools: Math.round(raw.tools * scale),
+      };
+    }
+  }
+  return { context: state.context, spent: { ...state.spent }, breakdown };
+}
+
+/**
+ * Incrementally compute token usage & context breakdown for append-only `events`,
+ * reusing the cached prefix state in O(delta) instead of rescanning the full log.
+ */
+export function usageIncremental(prev: UsageCache | null, events: Envelope[]): UsageCache {
+  if (
+    prev &&
+    events.length >= prev.length &&
+    (prev.length === 0 || (events[0] === prev.firstEvent && events[prev.length - 1] === prev.lastEvent))
+  ) {
+    if (events.length === prev.length) return prev;
+    const nextState: UsageState = {
+      spent: { ...prev.state.spent },
+      context: prev.state.context,
+      raw: { ...prev.state.raw },
+      instructionsTokens: prev.state.instructionsTokens,
+      skillsCatalogTokens: prev.state.skillsCatalogTokens,
+      turnTokens: new Map(prev.state.turnTokens),
+      currentTurn: prev.state.currentTurn,
+    };
+    for (let i = prev.length; i < events.length; i++) {
+      applyUsageStep(nextState, events[i]);
+    }
+    return {
+      length: events.length,
+      firstEvent: events[0],
+      lastEvent: events[events.length - 1],
+      state: nextState,
+      value: finalizeUsage(nextState),
+    };
+  }
+
+  const state: UsageState = {
+    spent: { input: 0, cached: 0, output: 0 },
+    context: 0,
+    raw: { prompt: 0, input: 0, output: 0, skill: 0, mcp: 0, tools: 0 },
+    instructionsTokens: 0,
+    skillsCatalogTokens: 0,
+    turnTokens: new Map(),
+    currentTurn: 0,
   };
 
   // Locate the last compaction event in reverse so discarded pre-compaction turns skip character-level token scanning,
@@ -605,136 +743,154 @@ export function usage(events: Envelope[]): Usage {
   for (let i = 0; i < events.length; i++) {
     const event = events[i];
     if (event.type === "turn/start") {
-      currentTurn = event.data.turn;
+      state.currentTurn = event.data.turn;
       continue;
     }
 
     const skipPreCompaction =
-      i < lastCompactedIdx && (lastKeptFromTurn === undefined || currentTurn < lastKeptFromTurn);
+      i < lastCompactedIdx && (lastKeptFromTurn === undefined || state.currentTurn < lastKeptFromTurn);
 
     if (skipPreCompaction) {
       if (event.type === "instructions/loaded") {
-        instructionsTokens = estimateEnvelopeTokens(event).instructions ?? 0;
+        state.instructionsTokens = estimateEnvelopeTokens(event).instructions ?? 0;
       } else if (event.type === "skills/listed") {
-        skillsCatalogTokens = estimateEnvelopeTokens(event).skillsCatalog ?? 0;
-      } else if (event.type === "assistant/message" || event.type === "guardian/reviewed" || event.type === "context/compacted") {
-        add(event.data.tokens);
+        state.skillsCatalogTokens = estimateEnvelopeTokens(event).skillsCatalog ?? 0;
+      } else if (
+        event.type === "assistant/message" ||
+        event.type === "guardian/reviewed" ||
+        event.type === "context/compacted"
+      ) {
+        addTokens(state.spent, event.data.tokens);
       } else if (event.type === "tool/result") {
-        add(event.data.meta?.tokens);
+        addTokens(state.spent, event.data.meta?.tokens);
       }
       continue;
     }
 
-    if (event.type === "instructions/loaded") {
-      instructionsTokens = estimateEnvelopeTokens(event).instructions ?? 0;
-    } else if (event.type === "skills/listed") {
-      skillsCatalogTokens = estimateEnvelopeTokens(event).skillsCatalog ?? 0;
-    } else if (event.type === "user/message") {
-      recordTurnDelta(currentTurn, estimateEnvelopeTokens(event));
-    } else if (event.type === "assistant/message") {
-      add(event.data.tokens);
-      if (event.data.tokens) context = event.data.tokens.input + event.data.tokens.output;
-      recordTurnDelta(currentTurn, estimateEnvelopeTokens(event));
-    } else if (event.type === "guardian/reviewed") {
-      add(event.data.tokens);
-    } else if (event.type === "tool/result") {
-      add(event.data.meta?.tokens);
-      recordTurnDelta(currentTurn, estimateEnvelopeTokens(event));
-    } else if (event.type === "context/compacted") {
-      add(event.data.tokens);
-      const est = estimateEnvelopeTokens(event);
-      const summaryOut = est.summary ?? 0;
-      const keptFrom = event.data.kept_from_turn;
-      raw.input = 0;
-      raw.output = summaryOut;
-      raw.skill = 0;
-      raw.mcp = 0;
-      raw.tools = 0;
-
-      if (keptFrom !== undefined) {
-        for (const [turn, tb] of [...turnTokens.entries()]) {
-          if (turn < keptFrom) {
-            turnTokens.delete(turn);
-          } else {
-            raw.input += tb.input;
-            raw.output += tb.output;
-            raw.skill += tb.skill;
-            raw.mcp += tb.mcp;
-            raw.tools += tb.tools;
-          }
-        }
-        const retainedEst =
-          raw.input + (raw.output - summaryOut) + raw.skill + raw.mcp + raw.tools;
-        context =
-          (event.data.tokens?.output ?? summaryOut) +
-          instructionsTokens +
-          skillsCatalogTokens +
-          retainedEst;
-      } else {
-        turnTokens.clear();
-        context = event.data.tokens?.output ?? 0;
-      }
-    }
+    applyUsageStep(state, event);
   }
 
-  raw.prompt = instructionsTokens;
-  raw.skill += skillsCatalogTokens;
+  return {
+    length: events.length,
+    firstEvent: events[0],
+    lastEvent: events[events.length - 1],
+    state,
+    value: finalizeUsage(state),
+  };
+}
 
-  const nonPrompt = raw.input + raw.output + raw.skill + raw.mcp + raw.tools;
-  const totalEst = raw.prompt + nonPrompt;
-  let breakdown: UsageBreakdown = raw;
-  if (context > 0) {
-    if (totalEst <= context) {
-      breakdown = { ...raw, prompt: raw.prompt + (context - totalEst) };
-    } else if (totalEst > 0) {
-      const scale = context / totalEst;
-      breakdown = {
-        prompt: Math.round(raw.prompt * scale),
-        input: Math.round(raw.input * scale),
-        output: Math.round(raw.output * scale),
-        skill: Math.round(raw.skill * scale),
-        mcp: Math.round(raw.mcp * scale),
-        tools: Math.round(raw.tools * scale),
-      };
+export function usage(events: Envelope[]): Usage {
+  return usageIncremental(null, events).value;
+}
+
+export interface SessionCostCache {
+  length: number;
+  firstEvent: Envelope | undefined;
+  lastEvent: Envelope | undefined;
+  fallbackProvider: string;
+  fallbackModel: string;
+  provider: string;
+  model: string;
+  total: number;
+  anyPriced: boolean;
+  value: number | null;
+}
+
+function applyCostStep(
+  acc: { provider: string; model: string; total: number; anyPriced: boolean },
+  event: Envelope,
+): void {
+  if (event.type === "session/created") {
+    acc.provider = event.data.provider ?? "anthropic";
+    acc.model = event.data.model;
+  } else if (event.type === "model/changed") {
+    if (event.data.provider) acc.provider = event.data.provider;
+    acc.model = event.data.model;
+  } else if (event.type === "assistant/message" && event.data.tokens) {
+    const c = estimateTokensUsd(acc.provider, event.data.model || acc.model, event.data.tokens);
+    if (c !== null) {
+      acc.total += c;
+      acc.anyPriced = true;
+    }
+  } else if (event.type === "guardian/reviewed" && event.data.tokens) {
+    const c = estimateTokensUsd(acc.provider, event.data.model || acc.model, event.data.tokens);
+    if (c !== null) {
+      acc.total += c;
+      acc.anyPriced = true;
+    }
+  } else if (event.type === "context/compacted" && event.data.tokens) {
+    const c = estimateTokensUsd(acc.provider, acc.model, event.data.tokens);
+    if (c !== null) {
+      acc.total += c;
+      acc.anyPriced = true;
     }
   }
-  return { context, spent, breakdown };
+}
+
+/** Incrementally sum estimated USD cost across priced requests in append-only `events`. */
+export function sessionCostUsdIncremental(
+  prev: SessionCostCache | null,
+  events: Envelope[],
+  fallbackProvider = "anthropic",
+  fallbackModel = "",
+): SessionCostCache {
+  if (
+    prev &&
+    prev.fallbackProvider === fallbackProvider &&
+    prev.fallbackModel === fallbackModel &&
+    events.length >= prev.length &&
+    (prev.length === 0 || (events[0] === prev.firstEvent && events[prev.length - 1] === prev.lastEvent))
+  ) {
+    if (events.length === prev.length) return prev;
+    const acc = {
+      provider: prev.provider,
+      model: prev.model,
+      total: prev.total,
+      anyPriced: prev.anyPriced,
+    };
+    for (let i = prev.length; i < events.length; i++) {
+      applyCostStep(acc, events[i]);
+    }
+    return {
+      length: events.length,
+      firstEvent: events[0],
+      lastEvent: events[events.length - 1],
+      fallbackProvider,
+      fallbackModel,
+      provider: acc.provider,
+      model: acc.model,
+      total: acc.total,
+      anyPriced: acc.anyPriced,
+      value: acc.anyPriced ? acc.total : null,
+    };
+  }
+
+  const acc = {
+    provider: fallbackProvider,
+    model: fallbackModel,
+    total: 0,
+    anyPriced: false,
+  };
+  for (const event of events) {
+    applyCostStep(acc, event);
+  }
+  return {
+    length: events.length,
+    firstEvent: events[0],
+    lastEvent: events[events.length - 1],
+    fallbackProvider,
+    fallbackModel,
+    provider: acc.provider,
+    model: acc.model,
+    total: acc.total,
+    anyPriced: acc.anyPriced,
+    value: acc.anyPriced ? acc.total : null,
+  };
 }
 
 /** Sum the estimated USD cost across every priced request in `events` (preserving exact per-turn model rates). */
 export function sessionCostUsd(events: Envelope[], fallbackProvider = "anthropic", fallbackModel = ""): number | null {
-  let provider = fallbackProvider;
-  let model = fallbackModel;
-  let total = 0;
-  let anyPriced = false;
-  for (const event of events) {
-    if (event.type === "session/created") {
-      provider = event.data.provider ?? "anthropic";
-      model = event.data.model;
-    } else if (event.type === "model/changed") {
-      if (event.data.provider) provider = event.data.provider;
-      model = event.data.model;
-    } else if (event.type === "assistant/message" && event.data.tokens) {
-      const c = estimateTokensUsd(provider, event.data.model || model, event.data.tokens);
-      if (c !== null) {
-        total += c;
-        anyPriced = true;
-      }
-    } else if (event.type === "guardian/reviewed" && event.data.tokens) {
-      const c = estimateTokensUsd(provider, event.data.model || model, event.data.tokens);
-      if (c !== null) {
-        total += c;
-        anyPriced = true;
-      }
-    } else if (event.type === "context/compacted" && event.data.tokens) {
-      const c = estimateTokensUsd(provider, model, event.data.tokens);
-      if (c !== null) {
-        total += c;
-        anyPriced = true;
-      }
-    }
-  }
-  return anyPriced ? total : null;
+  return sessionCostUsdIncremental(null, events, fallbackProvider, fallbackModel).value;
 }
 
 /** A content block of the message being generated. */

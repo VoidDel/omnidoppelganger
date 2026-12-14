@@ -1,4 +1,13 @@
-import { type ComponentProps, type Dispatch, type ReactNode, type SetStateAction, Suspense, useEffect, useRef } from "react";
+import {
+  type ComponentProps,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+} from "react";
 import type { useSessionController } from "../hooks/useSessionController";
 import type { useWorkbenchState } from "../hooks/useWorkbenchState";
 import { useI18n } from "../i18n";
@@ -83,8 +92,38 @@ export interface ActiveSessionStageProps {
 }
 
 export function ActiveSessionStage(props: ActiveSessionStageProps) {
-  const { active, replay, wb, canAside, isProjectSession } = props;
+  const { active, replay, wb, canAside, isProjectSession, onError, onOpenFile } = props;
+  const { openWorkbenchFile } = wb;
   const { t } = useI18n();
+
+  const handleUndo = useCallback(
+    (turn: number) => {
+      api.undoTurn(active.id, turn).catch(onError);
+    },
+    [active.id, onError],
+  );
+
+  const handleOpenSource = useCallback(
+    (rawPath: string, line?: number) => {
+      const normalized = rawPath.replace(/\\/g, "/");
+      const ws = active.workspace.replace(/\\/g, "/").replace(/\/+$/, "");
+      if (ws && normalized.startsWith(`${ws}/`)) {
+        openWorkbenchFile(normalized.slice(ws.length + 1), false, line);
+        return;
+      }
+      if (normalized.startsWith("/") || normalized.startsWith("~/") || /^[A-Za-z]:\//.test(normalized)) {
+        onOpenFile?.(rawPath, false).catch(onError);
+        return;
+      }
+      openWorkbenchFile(normalized.replace(/^\.\//, ""), false, line);
+    },
+    [active.workspace, openWorkbenchFile, onOpenFile, onError],
+  );
+
+  const handleDeliverNow = useCallback(() => {
+    api.deliverQueued(active.id).catch(onError);
+  }, [active.id, onError]);
+
   return (
     <>
       <Guard name={t("guard.header")} className="bar" resetKey={active.id}>
@@ -188,29 +227,13 @@ export function ActiveSessionStage(props: ActiveSessionStageProps) {
                 onOpen={props.onOpenSession}
                 onDecide={props.onDecide}
                 onAnswer={props.onAnswer}
-                onUndo={(turn) => api.undoTurn(active.id, turn).catch(props.onError)}
+                onUndo={handleUndo}
                 onFork={active.parent ? undefined : props.onForkFrom}
                 onOpenFile={props.onOpenFile}
-                onOpenSource={
-                  isProjectSession
-                    ? (rawPath, line) => {
-                        const normalized = rawPath.replace(/\\/g, "/");
-                        const ws = active.workspace.replace(/\\/g, "/").replace(/\/+$/, "");
-                        if (ws && normalized.startsWith(`${ws}/`)) {
-                          wb.openWorkbenchFile(normalized.slice(ws.length + 1), false, line);
-                          return;
-                        }
-                        if (normalized.startsWith("/") || normalized.startsWith("~/") || /^[A-Za-z]:\//.test(normalized)) {
-                          props.onOpenFile?.(rawPath, false).catch(props.onError);
-                          return;
-                        }
-                        wb.openWorkbenchFile(normalized.replace(/^\.\//, ""), false, line);
-                      }
-                    : undefined
-                }
+                onOpenSource={isProjectSession ? handleOpenSource : undefined}
                 onPicture={props.onPicture}
                 versionOf={props.versionOf}
-                onDeliverNow={replay ? undefined : () => api.deliverQueued(active.id).catch(props.onError)}
+                onDeliverNow={replay ? undefined : handleDeliverNow}
                 onQuoteToMain={replay ? undefined : props.onQuoteIntoMain}
                 onQuoteToAside={canAside ? props.onQuoteIntoAside : undefined}
                 onAttachToMain={replay ? undefined : props.onAttachIntoMain}

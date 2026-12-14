@@ -1,6 +1,6 @@
 import "../styles/composer.css";
 import { type CSSProperties, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { useI18n } from "../i18n";
+import { type MessageKey, formatMessage, getCurrentLocale, useI18n } from "../i18n";
 import { api } from "../lib/api";
 import { effortHint, effortName, effortNote } from "../lib/efforts";
 import { launchFrom } from "../lib/flight";
@@ -76,18 +76,22 @@ export interface ComposerDraft {
   quotes?: ComposerQuote[];
 }
 
-/** Why a path could not be attached, in the user's words. */
-const REFUSALS: Record<Extract<Picked, { kind: "refused" }>["why"], (name: string) => string> = {
-  missing: (name) => `「${name}」读不到，可能已经不在了。`,
-  directory: (name) => `「${name}」是个文件夹，只能附文件。要分身看整个文件夹，直接把路径告诉它。`,
-  binary: (name) => `「${name}」不是文本文件，也不是 PDF、Word、Excel、PPT 这类文档，附不了。`,
-  too_large: (name) => `「${name}」太大了，分身读不了：文本文件最多 10 MB，文档最多 50 MB。`,
-  image_too_large: (name) => `「${name}」这张图超过 3.7 MB，太大了，缩小或截小一点再附。`,
-  doc_unreadable: (name) => `「${name}」读不出来，可能已经损坏或不完整。`,
-  doc_locked: (name) => `「${name}」设了打开密码，分身读不了。去掉密码再附。`,
-  doc_no_text: (name) => `「${name}」里没有文字，多半是扫描件或整页是图，分身读不了。可以截图附上。`,
-  doc_old_format: (name) => `「${name}」是老版本的 Word 或 PPT 格式，分身读不了。用 Office 另存为 .docx 或 .pptx 再附。`,
+/** Why a path could not be attached, localized via the active i18n dictionary. */
+const REFUSAL_KEYS: Record<Extract<Picked, { kind: "refused" }>["why"], MessageKey> = {
+  missing: "composer.refuseMissing",
+  directory: "composer.refuseDirectory",
+  binary: "composer.refuseBinary",
+  too_large: "composer.refuseTooLarge",
+  image_too_large: "composer.refuseImageTooLarge",
+  doc_unreadable: "composer.refuseDocUnreadable",
+  doc_locked: "composer.refuseDocLocked",
+  doc_no_text: "composer.refuseDocNoText",
+  doc_old_format: "composer.refuseDocOldFormat",
 };
+
+function refusalMessage(why: Extract<Picked, { kind: "refused" }>["why"], name: string): string {
+  return formatMessage(getCurrentLocale(), REFUSAL_KEYS[why], { name });
+}
 
 /** A sheet of paper with its corner turned: a file. */
 const FILE_ICON = <Icon name="file-earmark-text" size={14} />;
@@ -345,7 +349,7 @@ export function Composer(props: ComposerProps) {
         },
         (err) => {
           setText(`!${cmd}`);
-          setRefused(`命令没跑成：${String(err)}`);
+          setRefused(t("composer.commandFailed", { detail: String(err) }));
         },
       )
       .finally(() => setRunningInline(null));
@@ -403,13 +407,13 @@ export function Composer(props: ComposerProps) {
     },
     {
       name: "remember",
-      label: "记住",
+      label: t("composer.rememberLabel"),
       aliases: ["记住", "记忆", "识海", "元神殿", "铭碑"],
-      arg: "[全局:]要记住的内容",
-      hint: "把偏好或项目约定刻入洞府铭碑（加「全局:」或「global:」记入元神殿）",
+      arg: t("composer.rememberArg"),
+      hint: t("composer.rememberHint"),
       run: (arg) => {
         const raw = arg.trim();
-        if (!raw) return "写下要记住的内容，例如：/remember 提交前先跑 cargo fmt";
+        if (!raw) return t("composer.rememberExample");
         let scope: "global" | "project" = workspace ? "project" : "global";
         let entry = raw;
         const prefix = raw.match(/^(全局|global|元神殿)\s*[:：]\s*(.+)$/i);
@@ -417,10 +421,15 @@ export function Composer(props: ComposerProps) {
           scope = "global";
           entry = prefix[2].trim();
         }
-        if (!entry) return "记忆内容不能为空。";
+        if (!entry) return t("composer.rememberEmpty");
         void api.appendMemoryEntry(scope, workspace ?? null, entry).then(
-          () => setRefused(scope === "global" ? `已刻入元神殿：${entry}` : `已刻入当前洞府铭碑：${entry}`),
-          (err) => setRefused(`刻入识海失败：${String(err)}`),
+          () =>
+            setRefused(
+              scope === "global"
+                ? t("composer.rememberSavedGlobal", { entry })
+                : t("composer.rememberSavedProject", { entry }),
+            ),
+          (err) => setRefused(t("composer.rememberFailed", { detail: String(err) })),
         );
       },
     },
@@ -520,16 +529,16 @@ export function Composer(props: ComposerProps) {
     }
     perform(offer.command, typed?.arg ?? "", fromButton);
   };
-  const blind = `${model} 这门心法只认字，看不了图。点左下的心法，换一门能看图的。`;
+  const blind = t("composer.modelBlind", { model });
   /** Attach the pictures pasted into the box, saying why when one cannot be sent. */
   const attach = async (pasted: File[]) => {
     setRefused(null);
     if (vision === false) return setRefused(blind);
     const taken: Image[] = [];
     for (const file of pasted) {
-      if (!IMAGE_TYPES.includes(file.type)) setRefused("只能贴 PNG、JPEG、GIF、WebP 格式的图。");
-      else if (file.size > IMAGE_BYTES) setRefused("这张图超过 3.7 MB，太大了，缩小或截小一点再附。");
-      else if (images.length + taken.length >= IMAGES_PER_MESSAGE) setRefused(`一次最多附 ${IMAGES_PER_MESSAGE} 张图。`);
+      if (!IMAGE_TYPES.includes(file.type)) setRefused(t("composer.imageTypeOnly"));
+      else if (file.size > IMAGE_BYTES) setRefused(t("composer.imageMaxSize"));
+      else if (images.length + taken.length >= IMAGES_PER_MESSAGE) setRefused(t("composer.imageLimit", { max: IMAGES_PER_MESSAGE }));
       else taken.push({ media_type: file.type, data: await readBase64(file) });
     }
     if (taken.length) setImages((current) => [...current, ...taken].slice(0, IMAGES_PER_MESSAGE));
@@ -537,7 +546,7 @@ export function Composer(props: ComposerProps) {
   const attachPastedText = (pastedText: string) => {
     setRefused(null);
     if (files.length >= FILES_PER_MESSAGE) {
-      setRefused(`一次最多附 ${FILES_PER_MESSAGE} 个文件，已先按原文贴入输入框。`);
+      setRefused(t("composer.fileLimitPaste", { max: FILES_PER_MESSAGE }));
       setText((prev) => prev + pastedText);
       return;
     }
@@ -551,7 +560,7 @@ export function Composer(props: ComposerProps) {
         if (picked.kind === "file") {
           setFiles((current) => {
             if (current.length >= FILES_PER_MESSAGE) {
-              setRefused(`一次最多附 ${FILES_PER_MESSAGE} 个文件，多的没有附上。`);
+              setRefused(t("composer.fileLimitExtra", { max: FILES_PER_MESSAGE }));
               return current;
             }
             return [
@@ -563,7 +572,7 @@ export function Composer(props: ComposerProps) {
             ];
           });
         } else if (picked.kind === "refused") {
-          setRefused(REFUSALS[picked.why](picked.name));
+          setRefused(refusalMessage(picked.why, picked.name));
         }
       },
       () => {
@@ -585,23 +594,27 @@ export function Composer(props: ComposerProps) {
         const whys: string[] = [];
         const pictures = picked.filter((one) => one.kind === "image");
         const papers = picked.filter((one) => one.kind === "file");
-        for (const one of picked) if (one.kind === "refused") whys.push(REFUSALS[one.why](one.name));
+        for (const one of picked) if (one.kind === "refused") whys.push(refusalMessage(one.why, one.name));
         if (pictures.length > 0 && known.current.vision === false) whys.push(known.current.blind);
         else if (pictures.length > 0)
           setImages((current) => {
-            if (current.length + pictures.length > IMAGES_PER_MESSAGE) setRefused(`一次最多附 ${IMAGES_PER_MESSAGE} 张图，多的没有附上。`);
+            if (current.length + pictures.length > IMAGES_PER_MESSAGE) {
+              setRefused(t("composer.imageLimitExtra", { max: IMAGES_PER_MESSAGE }));
+            }
             return [...current, ...pictures.map((one) => one.image)].slice(0, IMAGES_PER_MESSAGE);
           });
         if (papers.length > 0)
           setFiles((current) => {
             // The same file picked twice is attached once.
             const fresh = papers.filter((one, at) => !current.some((had) => had.path === one.path) && papers.findIndex((other) => other.path === one.path) === at);
-            if (current.length + fresh.length > FILES_PER_MESSAGE) setRefused(`一次最多附 ${FILES_PER_MESSAGE} 个文件，多的没有附上。`);
+            if (current.length + fresh.length > FILES_PER_MESSAGE) {
+              setRefused(t("composer.fileLimitExtra", { max: FILES_PER_MESSAGE }));
+            }
             return [...current, ...fresh].slice(0, FILES_PER_MESSAGE);
           });
         if (whys.length > 0) setRefused(whys.join(""));
       },
-      (error) => setRefused(`没附上：${String(error)}`),
+      (error) => setRefused(t("composer.attachFailed", { detail: String(error) })),
     );
   };
   const taking = useRef(take);
@@ -620,7 +633,7 @@ export function Composer(props: ComposerProps) {
         const incoming = seed.attachImages;
         setImages((current) => {
           if (current.length + incoming.length > IMAGES_PER_MESSAGE) {
-            setRefused(`一次最多附 ${IMAGES_PER_MESSAGE} 张图，多的没有附上。`);
+            setRefused(t("composer.imageLimitExtra", { max: IMAGES_PER_MESSAGE }));
           }
           return [...current, ...incoming].slice(0, IMAGES_PER_MESSAGE);
         });
@@ -1120,7 +1133,7 @@ export function Composer(props: ComposerProps) {
                 type="button"
                 className="select-button attach"
                 title="附文件或图给分身：文本文件和 PDF、Word、Excel、PPT 取出文字一起发，太大的由分身自己分段读；附上的文件，分身读它不用请示。也可以把文件拖进窗口，或把截图粘贴进输入框"
-                onClick={() => api.pickFiles().then(take, (error) => setRefused(`没附上：${String(error)}`))}
+                onClick={() => api.pickFiles().then(take, (error) => setRefused(t("composer.attachFailed", { detail: String(error) })))}
               >
                 <Icon name="paperclip" size={15} />
                 <span className="sr-only">附件</span>

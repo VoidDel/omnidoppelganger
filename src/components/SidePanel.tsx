@@ -1,5 +1,6 @@
 import "../styles/panel.css";
 import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
+import { useI18n } from "../i18n";
 import { type ChangedFile, type Product, type ProductVersion, type ToolItem, fileSize } from "../lib/fold";
 import { useMenuFocus } from "../lib/menuFocus";
 import type { RestoredArtifact, Todo } from "../lib/types";
@@ -119,6 +120,7 @@ function ProductRow({
   onRestoreArtifact?: (path: string, snapshot: string, version: number) => Promise<RestoredArtifact>;
   onSaveArtifactCopy?: (path: string, snapshot: string, version: number) => Promise<string>;
 }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ text: string; failed: boolean } | null>(null);
@@ -203,13 +205,23 @@ function ProductRow({
         </button>
         {onOpenFile && (
           <span className="file-acts">
-            <button type="button" className="icon-button" title="用系统默认的程序打开（最新版）" onClick={() => openIt(false)}>
+            <button
+              type="button"
+              className="icon-button"
+              title={t("panel.openLatestTitle")}
+              aria-label={t("panel.openFileAria", { name })}
+              onClick={() => openIt(false)}
+            >
               <Icon name="box-arrow-up-right" size={14} />
-              <span className="sr-only">打开 {name}</span>
             </button>
-            <button type="button" className="icon-button" title="在文件夹中显示" onClick={() => openIt(true)}>
+            <button
+              type="button"
+              className="icon-button"
+              title={t("panel.revealTitle")}
+              aria-label={t("panel.revealAria", { name })}
+              onClick={() => openIt(true)}
+            >
               <Icon name="folder2-open" size={14} />
-              <span className="sr-only">在文件夹中显示 {name}</span>
             </button>
           </span>
         )}
@@ -281,6 +293,7 @@ function FileRow({
   onOpenFile?: (path: string, reveal: boolean) => Promise<string>;
   onInspectFile?: (relPath: string) => void;
 }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   /** What came of opening it: why it could not be, or that a program was shown in its folder instead. */
   const [note, setNote] = useState<{ text: string; failed: boolean } | null>(null);
@@ -323,20 +336,35 @@ function FileRow({
         {(where || onInspectFile) && (
           <span className="file-acts">
             {!file.gone && onInspectFile && !/^(?:\/|[A-Za-z]:[\\/])/.test(file.path) && (
-              <button type="button" className="icon-button" title="在中间工作台查看源码" onClick={() => onInspectFile(file.path.replace(/\\/g, "/"))}>
+              <button
+                type="button"
+                className="icon-button"
+                title={t("panel.inspectSourceTitle")}
+                aria-label={t("panel.inspectSourceAria", { name: file.path.slice(cut) })}
+                onClick={() => onInspectFile(file.path.replace(/\\/g, "/"))}
+              >
                 <Icon name="code-slash" size={14} />
-                <span className="sr-only">在工作台查看 {file.path.slice(cut)}</span>
               </button>
             )}
             {where && onOpenFile && (
               <>
-                <button type="button" className="icon-button" title="用系统默认的程序打开" onClick={() => openIt(false)}>
+                <button
+                  type="button"
+                  className="icon-button"
+                  title={t("panel.openFileTitle")}
+                  aria-label={t("panel.openFileAria", { name: file.path.slice(cut) })}
+                  onClick={() => openIt(false)}
+                >
                   <Icon name="box-arrow-up-right" size={14} />
-                  <span className="sr-only">打开 {file.path.slice(cut)}</span>
                 </button>
-                <button type="button" className="icon-button" title="在文件夹中显示" onClick={() => openIt(true)}>
+                <button
+                  type="button"
+                  className="icon-button"
+                  title={t("panel.revealTitle")}
+                  aria-label={t("panel.revealAria", { name: file.path.slice(cut) })}
+                  onClick={() => openIt(true)}
+                >
                   <Icon name="folder2-open" size={14} />
-                  <span className="sr-only">在文件夹中显示 {file.path.slice(cut)}</span>
                 </button>
               </>
             )}
@@ -647,6 +675,7 @@ export function SidePanel({
     if (id === "jobs" && runs.length > 0) return `${runs.length}`;
     return null;
   };
+  const { t } = useI18n();
   const activeDef = visibleTabs.find((each) => each.id === tab) ?? null;
   const activeBadge = activeDef ? badgeFor(activeDef.id) : null;
   const railToggle = onTogglePanel && (
@@ -655,11 +684,11 @@ export function SidePanel({
         type="button"
         className="tab rail-tab panel-toggle"
         aria-pressed={!narrow}
-        title={narrow ? "展开右边的旁聊、改动、终端一栏" : "收起右边的旁聊、改动、终端一栏"}
+        title={narrow ? t("panel.expandRailTitle") : t("panel.collapseRailTitle")}
+        aria-label={narrow ? t("panel.expandRail") : t("panel.collapseRail")}
         onClick={onTogglePanel}
       >
         <Icon name={narrow ? "layout-sidebar-reverse" : "layout-sidebar-inset-reverse"} size={15} />
-        <span className="sr-only">{narrow ? "展开侧栏" : "收起侧栏"}</span>
       </button>
       <span className="rail-sep" aria-hidden="true" />
     </>
@@ -756,7 +785,9 @@ export function SidePanel({
           className={`panel-edge ${dragging ? "dragging" : ""}`}
           role="separator"
           aria-orientation="vertical"
-          aria-label="拖动调整侧栏宽度，双击恢复"
+          aria-label={t("panel.resizeAria")}
+          aria-valuemin={PANEL_WIDTH.least}
+          aria-valuemax={fitPanel(9999, sidebarWidth)}
           aria-valuenow={width}
           tabIndex={0}
           onPointerDown={(event) => {

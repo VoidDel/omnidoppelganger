@@ -1566,15 +1566,30 @@ export function SettingsPage({
         )}
         {tab === "ledger" && (
           <>
-            <div className="segmented ledger-tabs" role="tablist" aria-label="账房分类">
-              <button type="button" role="tab" aria-pressed={ledgerTab === "usage"} onClick={() => setLedgerTab("usage")}>
-                用量
+            <div className="segmented ledger-tabs" role="tablist" aria-label={t("settings.ledgerTabsAria")}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={ledgerTab === "usage"}
+                onClick={() => setLedgerTab("usage")}
+              >
+                {t("settings.ledgerUsage")}
               </button>
-              <button type="button" role="tab" aria-pressed={ledgerTab === "pricing"} onClick={() => setLedgerTab("pricing")}>
-                价格
+              <button
+                type="button"
+                role="tab"
+                aria-selected={ledgerTab === "pricing"}
+                onClick={() => setLedgerTab("pricing")}
+              >
+                {t("settings.ledgerPricing")}
               </button>
-              <button type="button" role="tab" aria-pressed={ledgerTab === "subscription"} onClick={() => setLedgerTab("subscription")}>
-                订阅
+              <button
+                type="button"
+                role="tab"
+                aria-selected={ledgerTab === "subscription"}
+                onClick={() => setLedgerTab("subscription")}
+              >
+                {t("settings.ledgerSubscription")}
               </button>
             </div>
             {ledgerTab === "usage" && <UsagePricingSection section="usage" chatFolder={view.chat_folder} />}

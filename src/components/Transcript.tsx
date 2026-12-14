@@ -562,6 +562,7 @@ function Vein({ closing }: { closing: boolean }) {
 }
 
 const SEAM = <div className="seam">以上是分叉时带过来的前情，以下是这个分叉自己的</div>;
+const EMPTY_FAMILY: Family = { sessions: [], onOpen: () => undefined };
 
 interface TurnRowProps {
   row: Row;
@@ -1273,6 +1274,7 @@ export function Transcript({
             const canUndo = !frozen && status === "idle" && !row.prompt.steering && undoable.has(row.turn);
             const canFork = !!onFork && !row.prompt.steering && row.turn > 0;
             const matchingNote = fileNote && row.prompt.files.some((f) => f.path === fileNote.path) ? fileNote : null;
+            const hasDelegate = row.items.some((item) => item.kind === "tool" && item.name === "delegate");
             return (
               <TurnRow
                 key={row.key}
@@ -1287,7 +1289,7 @@ export function Transcript({
                 frozen={frozen}
                 status={last ? status : "idle"}
                 mode={mode}
-                family={family}
+                family={hasDelegate ? family : EMPTY_FAMILY}
                 sessionId={last ? sessionId : undefined}
                 stream={last ? stream : undefined}
                 hasOpenFile={!!onOpenFile}

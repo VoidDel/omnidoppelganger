@@ -1,6 +1,7 @@
 import "../styles/workbench.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useI18n } from "../i18n";
 import { api } from "../lib/api";
 import { layoutGitGraph, type GraphRow } from "../lib/gitGraph";
 import { useMenuFocus } from "../lib/menuFocus";
@@ -136,6 +137,7 @@ export function GitPanel({
   onNote,
   onError,
 }: GitPanelProps) {
+  const { t } = useI18n();
   const [commitMsg, setCommitMsg] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -232,8 +234,8 @@ export function GitPanel({
 
   const copyText = (value: string, label: string) => {
     navigator.clipboard.writeText(value).then(
-      () => onNote(`已复制${label}`),
-      (err) => onError(`复制失败：${String(err)}`),
+      () => onNote(t("git.copiedNote", { label })),
+      (err) => onError(t("git.copyFailed", { detail: String(err) })),
     );
   };
 
@@ -337,8 +339,9 @@ export function GitPanel({
       const msg = await api.gitSync(sessionId, action, activeRepo);
       onStatusChanged();
       loadLog();
-      const label = action === "fetch" ? "已抓取远端更新" : action === "pull" ? "已拉取远端提交" : "已推送到远端";
-      onNote(msg ? `${label}：${msg.split("\n")[0]}` : `${label}。`);
+      const label =
+        action === "fetch" ? t("git.fetchedNote") : action === "pull" ? t("git.pulledNote") : t("git.pushedNote");
+      onNote(msg ? `${label}: ${msg.split("\n")[0]}` : label);
     } catch (err) {
       onError(String(err));
     } finally {
@@ -376,7 +379,7 @@ export function GitPanel({
       setPrOpen(false);
       onStatusChanged();
       loadLog();
-      onNote(res.url ? `已创建 PR：${res.url}` : `已为分支 ${res.branch} 创建 PR。`);
+      onNote(res.url ? t("git.prCreatedUrl", { url: res.url }) : t("git.prCreatedBranch", { branch: res.branch }));
       if (res.url && /^https?:\/\//i.test(res.url)) {
         void api.openExternal(res.url).catch(() => undefined);
       }
@@ -396,7 +399,7 @@ export function GitPanel({
       setCommitMsg("");
       onStatusChanged();
       loadLog();
-      onNote(`已提交 ${res.hash}${res.branch ? `（${res.branch}）` : ""}。`);
+      onNote(t("git.committedNote", { hash: res.hash, branch: res.branch ? ` (${res.branch})` : "" }));
     } catch (err) {
       onError(String(err));
     } finally {
@@ -449,14 +452,14 @@ export function GitPanel({
   }, [compactHead, hasRepos, activeRepoName, hasDirtyFiles, status?.ahead, status?.behind, status?.is_repo]);
 
   if (!status) {
-    return <p className="muted explorer-empty">正在读取 Git 状态…</p>;
+    return <p className="muted explorer-empty">{t("git.loadingStatus")}</p>;
   }
 
   if (!status.is_repo) {
     return (
       <div className="git-empty">
-        <p className="muted">当前洞府还不是 Git 仓库。</p>
-        <p className="muted">可以在右侧终端运行 <span className="mono">git init</span>，或让分身帮忙初始化。</p>
+        <p className="muted">{t("git.notRepo")}</p>
+        <p className="muted">{t("git.notRepoHint")}</p>
       </div>
     );
   }
@@ -483,7 +486,7 @@ export function GitPanel({
   const renderFileRow = (file: GitFile, group: "conflict" | "staged" | "unstaged" | "untracked") => {
     const { name, dir } = splitPath(file.path);
     const unrep = Boolean(file.unrepresentable_path);
-    const unrepHint = "路径含非 UTF-8 字节，请在终端处理";
+    const unrepHint = t("git.unrepPathHint");
     const tone =
       file.status === "U"
         ? "conflict"
@@ -504,13 +507,13 @@ export function GitPanel({
             type="button"
             className="tree-main"
             disabled={unrep}
-            title={unrep ? `${file.path}（${unrepHint}）` : `${file.path}${file.orig_path ? ` ← ${file.orig_path}` : ""}`}
+            title={unrep ? `${file.path} (${unrepHint})` : `${file.path}${file.orig_path ? ` ← ${file.orig_path}` : ""}`}
             onClick={() => !unrep && onOpenDiff(wsPath(file.path), diffStage, false)}
             onDoubleClick={() => !unrep && onOpenDiff(wsPath(file.path), diffStage, true)}
           >
             <span className={`tree-git ${tone}`}>{file.status === "?" ? "U" : file.status}</span>
             <span className="tree-label">{name}</span>
-            {unrep && <span className="chip" title={unrepHint}>非 UTF-8 路径</span>}
+            {unrep && <span className="chip" title={unrepHint}>{t("git.unrepPathChip")}</span>}
             {dir && <span className="tree-sub">{dir}</span>}
           </button>
           <span className="tree-acts">
@@ -518,7 +521,8 @@ export function GitPanel({
               <button
                 type="button"
                 className="icon-button tiny"
-                title="打开源文件"
+                title={t("git.openSource")}
+                aria-label={t("git.openSource")}
                 onClick={(e) => {
                   e.stopPropagation();
                   onOpenFile(wsPath(file.path), false);
@@ -531,7 +535,8 @@ export function GitPanel({
               <button
                 type="button"
                 className="icon-button tiny"
-                title={unrep ? unrepHint : "取消暂存"}
+                title={unrep ? unrepHint : t("git.unstage")}
+                aria-label={t("git.unstage")}
                 disabled={!!busy || unrep}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -545,7 +550,8 @@ export function GitPanel({
                 <button
                   type="button"
                   className="icon-button tiny"
-                  title={unrep ? unrepHint : "暂存此文件"}
+                  title={unrep ? unrepHint : t("git.stage")}
+                  aria-label={t("git.stage")}
                   disabled={!!busy || unrep}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -558,7 +564,8 @@ export function GitPanel({
                   <button
                     type="button"
                     className="icon-button tiny danger"
-                    title={unrep ? unrepHint : group === "untracked" ? "删除未跟踪文件" : "放弃工作区改动"}
+                    title={unrep ? unrepHint : group === "untracked" ? t("git.deleteUntracked") : t("git.discardChanges")}
+                    aria-label={group === "untracked" ? t("git.deleteUntracked") : t("git.discardChanges")}
                     disabled={!!busy || unrep}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -574,10 +581,14 @@ export function GitPanel({
         </div>
         {discardTarget === file.path && (
           <div className="tree-confirm" role="alertdialog">
-            <span>{group === "untracked" ? `删除未跟踪的「${name}」？` : `放弃「${name}」尚未暂存的改动？不可撤销。`}</span>
+            <span>
+              {group === "untracked"
+                ? t("git.confirmDeleteUntracked", { name })
+                : t("git.confirmDiscardFile", { name })}
+            </span>
             <span className="tree-confirm-acts">
               <button type="button" className="button text small" onClick={() => setDiscardTarget(null)}>
-                取消
+                {t("git.cancel")}
               </button>
               <button
                 type="button"
@@ -588,7 +599,7 @@ export function GitPanel({
                   api.gitDiscard(sessionId, [target], activeRepo).then(afterDiscard, (err) => onError(String(err)));
                 }}
               >
-                确认放弃
+                {t("git.confirmDiscardBtn")}
               </button>
             </span>
           </div>
@@ -611,10 +622,10 @@ export function GitPanel({
                   ref={repoBtnRef}
                   type="button"
                   className={`git-repo-btn mono${repoMenuOpen ? " open" : ""}`}
-                  aria-label={currentRepo ? `选择子仓库：${currentRepo.name}` : "选择子仓库"}
+                  aria-label={currentRepo ? t("git.selectSubrepoNamed", { name: currentRepo.name }) : t("git.selectSubrepo")}
                   aria-haspopup="menu"
                   aria-expanded={repoMenuOpen}
-                  title={currentRepo ? `当前子仓库：${currentRepo.name}（点击切换）` : "选择子仓库"}
+                  title={currentRepo ? t("git.currentSubrepoTitle", { name: currentRepo.name }) : t("git.selectSubrepo")}
                   onClick={() => {
                     const next = !repoMenuOpen;
                     setRepoMenuOpen(next);
@@ -628,7 +639,7 @@ export function GitPanel({
                   <span className="git-repo-name">{currentRepo?.name}</span>
                 </button>
                 {repoMenuOpen && (
-                  <div className="git-repo-menu" ref={repoMenuRef} role="menu" aria-label="选择子仓库">
+                  <div className="git-repo-menu" ref={repoMenuRef} role="menu" aria-label={t("git.selectSubrepo")}>
                     {status.repos.map((r) => {
                       const selected = r.path === activePath;
                       return (
@@ -658,15 +669,18 @@ export function GitPanel({
           disabled={isRootWorktreeRepo}
           title={
             isRootWorktreeRepo
-              ? `${status.branch ?? "尚无提交"} · 独立工作树分身固定在其专属分支上`
-              : `${status.branch ?? "尚无提交"}${status.detached ? " (游离)" : ""} · 点击切换或新建 Git 分支`
+              ? t("git.worktreeLockedTitle", { branch: status.branch ?? t("git.noCommits") })
+              : t("git.branchSwitchTitle", {
+                  branch: status.branch ?? t("git.noCommits"),
+                  detached: status.detached ? t("git.detachedTag") : "",
+                })
           }
           onClick={openBranches}
         >
           <Icon name="diagram-2" size={13} />
           <span className="git-branch-name mono">
-            {status.branch ?? "尚无提交"}
-            {status.detached ? " (游离)" : ""}
+            {status.branch ?? t("git.noCommits")}
+            {status.detached ? t("git.detachedTag") : ""}
           </span>
         </button>
         <div ref={syncToolsRef} className="git-sync-tools">
@@ -675,8 +689,8 @@ export function GitPanel({
               type="button"
               className={`git-sync-btn danger ${discardTarget === "**" ? "active" : ""}`}
               disabled={!!busy}
-              title="放弃并还原全部未提交的更改（含已暂存、未暂存与未跟踪文件）"
-              aria-label="放弃并还原全部未提交的更改"
+              title={t("git.discardAllTitle")}
+              aria-label={t("git.discardAllAria")}
               onClick={() => setDiscardTarget(discardTarget === "**" ? null : "**")}
             >
               <Icon name="arrow-counterclockwise" size={14} />
@@ -686,8 +700,8 @@ export function GitPanel({
             type="button"
             className="git-sync-btn"
             disabled={!!busy}
-            title="抓取远端分支状态 (git fetch)"
-            aria-label="抓取远端 (git fetch)"
+            title={t("git.fetchTitle")}
+            aria-label={t("git.fetchAria")}
             onClick={() => void runSync("fetch")}
           >
             <Icon name="arrow-clockwise" size={14} />
@@ -696,7 +710,7 @@ export function GitPanel({
             type="button"
             className="git-sync-btn"
             disabled={!!busy}
-            title={`拉取远端更新 (git pull --ff-only)${status.behind ? `：落后 ${status.behind} 个提交` : ""}`}
+            title={status.behind ? t("git.pullBehindTitle", { count: status.behind }) : t("git.pullTitle")}
             onClick={() => void runSync("pull")}
           >
             ↓{status.behind > 0 ? status.behind : ""}
@@ -705,7 +719,7 @@ export function GitPanel({
             type="button"
             className="git-sync-btn"
             disabled={!!busy}
-            title={`推送到远端 (git push)${status.ahead ? `：领先 ${status.ahead} 个提交` : ""}`}
+            title={status.ahead ? t("git.pushAheadTitle", { count: status.ahead }) : t("git.pushTitle")}
             onClick={() => void runSync("push")}
           >
             ↑{status.ahead > 0 ? status.ahead : ""}
@@ -714,7 +728,7 @@ export function GitPanel({
             type="button"
             className={`git-sync-btn ${prOpen ? "active" : ""}`}
             disabled={!!busy || !status.branch || status.detached}
-            title="一键推送当前分支并创建 GitHub PR (gh pr create)"
+            title={t("git.prCreateTitle")}
             onClick={openPr}
           >
             PR
@@ -731,18 +745,18 @@ export function GitPanel({
             </span>
             <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: "var(--t-micro)", color: "var(--ink-2)", cursor: "pointer" }}>
               <input type="checkbox" checked={prDraft} onChange={(e) => setPrDraft(e.target.checked)} />
-              草稿 PR
+              {t("git.prDraft")}
             </label>
           </div>
           {!prHasGh && (
             <p className="muted" style={{ fontSize: "var(--t-micro)", color: "var(--cinnabar-ink)", margin: "0 0 6px" }}>
-              未检测到本机 <span className="mono">gh</span> CLI，请先安装并运行 <span className="mono">gh auth login</span>。
+              {t("git.prMissingGh")}
             </p>
           )}
           <input
             className="input tree-input"
             style={{ width: "100%", marginBottom: 6 }}
-            placeholder="PR 标题…"
+            placeholder={t("git.prTitlePlaceholder")}
             value={prTitle}
             onChange={(e) => setPrTitle(e.target.value)}
           />
@@ -750,7 +764,7 @@ export function GitPanel({
             className="input"
             rows={4}
             style={{ width: "100%", fontSize: "var(--t-small)", marginBottom: 6, resize: "vertical" }}
-            placeholder="PR 改动说明（Markdown）…"
+            placeholder={t("git.prBodyPlaceholder")}
             value={prBody}
             onChange={(e) => setPrBody(e.target.value)}
           />
@@ -758,13 +772,13 @@ export function GitPanel({
             <input
               className="input tree-input mono"
               style={{ width: 96 }}
-              placeholder="目标分支"
-              title="目标 base 分支"
+              placeholder={t("git.prBasePlaceholder")}
+              title={t("git.prBaseTitle")}
               value={prBase}
               onChange={(e) => setPrBase(e.target.value)}
             />
             <button type="button" className="button text small" onClick={() => setPrOpen(false)}>
-              取消
+              {t("git.cancel")}
             </button>
             <button
               type="button"
@@ -773,7 +787,7 @@ export function GitPanel({
               disabled={!!busy || !prTitle.trim() || !prHasGh}
               onClick={() => void submitPr()}
             >
-              {busy === "pr" ? "创建中…" : "推送并创建 PR"}
+              {busy === "pr" ? t("git.prCreating") : t("git.prSubmit")}
             </button>
           </div>
         </div>
@@ -786,7 +800,7 @@ export function GitPanel({
               <input
                 className="input tree-input"
                 autoFocus
-                placeholder="新分支名称…"
+                placeholder={t("git.newBranchPlaceholder")}
                 value={newBranchName}
                 onChange={(e) => setNewBranchName(e.target.value)}
                 onKeyDown={(e) => {
@@ -795,12 +809,12 @@ export function GitPanel({
                 }}
               />
               <button type="button" className="button primary small" onClick={() => void switchBranch(newBranchName, true)}>
-                创建
+                {t("git.create")}
               </button>
             </div>
           ) : (
             <button type="button" className="git-new-branch" onClick={() => setCreatingBranch(true)}>
-              + 基于当前提交新建分支…
+              {t("git.newBranchAction")}
             </button>
           )}
           <div className="git-branch-list">
@@ -810,13 +824,13 @@ export function GitPanel({
                 type="button"
                 disabled={b.current || b.locked_elsewhere || !!busy}
                 className={`git-branch-item ${b.current ? "current" : ""}`}
-                title={b.locked_elsewhere ? "此分支已在另一个工作树检出" : b.name}
+                title={b.locked_elsewhere ? t("git.branchLockedElsewhere") : b.name}
                 onClick={() => void switchBranch(b.name, false)}
               >
                 <span className="mono">{b.name}</span>
-                {b.current && <span className="chip done">当前</span>}
-                {b.remote && <span className="chip">远端</span>}
-                {b.locked_elsewhere && <span className="chip">占用</span>}
+                {b.current && <span className="chip done">{t("git.chipCurrent")}</span>}
+                {b.remote && <span className="chip">{t("git.chipRemote")}</span>}
+                {b.locked_elsewhere && <span className="chip">{t("git.chipLocked")}</span>}
               </button>
             ))}
           </div>
@@ -827,10 +841,10 @@ export function GitPanel({
       <div className="explorer-scroll git-scroll">
         {discardTarget === "**" && totalDirty > 0 && (
           <div className="tree-confirm" role="alertdialog">
-            <span>放弃并还原全部 {totalDirty} 项未提交更改（含已暂存、未暂存与未跟踪文件）？不可撤销。</span>
+            <span>{t("git.confirmResetAll", { count: totalDirty })}</span>
             <span className="tree-confirm-acts">
               <button type="button" className="button text small" onClick={() => setDiscardTarget(null)}>
-                取消
+                {t("git.cancel")}
               </button>
               <button
                 type="button"
@@ -844,18 +858,18 @@ export function GitPanel({
                     .finally(() => setBusy(null));
                 }}
               >
-                全部还原
+                {t("git.resetAllBtn")}
               </button>
             </span>
           </div>
         )}
-        {totalDirty === 0 && <p className="muted explorer-empty">工作区干干净净，没有未提交改动。</p>}
+        {totalDirty === 0 && <p className="muted explorer-empty">{t("git.cleanWorkspace")}</p>}
 
         {status.conflicts.length > 0 && (
           <div className="git-group">
             <div className="git-group-head">
               <button type="button" className="git-group-title" onClick={() => toggleSection("conflicts")}>
-                <span>合并冲突 ({status.conflicts.length})</span>
+                <span>{t("git.groupConflicts", { count: status.conflicts.length })}</span>
               </button>
             </div>
             {!folded.conflicts && status.conflicts.map((f) => renderFileRow(f, "conflict"))}
@@ -866,12 +880,13 @@ export function GitPanel({
           <div className="git-group">
             <div className="git-group-head">
               <button type="button" className="git-group-title" onClick={() => toggleSection("staged")}>
-                <span>已暂存 ({status.staged.length})</span>
+                <span>{t("git.groupStaged", { count: status.staged.length })}</span>
               </button>
               <button
                 type="button"
                 className="icon-button tiny"
-                title="全部取消暂存"
+                title={t("git.unstageAllTitle")}
+                aria-label={t("git.unstageAllTitle")}
                 onClick={() => api.gitUnstage(sessionId, [], activeRepo).then(onStatusChanged, (err) => onError(String(err)))}
               >
                 −
@@ -885,13 +900,14 @@ export function GitPanel({
           <div className="git-group">
             <div className="git-group-head">
               <button type="button" className="git-group-title" onClick={() => toggleSection("unstaged")}>
-                <span>更改 ({status.unstaged.length})</span>
+                <span>{t("git.groupChanges", { count: status.unstaged.length })}</span>
               </button>
               <span className="git-group-acts">
                 <button
                   type="button"
                   className="icon-button tiny"
-                  title="全部暂存"
+                  title={t("git.stageAllTitle")}
+                  aria-label={t("git.stageAllTitle")}
                   onClick={() =>
                     api
                       .gitStage(
@@ -907,7 +923,8 @@ export function GitPanel({
                 <button
                   type="button"
                   className="icon-button tiny danger"
-                  title="放弃全部已跟踪文件的改动"
+                  title={t("git.discardAllTrackedTitle")}
+                  aria-label={t("git.discardAllTrackedTitle")}
                   onClick={() => setDiscardTarget(discardTarget === "*" ? null : "*")}
                 >
                   ↺
@@ -916,10 +933,10 @@ export function GitPanel({
             </div>
             {discardTarget === "*" && (
               <div className="tree-confirm" role="alertdialog">
-                <span>放弃全部 {status.unstaged.length} 个已跟踪文件的未暂存改动？不可撤销。</span>
+                <span>{t("git.confirmDiscardTracked", { count: status.unstaged.length })}</span>
                 <span className="tree-confirm-acts">
                   <button type="button" className="button text small" onClick={() => setDiscardTarget(null)}>
-                    取消
+                    {t("git.cancel")}
                   </button>
                   <button
                     type="button"
@@ -930,7 +947,7 @@ export function GitPanel({
                       api.gitDiscard(sessionId, paths, activeRepo).then(afterDiscard, (err) => onError(String(err)));
                     }}
                   >
-                    全部放弃
+                    {t("git.discardAllBtn")}
                   </button>
                 </span>
               </div>
@@ -944,15 +961,17 @@ export function GitPanel({
             <div className="git-group-head">
               <button type="button" className="git-group-title" onClick={() => toggleSection("untracked")}>
                 <span>
-                  未跟踪 ({status.untracked.length}
-                  {status.untracked_truncated ? "+" : ""})
+                  {t("git.groupUntracked", {
+                    count: `${status.untracked.length}${status.untracked_truncated ? "+" : ""}`,
+                  })}
                 </span>
               </button>
               <span className="git-group-acts">
                 <button
                   type="button"
                   className="icon-button tiny"
-                  title="暂存全部新文件"
+                  title={t("git.stageAllUntrackedTitle")}
+                  aria-label={t("git.stageAllUntrackedTitle")}
                   onClick={() =>
                     api
                       .gitStage(
@@ -968,7 +987,8 @@ export function GitPanel({
                 <button
                   type="button"
                   className="icon-button tiny danger"
-                  title="删除全部未跟踪文件"
+                  title={t("git.deleteAllUntrackedTitle")}
+                  aria-label={t("git.deleteAllUntrackedTitle")}
                   onClick={() => setDiscardTarget(discardTarget === "*untracked" ? null : "*untracked")}
                 >
                   ↺
@@ -977,10 +997,10 @@ export function GitPanel({
             </div>
             {discardTarget === "*untracked" && (
               <div className="tree-confirm" role="alertdialog">
-                <span>删除全部 {status.untracked.length} 个未跟踪文件？不可撤销。</span>
+                <span>{t("git.confirmDeleteAllUntracked", { count: status.untracked.length })}</span>
                 <span className="tree-confirm-acts">
                   <button type="button" className="button text small" onClick={() => setDiscardTarget(null)}>
-                    取消
+                    {t("git.cancel")}
                   </button>
                   <button
                     type="button"
@@ -991,7 +1011,7 @@ export function GitPanel({
                       api.gitDiscard(sessionId, paths, activeRepo).then(afterDiscard, (err) => onError(String(err)));
                     }}
                   >
-                    全部删除
+                    {t("git.deleteAllBtn")}
                   </button>
                 </span>
               </div>
@@ -1005,7 +1025,7 @@ export function GitPanel({
             <textarea
               className="input git-commit-input"
               rows={1}
-              placeholder="写一句提交说明 (Ctrl/Cmd+Enter 提交)…"
+              placeholder={t("git.commitPlaceholder")}
               value={commitMsg}
               onChange={(e) => setCommitMsg(e.target.value)}
               onKeyDown={(e) => {
@@ -1024,24 +1044,24 @@ export function GitPanel({
                 onClick={() => void doCommit(!canCommitStaged && canCommitAll)}
               >
                 {busy === "commit"
-                  ? "正在提交…"
+                  ? t("git.committing")
                   : canCommitStaged
                     ? status.staged.length > 0
-                      ? `提交暂存 (${status.staged.length})`
-                      : "提交合并"
+                      ? t("git.commitStaged", { count: status.staged.length })
+                      : t("git.commitMerge")
                     : canCommitAll
-                      ? `全部暂存并提交 (${status.unstaged.length + status.untracked.length})`
-                      : "提交"}
+                      ? t("git.stageAndCommitAll", { count: status.unstaged.length + status.untracked.length })
+                      : t("git.commit")}
               </button>
               {totalDirty > 0 && (
                 <button
                   type="button"
                   className="button outline small"
                   disabled={working}
-                  title={working ? "分身正在运功" : "让分身审查当前尚未提交的改动"}
+                  title={working ? t("git.askReviewBusy") : t("git.askReviewTitle")}
                   onClick={onAskReview}
                 >
-                  请分身审查
+                  {t("git.askReviewBtn")}
                 </button>
               )}
             </div>
@@ -1052,15 +1072,15 @@ export function GitPanel({
           <div className={`git-group git-history ${folded.history ? "folded" : ""}`}>
             <div className="git-group-head">
               <button type="button" className="git-group-title" onClick={() => toggleSection("history")}>
-                <span>提交图谱 ({commits.length})</span>
+                <span>{t("git.commitGraph", { count: commits.length })}</span>
               </button>
               <button
                 type="button"
                 className={`git-history-scope ${allBranches ? "active" : ""}`}
-                title={allBranches ? "当前显示全部分支提交图谱，点击切换为仅当前分支" : "当前仅显示当前分支，点击显示全部分支图谱"}
+                title={allBranches ? t("git.scopeAllTitle") : t("git.scopeCurrentTitle")}
                 onClick={() => setAllBranches((v) => !v)}
               >
-                {allBranches ? "全部分支" : "当前分支"}
+                {allBranches ? t("git.scopeAll") : t("git.scopeCurrent")}
               </button>
             </div>
             {!folded.history &&
@@ -1123,7 +1143,7 @@ export function GitPanel({
                         </svg>
                         <div className="git-commit-files">
                           {touched.length === 0 ? (
-                            <span className="muted git-commit-loading">读取文件列表…</span>
+                            <span className="muted git-commit-loading">{t("git.loadingCommitFiles")}</span>
                           ) : (
                             touched.map((f) => {
                               const { name, dir } = splitPath(f.path);
@@ -1164,7 +1184,7 @@ export function GitPanel({
             className="tree-context-menu"
             style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
             role="menu"
-            aria-label="Git 操作菜单"
+            aria-label={t("git.menuAria")}
           >
           {(() => {
             const target = contextMenu.target;
@@ -1182,7 +1202,7 @@ export function GitPanel({
                       toggleCommit(c.hash);
                     }}
                   >
-                    {isOpen ? "收起改动文件" : "查看改动文件"}
+                    {isOpen ? t("git.collapseFiles") : t("git.expandFiles")}
                   </button>
                   <div className="tree-context-sep" role="separator" />
                   <button
@@ -1191,10 +1211,10 @@ export function GitPanel({
                     className="tree-context-item"
                     onClick={() => {
                       setContextMenu(null);
-                      copyText(c.short_hash, "短哈希");
+                      copyText(c.short_hash, t("git.copyShortHashLabel"));
                     }}
                   >
-                    复制短哈希 ({c.short_hash})
+                    {t("git.copyShortHash", { hash: c.short_hash })}
                   </button>
                   <button
                     type="button"
@@ -1202,10 +1222,10 @@ export function GitPanel({
                     className="tree-context-item"
                     onClick={() => {
                       setContextMenu(null);
-                      copyText(c.hash, "完整哈希");
+                      copyText(c.hash, t("git.copyFullHashLabel"));
                     }}
                   >
-                    复制完整哈希
+                    {t("git.copyFullHash")}
                   </button>
                   <button
                     type="button"
@@ -1213,10 +1233,10 @@ export function GitPanel({
                     className="tree-context-item"
                     onClick={() => {
                       setContextMenu(null);
-                      copyText(c.subject, "提交说明");
+                      copyText(c.subject, t("git.copySubjectLabel"));
                     }}
                   >
-                    复制提交说明
+                    {t("git.copySubject")}
                   </button>
                 </>
               );
@@ -1234,7 +1254,7 @@ export function GitPanel({
                       onOpenDiff(rel, "commit", true, target.commit.short_hash);
                     }}
                   >
-                    查看此提交对比
+                    {t("git.viewCommitDiff")}
                   </button>
                   <button
                     type="button"
@@ -1245,7 +1265,7 @@ export function GitPanel({
                       onOpenFile(rel, true);
                     }}
                   >
-                    打开当前源文件
+                    {t("git.openCurrentSource")}
                   </button>
                   <div className="tree-context-sep" role="separator" />
                   <button
@@ -1254,10 +1274,10 @@ export function GitPanel({
                     className="tree-context-item"
                     onClick={() => {
                       setContextMenu(null);
-                      copyText(rel, "相对路径");
+                      copyText(rel, t("git.copyRelPathLabel"));
                     }}
                   >
-                    复制相对路径
+                    {t("git.copyRelPath")}
                   </button>
                   {workspace && (
                     <button
@@ -1266,10 +1286,10 @@ export function GitPanel({
                       className="tree-context-item"
                       onClick={() => {
                         setContextMenu(null);
-                        copyText(joinWorkspacePath(workspace, rel), "绝对路径");
+                        copyText(joinWorkspacePath(workspace, rel), t("git.copyAbsPathLabel"));
                       }}
                     >
-                      复制绝对路径
+                      {t("git.copyAbsPath")}
                     </button>
                   )}
                   <button
@@ -1281,7 +1301,7 @@ export function GitPanel({
                       api.openWorkspaceEntry(sessionId, rel, true).catch((err) => onError(String(err)));
                     }}
                   >
-                    在文件夹中显示
+                    {t("git.revealInFolder")}
                   </button>
                 </>
               );
@@ -1300,7 +1320,7 @@ export function GitPanel({
                     onOpenDiff(rel, diffStage, true);
                   }}
                 >
-                  查看改动对比
+                  {t("git.viewDiff")}
                 </button>
                 {file.status !== "D" && (
                   <button
@@ -1312,7 +1332,7 @@ export function GitPanel({
                       onOpenFile(rel, true);
                     }}
                   >
-                    打开源文件
+                    {t("git.openSource")}
                   </button>
                 )}
                 <div className="tree-context-sep" role="separator" />
@@ -1322,13 +1342,13 @@ export function GitPanel({
                     role="menuitem"
                     className="tree-context-item"
                     disabled={!!busy || Boolean(file.unrepresentable_path)}
-                    title={file.unrepresentable_path ? "路径含非 UTF-8 字节，请在终端处理" : undefined}
+                    title={file.unrepresentable_path ? t("git.unrepPathHint") : undefined}
                     onClick={() => {
                       setContextMenu(null);
                       api.gitUnstage(sessionId, [file.path], activeRepo).then(onStatusChanged, (err) => onError(String(err)));
                     }}
                   >
-                    取消暂存
+                    {t("git.unstage")}
                   </button>
                 ) : (
                   <button
@@ -1336,13 +1356,13 @@ export function GitPanel({
                     role="menuitem"
                     className="tree-context-item"
                     disabled={!!busy || Boolean(file.unrepresentable_path)}
-                    title={file.unrepresentable_path ? "路径含非 UTF-8 字节，请在终端处理" : undefined}
+                    title={file.unrepresentable_path ? t("git.unrepPathHint") : undefined}
                     onClick={() => {
                       setContextMenu(null);
                       api.gitStage(sessionId, [file.path], activeRepo).then(onStatusChanged, (err) => onError(String(err)));
                     }}
                   >
-                    暂存此文件
+                    {t("git.stage")}
                   </button>
                 )}
                 {group !== "staged" && group !== "conflict" && (
@@ -1351,13 +1371,13 @@ export function GitPanel({
                     role="menuitem"
                     className="tree-context-item danger"
                     disabled={!!busy || Boolean(file.unrepresentable_path)}
-                    title={file.unrepresentable_path ? "路径含非 UTF-8 字节，请在终端处理" : undefined}
+                    title={file.unrepresentable_path ? t("git.unrepPathHint") : undefined}
                     onClick={() => {
                       setContextMenu(null);
                       setDiscardTarget(file.path);
                     }}
                   >
-                    {group === "untracked" ? "删除未跟踪文件" : "放弃工作区改动"}
+                    {group === "untracked" ? t("git.deleteUntracked") : t("git.discardChanges")}
                   </button>
                 )}
                 <div className="tree-context-sep" role="separator" />
@@ -1367,10 +1387,10 @@ export function GitPanel({
                   className="tree-context-item"
                   onClick={() => {
                     setContextMenu(null);
-                    copyText(rel, "相对路径");
+                    copyText(rel, t("git.copyRelPathLabel"));
                   }}
                 >
-                  复制相对路径
+                  {t("git.copyRelPath")}
                 </button>
                 {workspace && (
                   <button
@@ -1379,10 +1399,10 @@ export function GitPanel({
                     className="tree-context-item"
                     onClick={() => {
                       setContextMenu(null);
-                      copyText(joinWorkspacePath(workspace, rel), "绝对路径");
+                      copyText(joinWorkspacePath(workspace, rel), t("git.copyAbsPathLabel"));
                     }}
                   >
-                    复制绝对路径
+                    {t("git.copyAbsPath")}
                   </button>
                 )}
                 {file.status !== "D" && (
@@ -1395,7 +1415,7 @@ export function GitPanel({
                       api.openWorkspaceEntry(sessionId, rel, true).catch((err) => onError(String(err)));
                     }}
                   >
-                    在文件夹中显示
+                    {t("git.revealInFolder")}
                   </button>
                 )}
               </>
@@ -1409,6 +1429,7 @@ export function GitPanel({
 }
 
 function ReviewDiff({ sessionId, repo }: { sessionId: string; repo?: string }) {
+  const { t } = useI18n();
   const [number, setNumber] = useState("");
   const [patch, setPatch] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -1416,7 +1437,7 @@ function ReviewDiff({ sessionId, repo }: { sessionId: string; repo?: string }) {
   const [limit, setLimit] = useState(400);
   const lines = useMemo(() => patch?.split("\n") ?? [], [patch]);
   return <details className="pr-review">
-    <summary>查看 PR 差异</summary>
+    <summary>{t("git.prDiffSummary")}</summary>
     <form className="studio-line" onSubmit={async (event) => {
       event.preventDefault();
       if (busy || !/^[1-9]\d*$/.test(number)) return;
@@ -1428,14 +1449,14 @@ function ReviewDiff({ sessionId, repo }: { sessionId: string; repo?: string }) {
       catch (err) { setError(String(err)); }
       finally { setBusy(false); }
     }}>
-      <input type="number" aria-label="PR 编号" placeholder="PR 编号" value={number} required min={1} max={4294967295}
+      <input type="number" aria-label={t("git.prNumberPlaceholder")} placeholder={t("git.prNumberPlaceholder")} value={number} required min={1} max={4294967295}
         disabled={busy} onChange={(e) => { setNumber(e.target.value); setPatch(undefined); setError(""); }} />
-      <button className="button small outline" disabled={busy || !number}>{busy ? "读取中…" : "读取差异"}</button>
+      <button className="button small outline" disabled={busy || !number}>{busy ? t("git.prDiffLoading") : t("git.prDiffLoad")}</button>
     </form>
     {error && <p role="alert">{error}</p>}
-    {patch === "" && <p>没有文件差异。</p>}
-    {patch && <pre aria-label="PR 差异">{lines.slice(0, limit).map((line, i) =>
+    {patch === "" && <p>{t("git.prDiffEmpty")}</p>}
+    {patch && <pre aria-label={t("git.prDiffAria")}>{lines.slice(0, limit).map((line, i) =>
       <span key={i} className={line.startsWith("+") ? "added" : line.startsWith("-") ? "removed" : ""}>{line}{"\n"}</span>)}</pre>}
-    {lines.length > limit && <button className="button small outline" onClick={() => setLimit(limit + 400)}>再显示 400 行</button>}
+    {lines.length > limit && <button className="button small outline" onClick={() => setLimit(limit + 400)}>{t("git.prDiffMore")}</button>}
   </details>;
 }
