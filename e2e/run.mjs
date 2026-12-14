@@ -299,7 +299,7 @@ try {
   await page.click("展开侧栏");
   await page.waitFor("the panel to come back as wide as it was left", `!document.querySelector(".panel.strip") && Math.abs(${panelWidth} - ${narrow + 120}) <= 2`);
   // (Within two pixels: the width is kept as a whole number, and the screen's scaling puts the pointer between pixels.)
-  const kept = JSON.parse(await page.evaluate(`localStorage.getItem("odg.panel")`));
+  const kept = JSON.parse(await page.evaluate(`localStorage.getItem(${JSON.stringify("odg.panel." + workspace)})`));
   check(Math.abs(kept.width - (narrow + 120)) <= 2 && kept.hidden === false, "the side panel resizes by dragging, hides, and comes back, and its width is remembered");
 
   // Paste a screenshot the way the system clipboard delivers one: a file on a paste event.
