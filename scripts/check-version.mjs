@@ -192,6 +192,98 @@ function parsePkgbuildVersion(content) {
   return null;
 }
 
+/** Parse `pkgver = ...` from an Arch Linux `.SRCINFO`. */
+function parseSrcinfoPkgver(content) {
+  const lines = content.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = lines[i].match(/^\s*pkgver\s*=\s*(.+?)\s*$/);
+    if (match) {
+      return { version: match[1], line: i + 1 };
+    }
+  }
+  return null;
+}
+
+/**
+ * Parse the release tarball `source = <pkg>-<ver>.tar.gz::<url>/archive/refs/tags/v<ver>.tar.gz` line of
+ * a `.SRCINFO`, and verify how many `source` / `sha256sums` entries it declares.
+ */
+function parseSrcinfoSource(content) {
+  const lines = content.split(/\r?\n/);
+  let sourceCount = 0;
+  let sumsCount = 0;
+  let badSums = [];
+  let tarball = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const sourceMatch = line.match(/^\s*source\s*=\s*(.+?)\s*$/);
+    if (sourceMatch) {
+      sourceCount += 1;
+      const tarballMatch = sourceMatch[1].match(/^(.+?)-([0-9][^\s:-]*?)\.tar\.gz::(\S+?)\/archive\/refs\/tags\/v([^\s]+)\.tar\.gz$/);
+      if (tarballMatch && !tarball) {
+        tarball = {
+          fileVersion: tarballMatch[2],
+          tagVersion: tarballMatch[4],
+          line: i + 1,
+        };
+      }
+      continue;
+    }
+    const sumsMatch = line.match(/^\s*sha256sums\s*=\s*(.+?)\s*$/);
+    if (sumsMatch) {
+      sumsCount += 1;
+      if (!/^[0-9a-f]{64}$/.test(sumsMatch[1])) {
+        badSums.push(i + 1);
+      }
+    }
+  }
+  return { sourceCount, sumsCount, badSums, tarball };
+}
+
+/** Parse the version of every workspace crate recorded in `Cargo.lock` (skipping registry packages). */
+function parseCargoLockVersions(content, names) {
+  const wanted = new Set(names);
+  const results = [];
+  const lines = content.split(/\r?\n/);
+  let current = null;
+  const flush = () => {
+    if (current && wanted.has(current.name) && !current.hasSource && current.version) {
+      results.push({ file: "Cargo.lock", line: current.versionLine ?? current.line, version: current.version });
+    }
+  };
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (trimmed === "[[package]]") {
+      flush();
+      current = { name: null, version: null, line: i + 1, versionLine: null, hasSource: false };
+      continue;
+    }
+    if (!current || trimmed.startsWith("[")) continue;
+    const nameMatch = trimmed.match(/^name\s*=\s*"([^"]+)"$/);
+    if (nameMatch) {
+      current.name = nameMatch[1];
+      current.line = i + 1;
+      continue;
+    }
+    const versionMatch = trimmed.match(/^version\s*=\s*"([^"]+)"$/);
+    if (versionMatch) {
+      current.version = versionMatch[1];
+      current.versionLine = i + 1;
+      continue;
+    }
+    if (/^source\s*=/.test(trimmed)) {
+      current.hasSource = true;
+    }
+  }
+  flush();
+  return results;
+}
+
+/** Arch `pkgver` writes pre-release dashes as underscores (`1.0.0_rc.1`); compare them as semver. */
+function normalizeArchVersion(raw) {
+  return raw.replace(/_/g, "-");
+}
+
 function normalizeTagVersion(raw) {
   const trimmed = raw.trim();
   if (/^v\d+\./.test(trimmed)) {
@@ -310,12 +402,73 @@ export function checkVersions(options = {}) {
         file: pkgbuildRel,
         line: parsedPkgbuild.line,
         version: parsedPkgbuild.version,
+        normalize: normalizeArchVersion,
       });
     }
   }
 
+  // 4. packaging/arch/.SRCINFO (pkgver, tarball source tag, checksum shape)
+  const srcinfoRel = "packaging/arch/.SRCINFO";
+  const srcinfoAbs = join(rootDir, srcinfoRel);
+  if (!existsSync(srcinfoAbs)) {
+    errors.push(`${srcinfoRel}:1: file is missing`);
+  } else {
+    const srcinfo = readFileSync(srcinfoAbs, "utf8");
+    const parsedSrcinfo = parseSrcinfoPkgver(srcinfo);
+    if (!parsedSrcinfo) {
+      errors.push(`${srcinfoRel}:1: missing pkgver = ...`);
+    } else {
+      entries.push({
+        file: srcinfoRel,
+        line: parsedSrcinfo.line,
+        version: parsedSrcinfo.version,
+        normalize: normalizeArchVersion,
+      });
+    }
+    const source = parseSrcinfoSource(srcinfo);
+    if (!source.tarball) {
+      errors.push(`${srcinfoRel}:1: missing release tarball source line (expected <pkg>-<ver>.tar.gz::<url>/archive/refs/tags/v<ver>.tar.gz)`);
+    } else {
+      if (source.tarball.fileVersion !== source.tarball.tagVersion) {
+        errors.push(
+          `${srcinfoRel}:${source.tarball.line}: tarball name version "${source.tarball.fileVersion}" does not match its tag "v${source.tarball.tagVersion}"`,
+        );
+      }
+      entries.push({
+        file: srcinfoRel,
+        line: source.tarball.line,
+        version: source.tarball.tagVersion,
+      });
+    }
+    for (const badLine of source.badSums) {
+      errors.push(`${srcinfoRel}:${badLine}: sha256sums entry is not a 64-character lowercase hex digest`);
+    }
+    if (source.sumsCount !== source.sourceCount) {
+      errors.push(
+        `${srcinfoRel}:1: ${source.sumsCount} sha256sums entries for ${source.sourceCount} source entries`,
+      );
+    }
+  }
+
+  // 5. Cargo.lock workspace package versions (in sync with the bumped manifests)
+  const lockRel = "Cargo.lock";
+  const lockAbs = join(rootDir, lockRel);
+  if (existsSync(lockAbs)) {
+    const lockEntries = parseCargoLockVersions(readFileSync(lockAbs, "utf8"), [
+      "odg-core",
+      "odg-cli",
+      "omnidoppelganger",
+    ]);
+    if (lockEntries.length !== 3) {
+      errors.push(`${lockRel}:1: expected 3 workspace packages (odg-core, odg-cli, omnidoppelganger), found ${lockEntries.length}`);
+    }
+    entries.push(...lockEntries);
+  }
+
   const expected = expectedFromTag ?? pickMajorityVersion(entries);
-  const mismatches = entries.filter((entry) => entry.version !== expected);
+  const mismatches = entries.filter(
+    (entry) => (entry.normalize ? entry.normalize(entry.version) : entry.version) !== expected,
+  );
 
   return {
     ok: errors.length === 0 && mismatches.length === 0 && entries.length > 0,

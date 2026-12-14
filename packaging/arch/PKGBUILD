@@ -30,7 +30,7 @@ optdepends=(
 )
 options=('!lto')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz" "omnidoppelganger.desktop")
-sha256sums=('372bcef8c8c73453539b210cac69e3d7449badbe7199c088988235972965e504' '7ca396aba270ea9f01b1c1a9bc9cb44caf4cb0264675d50fdc9547a2add70bbf')
+sha256sums=('53242b86f1e8de36132ffb293b92b0b1f2d17d91e9044bf3c9a786c9ba80bfe2' '7ca396aba270ea9f01b1c1a9bc9cb44caf4cb0264675d50fdc9547a2add70bbf')
 
 prepare() {
   cd "${srcdir}/${pkgname}-${pkgver}"
