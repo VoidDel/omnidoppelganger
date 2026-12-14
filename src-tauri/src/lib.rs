@@ -11,6 +11,7 @@ mod watcher;
 mod window_state;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use odg_core::agent::UiEvent;
@@ -36,14 +37,27 @@ pub(crate) fn should_auto_update_runtime(
     settings.auto_update_runtime && matches!(status, odg_core::runtime::Status::Stale { .. })
 }
 
+fn background_launch(args: impl IntoIterator<Item = String>) -> bool {
+    args.into_iter().any(|arg| arg == "--background")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     odg_core::env::adopt_shell_path();
+    // A Start menu launch can arrive while a login launch is still building the window.
+    let foreground_requested = Arc::new(AtomicBool::new(!background_launch(std::env::args())));
+    let activate = foreground_requested.clone();
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(move |app, args, _cwd| {
+            if !background_launch(args) {
+                activate.store(true, Ordering::Release);
+                tray::show_main_window(app);
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .setup(|app| {
+        .setup(move |app| {
             let home = settings::home();
             let settings = Arc::new(SettingsStore::at_home());
             let initial_theme = match settings.load().theme.as_str() {
@@ -85,7 +99,6 @@ pub fn run() {
             let win_state = Arc::new(window_state::WindowStateManager::new(&home));
             app.manage(win_state.clone());
 
-            let start_background = std::env::args().any(|arg| arg == "--background");
             if let Some(window) = app.get_webview_window("main") {
                 #[cfg(target_os = "macos")]
                 {
@@ -93,9 +106,8 @@ pub fn run() {
                     let _ = window.set_title("");
                 }
                 win_state.restore(&window);
-                if start_background {
-                    let _ = window.hide();
-                } else {
+                // The window is created hidden in tauri.conf.json.
+                if foreground_requested.load(Ordering::Acquire) {
                     let _ = window.show();
                     let _ = window.set_focus();
                 }

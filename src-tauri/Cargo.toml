@@ -28,6 +28,7 @@ odg-core = { path = "../crates/odg-core" }
 tokio = { version = "1.54.1", features = ["sync", "rt", "time"] }
 tokio-util = "0.7.20"
 tauri-plugin-opener = "2.7.3"
+tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "system-proxy", "zip"] }
 portable-pty = "0.9"
 notify = "8"
