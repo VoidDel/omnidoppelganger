@@ -154,7 +154,9 @@ pub(super) fn build_system_prompt(
     let persona_block = match persona {
         Some(p) => format!(
             "\n\nYou have been assigned the specialized subagent persona `{}`:\n<subagent-persona name=\"{}\">\n{}\n</subagent-persona>",
-            p.name, p.name, p.instructions
+            crate::plugins::escape_xml_body(&p.name),
+            crate::plugins::escape_xml_attr(&p.name),
+            crate::plugins::escape_xml_body(&p.instructions)
         ),
         None => String::new(),
     };

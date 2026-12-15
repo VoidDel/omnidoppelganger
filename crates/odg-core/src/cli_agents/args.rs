@@ -198,7 +198,8 @@ pub fn build_turn_args(
             } else {
                 match mode {
                     Mode::Plan => "plan",
-                    Mode::Manual => "manual",
+                    // `default` is accepted across both Claude Code 1.x/2.0.x and 2.1.x+ (where `manual` is an alias).
+                    Mode::Manual => "default",
                     Mode::Edit => "acceptEdits",
                     Mode::Auto => "auto",
                     Mode::Bypass => "bypassPermissions",

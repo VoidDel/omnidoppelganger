@@ -393,8 +393,19 @@ pub fn check(mode: Mode, tool: &str, input: &Value, workspace: &Path) -> Verdict
                 grant: Some(format!("mcp:{tool}")),
             }
         }
-        // Unknown tools reach the executor, which answers them with an error result.
-        _ => Verdict::Allow,
+        // Known safe/internal built-in tools that never mutate external state without their own guards.
+        "delegate" | "command_output" | "stop_command" | "load_skill" | "update_todos" | "deliver_files"
+        | "list_mcp_resources" | "language_server" | "document_runtime" | "present_plan" | "ask_user" => Verdict::Allow,
+        // Fail closed on any unrecognized tool so newly added tools can never silently bypass approval.
+        _ if mode == Mode::Plan => Verdict::Refuse("Unknown tool is not allowed in plan mode."),
+        _ => {
+            let arguments: String = input.to_string().chars().take(600).collect();
+            Verdict::Ask {
+                reason: "unknown_tool",
+                detail: format!("{tool}  {arguments}"),
+                grant: None,
+            }
+        }
     }
 }
 
@@ -1312,6 +1323,65 @@ mod tests {
                 "{tool} must be refused in Plan mode"
             );
             assert_eq!(super::check(Mode::Edit, tool, &input, workspace), Verdict::Allow);
+        }
+    }
+
+    #[test]
+    fn unknown_tool_fails_closed_and_every_builtin_spec_has_explicit_policy() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path();
+        let input = json!({ "arg": "value" });
+
+        assert!(matches!(
+            super::check(Mode::Plan, "mystery_unregistered_tool", &input, workspace),
+            Verdict::Refuse(_)
+        ));
+        for mode in [Mode::Manual, Mode::Edit, Mode::Auto] {
+            assert!(
+                matches!(
+                    super::check(mode, "mystery_unregistered_tool", &input, workspace),
+                    Verdict::Ask {
+                        reason: "unknown_tool",
+                        grant: None,
+                        ..
+                    }
+                ),
+                "unknown tool must fail closed with Ask(unknown_tool, grant: None) in {mode:?}"
+            );
+        }
+
+        // Every built-in tool exposed by `tools::specs()` plus optional tools must be explicitly handled
+        // in `policy::check_in` and never fall through to `unknown_tool`.
+        let mut names: Vec<String> = crate::tools::specs()
+            .into_iter()
+            .filter_map(|v| v["name"].as_str().map(str::to_string))
+            .collect();
+        for extra in [
+            "web_search",
+            "generate_image",
+            "save_memory",
+            "delete_memory",
+            "delegate",
+            "team_message",
+            "list_mcp_resources",
+            "read_mcp_resource",
+            crate::tools::PRESENT_PLAN,
+            crate::tools::ASK_USER,
+        ] {
+            names.push(extra.to_string());
+        }
+        for name in names {
+            let verdict = super::check(Mode::Edit, &name, &json!({}), workspace);
+            assert!(
+                !matches!(
+                    verdict,
+                    Verdict::Ask {
+                        reason: "unknown_tool",
+                        ..
+                    }
+                ),
+                "built-in tool `{name}` fell through to unknown_tool catch-all in policy::check_in"
+            );
         }
     }
 }

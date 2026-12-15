@@ -478,26 +478,9 @@ pub fn remove(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Remove a folder and all in it, though some files in it are read-only.
+/// Remove a folder and all in it, though some files in it are read-only, without following symlinks.
 fn remove_tree(root: &Path) {
-    let mut walk = vec![root.to_path_buf()];
-    while let Some(directory) = walk.pop() {
-        for entry in std::fs::read_dir(&directory)
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-        {
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                walk.push(entry.path());
-            } else if let Ok(metadata) = entry.metadata() {
-                let mut permissions = metadata.permissions();
-                #[allow(clippy::permissions_set_readonly_false)]
-                permissions.set_readonly(false);
-                let _ = std::fs::set_permissions(entry.path(), permissions);
-            }
-        }
-    }
-    let _ = std::fs::remove_dir_all(root);
+    crate::gitfetch::remove_tree(root);
 }
 
 #[cfg(test)]

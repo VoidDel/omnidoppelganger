@@ -9,9 +9,7 @@
 //! home directory and in `.odg/skills` in the workspace; where both hold a
 //! skill of the same name, the workspace's is used.
 
-use std::path::{Component, Path, PathBuf};
-use std::process::Stdio;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
 
 use tokio_util::sync::CancellationToken;
 
@@ -37,6 +35,16 @@ pub const ERR_SKILL_PATH_ESCAPE: &str = "ERR_SKILL_PATH_ESCAPE";
 pub const ERR_SKILL_GIT_MISSING: &str = "ERR_SKILL_GIT_MISSING";
 pub const ERR_SKILL_CLONE_FAILED: &str = "ERR_SKILL_CLONE_FAILED";
 pub const ERR_SKILL_CLONE_TIMEOUT: &str = "ERR_SKILL_CLONE_TIMEOUT";
+pub const ERR_SKILL_SHA_MISMATCH: &str = "ERR_SKILL_SHA_MISMATCH";
+
+const SKILL_CLONE_CODES: crate::gitfetch::CloneErrorCodes = crate::gitfetch::CloneErrorCodes {
+    invalid_source: ERR_SKILL_INVALID_SOURCE,
+    git_missing: ERR_SKILL_GIT_MISSING,
+    clone_failed: ERR_SKILL_CLONE_FAILED,
+    clone_timeout: ERR_SKILL_CLONE_TIMEOUT,
+    sha_mismatch: ERR_SKILL_SHA_MISMATCH,
+    item_label: "skill",
+};
 
 fn coded(code: &str, message: impl std::fmt::Display) -> String {
     format!("[{code}] {message}")
@@ -555,116 +563,23 @@ pub fn install(source: &Path, into: &Path, replace: bool) -> Result<Skill, Strin
     })
 }
 
-/// Remove a folder and all in it, though some files in it are read-only, as
-/// Git leaves its objects on Windows, where that stops a plain removal.
 fn remove_tree(root: &Path) {
-    let mut walk = vec![root.to_path_buf()];
-    while let Some(directory) = walk.pop() {
-        for entry in std::fs::read_dir(&directory)
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-        {
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                walk.push(entry.path());
-            } else if let Ok(metadata) = entry.metadata() {
-                let mut permissions = metadata.permissions();
-                #[allow(clippy::permissions_set_readonly_false)]
-                permissions.set_readonly(false);
-                let _ = std::fs::set_permissions(entry.path(), permissions);
-            }
-        }
-    }
-    let _ = std::fs::remove_dir_all(root);
+    crate::gitfetch::remove_tree(root);
 }
 
 fn validate_relative_subpath(subpath: &str) -> Result<(), String> {
-    if subpath.contains('\0') {
-        return Err(coded(
-            ERR_SKILL_PATH_ESCAPE,
-            "Skill subpath contains invalid null byte.",
-        ));
-    }
-    for component in Path::new(subpath).components() {
-        match component {
-            Component::Normal(_) | Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(coded(
-                    ERR_SKILL_PATH_ESCAPE,
-                    format!("Skill path `{subpath}` must stay inside the source repository without `..`."),
-                ));
-            }
-        }
-    }
-    Ok(())
+    crate::gitfetch::validate_relative_subpath(subpath, ERR_SKILL_PATH_ESCAPE, "Skill")
 }
 
-/// Fetch a Git repository's latest commit into a folder of its own, for a skill to be installed from.
-async fn clone(url: &str, branch: Option<&str>, into: &Path, cancel: &CancellationToken) -> Result<(), String> {
-    if url.is_empty() || url.starts_with('-') || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(coded(
-            ERR_SKILL_INVALID_SOURCE,
-            format!("Refusing unsafe Git repository URL `{url}`."),
-        ));
-    }
-    if let Some(branch) = branch
-        && (branch.is_empty() || branch.starts_with('-') || branch.chars().any(|c| c.is_whitespace() || c.is_control()))
-    {
-        return Err(coded(
-            ERR_SKILL_INVALID_SOURCE,
-            format!("Refusing unsafe Git branch `{branch}`."),
-        ));
-    }
-    let mut command = tokio::process::Command::new("git");
-    command.args([
-        "-c",
-        "core.symlinks=false",
-        "-c",
-        "protocol.file.allow=never",
-        "-c",
-        "core.fsmonitor=false",
-        "clone",
-        "--depth",
-        "1",
-        "--quiet",
-    ]);
-    if let Some(branch) = branch {
-        command.args(["--branch", branch]);
-    }
-    // Nobody is at a terminal to give a password: a repository that wants one fails at once rather than waits.
-    command
-        .arg("--")
-        .arg(url)
-        .arg(into)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
-    let output = tokio::select! {
-        output = tokio::time::timeout(Duration::from_secs(180), command.output()) => output,
-        () = cancel.cancelled() => return Err("The download was cancelled.".to_string()),
-    };
-    match output {
-        Ok(Ok(output)) if output.status.success() => Ok(()),
-        Ok(Ok(output)) => Err(coded(
-            ERR_SKILL_CLONE_FAILED,
-            format!(
-                "`git clone {url}` failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
-        )),
-        Ok(Err(error)) => Err(coded(
-            ERR_SKILL_GIT_MISSING,
-            format!("Cannot run git ({error}): it must be installed to install a skill from a repository."),
-        )),
-        Err(_) => Err(coded(
-            ERR_SKILL_CLONE_TIMEOUT,
-            format!("`git clone {url}` took more than three minutes and was stopped."),
-        )),
-    }
+/// Fetch a Git repository's latest (or pinned) commit into a folder of its own, for a skill to be installed from.
+async fn clone_pinned(
+    url: &str,
+    branch: Option<&str>,
+    commit_sha: Option<&str>,
+    into: &Path,
+    cancel: &CancellationToken,
+) -> Result<String, String> {
+    crate::gitfetch::clone_repo_pinned(url, branch, commit_sha, into, cancel, &SKILL_CLONE_CODES).await
 }
 
 /// Install a skill into `into` from `source`: a Git address (see
@@ -675,6 +590,19 @@ pub async fn fetch(
     source: &str,
     local: PathBuf,
     within: Option<&str>,
+    into: &Path,
+    replace: bool,
+    cancel: &CancellationToken,
+) -> Result<Skill, String> {
+    fetch_pinned(source, local, within, None, into, replace, cancel).await
+}
+
+/// Same as [`fetch`], with optional Git commit SHA pinning (`commit_sha`) enforced via [`crate::gitfetch`].
+pub async fn fetch_pinned(
+    source: &str,
+    local: PathBuf,
+    within: Option<&str>,
+    commit_sha: Option<&str>,
     into: &Path,
     replace: bool,
     cancel: &CancellationToken,
@@ -690,7 +618,7 @@ pub async fn fetch(
             let temp_holder = crate::fsutil::create_private_subdir("skills")
                 .map_err(|error| format!("Cannot create private temporary directory for skill download: {error}"))?;
             let temporary = temp_holder.join("repo");
-            if let Err(error) = clone(&url, branch.as_deref(), &temporary, cancel).await {
+            if let Err(error) = clone_pinned(&url, branch.as_deref(), commit_sha, &temporary, cancel).await {
                 remove_tree(&temp_holder);
                 return Err(error);
             }
@@ -1051,16 +979,23 @@ mod tests {
             "{err_gh}"
         );
 
-        let err_clone = clone("--upload-pack=evil", None, &directory.path().join("clone_out"), &cancel)
-            .await
-            .unwrap_err();
+        let err_clone = clone_pinned(
+            "--upload-pack=evil",
+            None,
+            None,
+            &directory.path().join("clone_out"),
+            &cancel,
+        )
+        .await
+        .unwrap_err();
         assert!(
             err_clone.starts_with("[ERR_SKILL_INVALID_SOURCE]") && err_clone.contains("unsafe"),
             "{err_clone}"
         );
-        let err_branch = clone(
+        let err_branch = clone_pinned(
             "https://github.com/me/repo.git",
             Some("--upload-pack=evil"),
+            None,
             &directory.path().join("clone_out2"),
             &cancel,
         )

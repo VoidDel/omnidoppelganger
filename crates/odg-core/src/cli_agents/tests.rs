@@ -157,7 +157,7 @@ fn builds_codex_claude_cursor_grok_and_opencode_cli_arguments() {
             "--effort",
             "medium",
             "--permission-mode",
-            "manual",
+            "default",
             "--",
             "check"
         ]

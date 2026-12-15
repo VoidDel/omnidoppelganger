@@ -18,6 +18,7 @@ pub mod export;
 pub mod fsutil;
 pub mod gemini;
 pub mod git;
+pub mod gitfetch;
 pub mod grants;
 pub mod imagegen;
 pub mod jobs;
