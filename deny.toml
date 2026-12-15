@@ -1,5 +1,5 @@
 # cargo-deny supply-chain and vulnerability policy for OmniDoppelganger.
-# Executed in CI via: cargo deny check advisories bans sources
+# Executed in CI via: cargo deny check advisories bans licenses sources
 
 [graph]
 all-features = true
@@ -13,12 +13,41 @@ ignore = [
   { id = "RUSTSEC-2026-0543", reason = "chrono is required by calamine and odg-core timestamp formatting; unmaintained notice only, no security vulnerability" },
 ]
 
+[licenses]
+version = 2
+confidence-threshold = 0.8
+allow = [
+  "0BSD",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "CC0-1.0",
+  "CDLA-Permissive-2.0",
+  "ISC",
+  "MIT",
+  "MIT-0",
+  "MPL-2.0",
+  "OpenSSL",
+  "Unicode-3.0",
+  "Unicode-DFS-2016",
+  "Unlicense",
+  "Zlib",
+]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
 highlight = "all"
-deny = []
+deny = [
+  { name = "openssl", reason = "Use rustls instead of linking OpenSSL in Rust crates" },
+  { name = "openssl-sys", reason = "Use rustls instead of linking OpenSSL in Rust crates" },
+  { name = "native-tls", reason = "Use rustls for consistent cross-platform TLS" },
+  { name = "atty", reason = "Deprecated and unmaintained; use std::io::IsTerminal" },
+  { name = "serde_yaml", reason = "Deprecated and unmaintained" },
+]
 skip = []
 skip-tree = []
 

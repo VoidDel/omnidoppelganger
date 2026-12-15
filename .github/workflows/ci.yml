@@ -79,9 +79,9 @@ jobs:
       - name: Rust formatting check
         run: cargo fmt --all -- --check
       - name: Rust static checks
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Rust workspace tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
       - name: Run WebView2 E2E suite
         if: matrix.os == 'windows-latest'
         run: node e2e/run.mjs
@@ -107,8 +107,8 @@ jobs:
           node-version: 24
       - name: Audit production npm dependencies
         run: pnpm audit --prod --audit-level=high
-      - name: Audit Rust crates (advisories, bans, sources)
+      - name: Audit Rust crates (advisories, bans, licenses, sources)
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check
-          command-arguments: advisories bans sources
+          command-arguments: advisories bans licenses sources

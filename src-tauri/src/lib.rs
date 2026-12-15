@@ -258,7 +258,11 @@ pub fn run() {
                     {
                         ws.capture(&web_win, true);
                     }
-                    if !tray::is_quitting() && handle.state::<App>().0.settings.load().close_to_tray {
+                    if tray::should_hide_on_close(
+                        handle.state::<App>().0.settings.load().close_to_tray,
+                        tray::is_tray_available(),
+                        tray::is_quitting(),
+                    ) {
                         api.prevent_close();
                         let _ = window.hide();
                     }
@@ -275,8 +279,15 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|handle, event| match event {
-            tauri::RunEvent::ExitRequested { api, .. } => {
-                if !tray::is_quitting() && handle.state::<App>().0.settings.load().close_to_tray {
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
+                let has_main_window = handle.get_webview_window("main").is_some();
+                if tray::should_prevent_exit(
+                    handle.state::<App>().0.settings.load().close_to_tray,
+                    tray::is_tray_available(),
+                    tray::is_quitting(),
+                    has_main_window,
+                    code,
+                ) {
                     api.prevent_exit();
                 }
             }

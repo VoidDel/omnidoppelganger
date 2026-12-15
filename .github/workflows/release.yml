@@ -5,6 +5,11 @@ on:
     tags:
       - "v*.*.*"
   workflow_dispatch:
+    inputs:
+      allow_unsigned:
+        description: "Allow unsigned dry-run build (ignored for tag releases)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -61,7 +66,7 @@ jobs:
       - name: Rust formatting check
         run: cargo fmt --all -- --check
       - name: Rust static checks
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Rust workspace tests (locked)
         run: cargo test --workspace --locked
 
@@ -135,12 +140,20 @@ jobs:
         if: matrix.platform == 'macos-latest'
         shell: bash
         env:
+          REQUIRE_SIGNING: ${{ (startsWith(github.ref, 'refs/tags/v') || !inputs.allow_unsigned) && '1' || '0' }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
           if [ -n "${APPLE_CERTIFICATE}" ] && [ -n "${APPLE_SIGNING_IDENTITY}" ]; then
+            if [ "${REQUIRE_SIGNING}" = "1" ] && { [ -z "${APPLE_ID}" ] || [ -z "${APPLE_PASSWORD}" ] || [ -z "${APPLE_TEAM_ID}" ]; }; then
+              echo "ERROR: Release builds require APPLE_ID, APPLE_PASSWORD, and APPLE_TEAM_ID for macOS notarization." >&2
+              exit 1
+            fi
             KEYCHAIN_PATH="$RUNNER_TEMP/odg-signing.keychain-db"
             KEYCHAIN_PASS="$(uuidgen)"
             CERT_PATH="$RUNNER_TEMP/odg-cert.p12"
@@ -154,6 +167,9 @@ jobs:
             rm -f "$CERT_PATH"
             echo "APPLE_SIGNING_IDENTITY=${APPLE_SIGNING_IDENTITY}" >> "$GITHUB_ENV"
             echo "ODG_SIGNING_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          elif [ "${REQUIRE_SIGNING}" = "1" ]; then
+            echo "ERROR: Missing APPLE_CERTIFICATE or APPLE_SIGNING_IDENTITY; refusing to publish an unsigned macOS release." >&2
+            exit 1
           else
             echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
           fi
@@ -161,19 +177,29 @@ jobs:
         if: matrix.platform == 'windows-latest'
         shell: bash
         env:
+          REQUIRE_SIGNING: ${{ (startsWith(github.ref, 'refs/tags/v') || !inputs.allow_unsigned) && '1' || '0' }}
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           set -euo pipefail
           if [ -n "${WINDOWS_CERTIFICATE}" ]; then
+            if [ "${REQUIRE_SIGNING}" = "1" ] && [ -z "${WINDOWS_CERTIFICATE_PASSWORD}" ]; then
+              echo "ERROR: Missing WINDOWS_CERTIFICATE_PASSWORD for Windows Authenticode signing." >&2
+              exit 1
+            fi
             PFX_PATH="$RUNNER_TEMP/odg-windows-cert.pfx"
             echo "${WINDOWS_CERTIFICATE}" | base64 --decode > "$PFX_PATH"
             echo "ODG_WINDOWS_PFX=$PFX_PATH" >> "$GITHUB_ENV"
+          elif [ "${REQUIRE_SIGNING}" = "1" ]; then
+            echo "ERROR: Missing WINDOWS_CERTIFICATE; refusing to publish an unsigned Windows release." >&2
+            exit 1
           fi
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
       - name: Build Tauri desktop bundles
         shell: bash
         env:
+          REQUIRE_SIGNING: ${{ (startsWith(github.ref, 'refs/tags/v') || !inputs.allow_unsigned) && '1' || '0' }}
           APPIMAGE_EXTRACT_AND_RUN: "1"
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
@@ -189,6 +215,10 @@ jobs:
               export "$VAR=$CLEAN"
             fi
           done
+          if [ "${REQUIRE_SIGNING}" = "1" ] && [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "ERROR: Missing TAURI_SIGNING_PRIVATE_KEY; refusing to publish a release without updater signatures." >&2
+            exit 1
+          fi
           for VAR in APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD TAURI_UPDATER_PUBKEY; do
             if [ -z "${!VAR:-}" ]; then
               unset "$VAR"
@@ -437,18 +467,16 @@ jobs:
                 console.log("Generated Tauri Updater manifest release-assets/latest.json:", Object.keys(platforms));
               }
             }
-            if (process.env.HAS_UPDATER_KEY === "1") {
-              const latestPath = path.join(dir, "latest.json");
-              if (!fs.existsSync(latestPath)) {
-                console.error("ERROR: TAURI_SIGNING_PRIVATE_KEY is configured, but release-assets/latest.json was not generated");
+            const latestPath = path.join(dir, "latest.json");
+            if (!fs.existsSync(latestPath)) {
+              console.error("ERROR: Tagged releases require signed updater artifacts and release-assets/latest.json");
+              process.exit(1);
+            }
+            const parsed = JSON.parse(fs.readFileSync(latestPath, "utf8"));
+            for (const reqKey of ["darwin-aarch64", "linux-x86_64", "windows-x86_64"]) {
+              if (!parsed.platforms?.[reqKey]?.url || !parsed.platforms?.[reqKey]?.signature) {
+                console.error(`ERROR: latest.json is missing signed entry for ${reqKey}`);
                 process.exit(1);
-              }
-              const parsed = JSON.parse(fs.readFileSync(latestPath, "utf8"));
-              for (const reqKey of ["darwin-aarch64", "linux-x86_64", "windows-x86_64"]) {
-                if (!parsed.platforms?.[reqKey]?.url || !parsed.platforms?.[reqKey]?.signature) {
-                  console.error(`ERROR: latest.json is missing signed entry for ${reqKey}`);
-                  process.exit(1);
-                }
               }
             }
           '
@@ -461,7 +489,6 @@ jobs:
           echo "Generated SHA256SUMS.txt:"
           cat release-assets/SHA256SUMS.txt
       - name: Attest build provenance
-        continue-on-error: true
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: "release-assets/*"
