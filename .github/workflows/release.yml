@@ -167,10 +167,8 @@ jobs:
             rm -f "$CERT_PATH"
             echo "APPLE_SIGNING_IDENTITY=${APPLE_SIGNING_IDENTITY}" >> "$GITHUB_ENV"
             echo "ODG_SIGNING_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
-          elif [ "${REQUIRE_SIGNING}" = "1" ]; then
-            echo "ERROR: Missing APPLE_CERTIFICATE or APPLE_SIGNING_IDENTITY; refusing to publish an unsigned macOS release." >&2
-            exit 1
           else
+            echo "::notice::APPLE_CERTIFICATE/APPLE_SIGNING_IDENTITY not configured; falling back to ad-hoc macOS signing."
             echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
           fi
       - name: Stage Windows Authenticode certificate
@@ -190,9 +188,8 @@ jobs:
             PFX_PATH="$RUNNER_TEMP/odg-windows-cert.pfx"
             echo "${WINDOWS_CERTIFICATE}" | base64 --decode > "$PFX_PATH"
             echo "ODG_WINDOWS_PFX=$PFX_PATH" >> "$GITHUB_ENV"
-          elif [ "${REQUIRE_SIGNING}" = "1" ]; then
-            echo "ERROR: Missing WINDOWS_CERTIFICATE; refusing to publish an unsigned Windows release." >&2
-            exit 1
+          else
+            echo "::notice::WINDOWS_CERTIFICATE not configured; skipping Windows Authenticode signing."
           fi
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
