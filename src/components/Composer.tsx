@@ -276,6 +276,16 @@ export function Composer(props: ComposerProps) {
   const [atDismissed, setAtDismissed] = useState<string | null>(null);
   const atMenuList = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  // WKWebView can emit compositionend before the Enter that confirms an IME candidate. Keep the guard through
+  // that keydown; the timeout also releases it when a candidate was chosen with the pointer instead.
+  const imeComposing = useRef(false);
+  const imeReset = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (imeReset.current !== null) window.clearTimeout(imeReset.current);
+    },
+    [],
+  );
   const [height, setHeight] = useBoxHeight();
   const [dragging, setDragging] = useState(false);
   /** Where a drag of the box's top edge began: pointer Y, visible height, content floor, and saved height. */
@@ -1044,7 +1054,31 @@ export function Composer(props: ComposerProps) {
               setAtDismissed(null);
             }}
             onClick={(event) => setCaret(event.currentTarget.selectionStart ?? text.length)}
-            onKeyUp={(event) => setCaret(event.currentTarget.selectionStart ?? text.length)}
+            onCompositionStart={() => {
+              if (imeReset.current !== null) {
+                window.clearTimeout(imeReset.current);
+                imeReset.current = null;
+              }
+              imeComposing.current = true;
+            }}
+            onCompositionEnd={() => {
+              imeComposing.current = true;
+              if (imeReset.current !== null) window.clearTimeout(imeReset.current);
+              imeReset.current = window.setTimeout(() => {
+                imeComposing.current = false;
+                imeReset.current = null;
+              }, 0);
+            }}
+            onKeyUp={(event) => {
+              if (event.key === "Enter") {
+                imeComposing.current = false;
+                if (imeReset.current !== null) {
+                  window.clearTimeout(imeReset.current);
+                  imeReset.current = null;
+                }
+              }
+              setCaret(event.currentTarget.selectionStart ?? text.length);
+            }}
             // The button's menu belongs to the box while the box has the keyboard: pressed elsewhere, it is put away.
             onBlur={() => {
               setBrowsing(false);
@@ -1067,8 +1101,9 @@ export function Composer(props: ComposerProps) {
               }
             }}
             onKeyDown={(event) => {
+              const composing = imeComposing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
               // While the "/" menu is up, the arrows go through it, Tab completes, Enter takes, Escape puts it away.
-              if (menu.length > 0 && !event.nativeEvent.isComposing) {
+              if (menu.length > 0 && !composing) {
                 if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                   event.preventDefault();
                   setChosen((at) => (at + (event.key === "ArrowDown" ? 1 : menu.length - 1)) % menu.length);
@@ -1093,7 +1128,7 @@ export function Composer(props: ComposerProps) {
                 }
               }
               // While the "@" file menu is up, arrows navigate, Tab / Enter accepts, Escape dismisses.
-              if (atActive && menu.length === 0 && !event.nativeEvent.isComposing) {
+              if (atActive && menu.length === 0 && !composing) {
                 if (atItems.length > 0 && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
                   event.preventDefault();
                   setAtChosen((at) => (at + (event.key === "ArrowDown" ? 1 : atItems.length - 1)) % atItems.length);
@@ -1111,7 +1146,7 @@ export function Composer(props: ComposerProps) {
                 }
               }
               // Enter sends; Shift+Enter breaks the line. Enter that confirms an input-method candidate does neither.
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              if (event.key === "Enter" && !event.shiftKey && !composing) {
                 event.preventDefault();
                 if (inlineRaw !== null) {
                   runInline(inlineRaw);

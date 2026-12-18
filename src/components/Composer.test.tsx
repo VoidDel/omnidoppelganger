@@ -76,6 +76,23 @@ describe("Composer component (P1-15 & P2-12)", () => {
     expect((input as HTMLTextAreaElement).value).toBe("");
   });
 
+  it("does not send when Enter confirms an IME candidate on macOS", () => {
+    const { props } = renderComposer();
+    const input = screen.getByRole("textbox");
+
+    fireEvent.compositionStart(input);
+    fireEvent.change(input, { target: { value: "你好" } });
+    // WKWebView may end composition before delivering the Enter that confirmed the candidate.
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter", keyCode: 13, which: 13, isComposing: false });
+
+    expect(props.onSend).not.toHaveBeenCalled();
+
+    fireEvent.keyUp(input, { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+    expect(props.onSend).toHaveBeenCalledWith("你好", [], []);
+  });
+
   it("autocompletes @file mentions from workspace search and attaches the selected file", async () => {
     const user = userEvent.setup();
     const searchSpy = vi.spyOn(api, "searchWorkspaceFiles").mockResolvedValue([
