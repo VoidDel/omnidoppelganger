@@ -36,7 +36,7 @@ pub(crate) const READ_FILE_BYTES: u64 = 10 * 1024 * 1024;
 pub(super) const LINE_CHARS: usize = 2000;
 /// Every result is replayed in every later request of the session, so one
 /// read must stay far below the context window.
-pub(super) const READ_OUTPUT_CHARS: usize = 100_000;
+pub(super) const READ_OUTPUT_CHARS: usize = 40_000;
 
 pub struct ToolContext {
     /// Directory relative paths resolve against and commands run in.

@@ -1336,9 +1336,9 @@ pub(super) async fn search(input: &Value, context: &ToolContext) -> Result<ToolO
 
 const BATCH_MAX_QUERIES: usize = 16;
 const BATCH_DEFAULT_ITEM_CHARS: usize = 4_000;
-const BATCH_MAX_ITEM_CHARS: usize = 20_000;
-const BATCH_DEFAULT_TOTAL_CHARS: usize = 32_000;
-const BATCH_MAX_TOTAL_CHARS: usize = 80_000;
+const BATCH_MAX_ITEM_CHARS: usize = 12_000;
+const BATCH_DEFAULT_TOTAL_CHARS: usize = 24_000;
+const BATCH_MAX_TOTAL_CHARS: usize = 48_000;
 
 pub(super) async fn batch_inspect(input: &Value, context: &ToolContext) -> Result<ToolOutput, ToolOutput> {
     let queries = input["queries"]

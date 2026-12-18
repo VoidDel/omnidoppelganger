@@ -70,12 +70,12 @@ pub fn specs() -> Vec<Value> {
                                 "case_insensitive": { "type": "boolean", "description": "For `search`: ignore letter case." },
                                 "context": { "type": "integer", "description": "For `search`: context lines around matches (0-10)." },
                                 "files_only": { "type": "boolean", "description": "For `search`: return matching file paths only." },
-                                "max_chars": { "type": "integer", "description": "Maximum characters kept from this query's output (default 4000, max 20000)." }
+                                "max_chars": { "type": "integer", "description": "Maximum characters kept from this query's output (default 4000, max 12000)." }
                             },
                             "required": ["kind"]
                         }
                     },
-                    "max_total_chars": { "type": "integer", "description": "Maximum characters across the whole digest (default 32000, max 80000)." }
+                    "max_total_chars": { "type": "integer", "description": "Maximum characters across the whole digest (default 24000, max 48000)." }
                 },
                 "required": ["queries"]
             }

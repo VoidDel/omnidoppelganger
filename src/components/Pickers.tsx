@@ -257,9 +257,16 @@ export function ModelList({
 }: ModelListProps) {
   const { t } = useI18n();
   const [showing, setShowing] = useState(providerId);
-  const [asked, setAsked] = useState<{ state: "asking" | "told" | "failed"; models: ListedModel[]; why?: string }>(() => {
+  const [asked, setAsked] = useState<{
+    provider: string;
+    state: "asking" | "told" | "failed";
+    models: ListedModel[];
+    why?: string;
+  }>(() => {
     const cached = modelListCache.get(providerId);
-    return cached ? { state: "told", models: cached } : { state: "asking", models: [] };
+    return cached
+      ? { provider: providerId, state: "told", models: cached }
+      : { provider: providerId, state: "asking", models: [] };
   });
   const [refreshTick, setRefreshTick] = useState(0);
   const [filter, setFilter] = useState("");
@@ -279,18 +286,22 @@ export function ModelList({
     forceRefresh.current = false;
     const cached = modelListCache.get(showing);
     if (cached && !force) {
-      setAsked({ state: "told", models: cached });
+      setAsked({ provider: showing, state: "told", models: cached });
       return;
     }
-    setAsked((prev) => ({ state: "asking", models: cached ?? prev.models }));
+    setAsked((prev) => ({
+      provider: showing,
+      state: "asking",
+      models: cached ?? (prev.provider === showing ? prev.models : []),
+    }));
     listModels(showing).then(
       (rawModels) => {
         const normalized = rawModels.map(normalizeListedModel);
         saveModelListCache(showing, normalized);
-        if (current) setAsked({ state: "told", models: normalized });
+        if (current) setAsked({ provider: showing, state: "told", models: normalized });
       },
       (error) => {
-        if (current) setAsked({ state: "failed", models: cached ?? [], why: String(error) });
+        if (current) setAsked({ provider: showing, state: "failed", models: cached ?? [], why: String(error) });
       },
     );
     return () => {
@@ -305,7 +316,7 @@ export function ModelList({
   const home = showing === providerId;
   const fellBack = useRef<string | null>(null);
   useEffect(() => {
-    if (!home || !onAutoFallback || asked.state !== "told" || asked.models.length === 0) return;
+    if (!home || !onAutoFallback || asked.provider !== providerId || asked.state !== "told" || asked.models.length === 0) return;
     if (model === "auto" || asked.models.some((item) => item.id === model)) return;
     const key = `${providerId}:${model}`;
     if (fellBack.current === key) return;
@@ -313,7 +324,10 @@ export function ModelList({
     onAutoFallback(providerId, asked.models[0].id);
   }, [home, onAutoFallback, asked, providerId, model]);
   const builtinFallback: ListedModel[] = (provider?.models ?? []).map(normalizeListedModel);
-  const known = asked.models.length > 0 ? asked.models : asked.state === "failed" ? builtinFallback : [];
+  const askedForShowing =
+    asked.provider === showing ? asked : { provider: showing, state: "asking" as const, models: [] as ListedModel[] };
+  const known =
+    askedForShowing.models.length > 0 ? askedForShowing.models : askedForShowing.state === "failed" ? builtinFallback : [];
   const supportsAuto = ["anthropic", "gemini", "openai", "deepseek", "moonshot", "zhipu", "openrouter"].includes(provider?.kind ?? showing);
   const withAuto: ListedModel[] =
     supportsAuto && !known.some((item) => item.id === "auto")
@@ -366,20 +380,20 @@ export function ModelList({
           <Info>换了之后，这个分身接下来的话由新心法来答，前情照旧带着。列表会缓存，点右侧刷新按钮可重新向宗门拉取。</Info>
         </span>
         <span className="menu-head-right">
-          <span>{asked.state === "asking" ? "查询中…" : asked.state === "told" ? `共 ${tiered.length} 门` : "内置列表"}</span>
+          <span>{askedForShowing.state === "asking" ? "查询中…" : askedForShowing.state === "told" ? `共 ${tiered.length} 门` : "内置列表"}</span>
           <button
             type="button"
-            className={`quota-refresh-btn ${asked.state === "asking" ? "spinning" : ""}`}
-            disabled={asked.state === "asking"}
-            title={asked.state === "asking" ? "正在拉取模型列表…" : "刷新模型列表"}
-            aria-label={asked.state === "asking" ? "正在拉取模型列表…" : "刷新模型列表"}
+            className={`quota-refresh-btn ${askedForShowing.state === "asking" ? "spinning" : ""}`}
+            disabled={askedForShowing.state === "asking"}
+            title={askedForShowing.state === "asking" ? "正在拉取模型列表…" : "刷新模型列表"}
+            aria-label={askedForShowing.state === "asking" ? "正在拉取模型列表…" : "刷新模型列表"}
             onClick={triggerRefresh}
           >
             <Icon name="arrow-clockwise" size={13} />
           </button>
         </span>
       </div>
-      {asked.state === "failed" && <p className="menu-note">{asked.why}</p>}
+      {askedForShowing.state === "failed" && <p className="menu-note">{askedForShowing.why}</p>}
       {hasTierChoice && (
         <div className="model-tier-tabs" role="tablist" aria-label="OpenCode 模型分层">
           <button type="button" role="tab" className="model-tier-pill" aria-selected={activeTier === "free"} onClick={() => pickOpenCodeTier("free")}>
@@ -430,7 +444,7 @@ export function ModelList({
             </button>
           );
         })}
-        {shown.length === 0 && <p className="menu-note">{asked.state === "asking" ? "正在问…" : "没有对得上的。"}</p>}
+        {shown.length === 0 && <p className="menu-note">{askedForShowing.state === "asking" ? "正在问…" : "没有对得上的。"}</p>}
       </div>
       {!home && <p className="menu-note">换到 {name(showing)} 之后，前情照旧带着；只是前面那家的推演过程不带过去，别家读不了它。</p>}
     </>

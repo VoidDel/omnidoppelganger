@@ -9,14 +9,58 @@
 //!
 //! Only those tools are covered: what a command changed is not known here.
 
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+
+use flate2::Compression;
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
 
 use crate::events::{Envelope, Event};
 use crate::fsutil::{ensure_private_dir, write_atomically, write_private_atomically};
 
 /// The largest deliverable snapshotted for version history (50 MB, matching attached documents).
 pub const ARTIFACT_SNAPSHOT_BYTES: u64 = 50 * 1024 * 1024;
+
+/// Magic header for zlib-compressed snapshots; legacy snapshots without this prefix are read raw.
+const COMPRESSED_MAGIC: &[u8; 8] = b"ODGSNAP1";
+/// Minimum raw payload size to attempt compression (unless the payload starts with `COMPRESSED_MAGIC`).
+const COMPRESS_MIN_BYTES: usize = 512;
+
+fn encode_snapshot(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    let must_wrap = bytes.starts_with(COMPRESSED_MAGIC);
+    if !must_wrap && bytes.len() < COMPRESS_MIN_BYTES {
+        return Ok(bytes.to_vec());
+    }
+    let mut encoded = Vec::with_capacity(COMPRESSED_MAGIC.len() + bytes.len() / 2);
+    encoded.extend_from_slice(COMPRESSED_MAGIC);
+    {
+        let mut encoder = ZlibEncoder::new(&mut encoded, Compression::fast());
+        encoder.write_all(bytes)?;
+        encoder.finish()?;
+    }
+    if must_wrap || encoded.len() < bytes.len() {
+        Ok(encoded)
+    } else {
+        Ok(bytes.to_vec())
+    }
+}
+
+fn decode_snapshot(raw: Vec<u8>) -> io::Result<Vec<u8>> {
+    let Some(payload) = raw.strip_prefix(COMPRESSED_MAGIC) else {
+        return Ok(raw);
+    };
+    let mut decoder = ZlibDecoder::new(payload).take(ARTIFACT_SNAPSHOT_BYTES + 1);
+    let mut out = Vec::new();
+    decoder.read_to_end(&mut out)?;
+    if out.len() as u64 > ARTIFACT_SNAPSHOT_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "compressed snapshot exceeds maximum allowed size",
+        ));
+    }
+    Ok(out)
+}
 
 /// Tells two versions of a file apart: its length and a 64-bit FNV-1a hash.
 /// It is for noticing a change, not for security.
@@ -44,10 +88,14 @@ pub fn save(directory: &Path, bytes: &[u8]) -> io::Result<String> {
         };
         let path = directory.join(&name);
         match std::fs::read(&path) {
-            Ok(existing) if existing == bytes => return Ok(name),
-            Ok(_) => {}
+            Ok(existing) => {
+                if decode_snapshot(existing).is_ok_and(|decoded| decoded == bytes) {
+                    return Ok(name);
+                }
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                write_private_atomically(&path, bytes)?;
+                let stored = encode_snapshot(bytes)?;
+                write_private_atomically(&path, &stored)?;
                 return Ok(name);
             }
             Err(error) => return Err(error),
@@ -81,7 +129,8 @@ pub fn read_snapshot(directory: &Path, name: &str) -> io::Result<Vec<u8>> {
     if !valid_snapshot_name(name) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid snapshot name"));
     }
-    std::fs::read(directory.join(name))
+    let raw = std::fs::read(directory.join(name))?;
+    decode_snapshot(raw)
 }
 
 /// What undoing does to one file.
@@ -332,5 +381,37 @@ mod tests {
             assert!(!symlink_parent_target.exists());
             assert_eq!(std::fs::read(&symlink_self).unwrap(), b"edited\n");
         }
+    }
+
+    #[test]
+    fn snapshots_compress_large_text_transparently_and_remain_backwards_compatible() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = "fn motor_control_loop(speed: f32) -> f32 { speed.clamp(0.0, 2000.0) }\n".repeat(200);
+        let raw_bytes = source.as_bytes();
+
+        let name = save(dir.path(), raw_bytes).unwrap();
+        // Deduplication still hits on identical content when stored compressed.
+        assert_eq!(save(dir.path(), raw_bytes).unwrap(), name);
+
+        let on_disk = std::fs::read(dir.path().join(&name)).unwrap();
+        assert!(on_disk.starts_with(COMPRESSED_MAGIC));
+        assert!(
+            on_disk.len() * 4 < raw_bytes.len(),
+            "expected >4x compression on repetitive source, got {} vs {}",
+            on_disk.len(),
+            raw_bytes.len()
+        );
+        assert_eq!(read_snapshot(dir.path(), &name).unwrap(), raw_bytes);
+
+        // Legacy uncompressed snapshots on disk remain readable without migration.
+        let legacy_bytes = b"legacy uncompressed snapshot content\n".repeat(30);
+        let legacy_name = fingerprint(&legacy_bytes);
+        std::fs::write(dir.path().join(&legacy_name), &legacy_bytes).unwrap();
+        assert_eq!(read_snapshot(dir.path(), &legacy_name).unwrap(), legacy_bytes);
+
+        // Raw payloads that happen to start with the magic header still round-trip losslessly.
+        let tricky = b"ODGSNAP1-literal-user-file";
+        let tricky_name = save(dir.path(), tricky).unwrap();
+        assert_eq!(read_snapshot(dir.path(), &tricky_name).unwrap(), tricky);
     }
 }
