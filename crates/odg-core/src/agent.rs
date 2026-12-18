@@ -105,6 +105,8 @@ pub struct Services {
     pub painter: Option<crate::imagegen::ImageSource>,
     /// The language servers `code_nav` asks, shared by every session. `None` means code is not navigated.
     pub lsp: Option<Arc<crate::lsp::LspHub>>,
+    /// Per-model usage & cooldown store; `None` disables usage recording (e.g. in isolated tests).
+    pub model_usage: Option<crate::model_usage::ModelUsageStore>,
 }
 
 struct State {
@@ -368,6 +370,7 @@ impl<L: Llm> Session<L> {
             runtime: documents,
             painter,
             lsp,
+            model_usage: _,
         } = services.clone();
         let chatting = chat.is_some_and(|folder| same_folder(&folder, &workspace));
         Ok(Self {
@@ -1103,14 +1106,9 @@ impl<L: Llm> Inner<L> {
 
     /// Append to the log and tell the client. A log that cannot be written ends the turn.
     fn append(&self, event: Event) -> Result<(), String> {
-        #[cfg(not(test))]
-        record_session_event_model_usage(
-            crate::model_usage::ModelUsageStore::global(),
-            Some(&self.id),
-            &self.provider(),
-            &self.model(),
-            &event,
-        );
+        if let Some(usage_store) = self.services.model_usage.as_ref() {
+            record_session_event_model_usage(usage_store, Some(&self.id), &self.provider(), &self.model(), &event);
+        }
         let envelope = self
             .log
             .lock_unpoisoned()
@@ -2434,6 +2432,7 @@ mod session_file_ownership_tests {
             runtime: None,
             painter: None,
             lsp: None,
+            model_usage: None,
         };
         let session = Session::new(
             log,

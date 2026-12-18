@@ -2170,6 +2170,125 @@ async fn non_utf8_stdout_and_idle_timeout_are_handled_gracefully() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn run_turn_extends_idle_timeout_while_tool_runs_and_records_timeout_tool_result() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Mutex;
+
+    struct VecSink(Mutex<Vec<Event>>);
+    impl Sink for VecSink {
+        fn log(&self, event: Event) -> Result<(), String> {
+            self.0.lock().unwrap().push(event);
+            Ok(())
+        }
+        fn stream(&self, _delta: StreamDelta) {}
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    // 1) A tool running longer than `idle_timeout` (400ms) but shorter than `3 * idle_timeout` (1200ms) completes cleanly.
+    let slow_tool_bin = tmp.path().join("slow-tool-codex.sh");
+    let slow_tool_script = "#!/bin/sh\n\
+        printf '{\"type\":\"thread.started\",\"thread_id\":\"t-slow\"}\\n'\n\
+        printf '{\"type\":\"item.started\",\"item\":{\"id\":\"cmd1\",\"type\":\"command_execution\",\"command\":\"gh run watch\"}}\\n'\n\
+        sleep 0.65\n\
+        printf '{\"type\":\"item.completed\",\"item\":{\"id\":\"cmd1\",\"type\":\"command_execution\",\"command\":\"gh run watch\",\"aggregated_output\":\"ok\",\"exit_code\":0}}\\n'\n\
+        printf '{\"type\":\"item.completed\",\"item\":{\"id\":\"m1\",\"type\":\"agent_message\",\"text\":\"all green\"}}\\n'\n\
+        printf '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":10,\"cached_input_tokens\":0,\"output_tokens\":2}}\\n'\n";
+    std::fs::write(&slow_tool_bin, slow_tool_script).unwrap();
+    std::fs::set_permissions(&slow_tool_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let sink = VecSink(Mutex::new(Vec::new()));
+    let cancel = CancellationToken::new();
+    let slow_params = TurnParams {
+        kind: CliKind::Codex,
+        workspace: &ws,
+        snapshots: None,
+        turn: 1,
+        prompt: "watch".into(),
+        conversation_id: None,
+        model: "gpt-5.4".into(),
+        effort: "high".into(),
+        mode: Mode::Plan,
+        sandboxed: false,
+        read_only: true,
+        workspace_trusted: true,
+        extra_dirs: Vec::new(),
+        image_paths: Vec::new(),
+        mcp_servers: BTreeMap::new(),
+        prior_session_tokens: Tokens::default(),
+    };
+    let outcome = run_turn_with_limits(
+        slow_params,
+        Some(&slow_tool_bin),
+        Duration::from_millis(400),
+        MAX_CLI_LINE_BYTES,
+        &sink,
+        &cancel,
+    )
+    .await
+    .expect("in-flight tool should get extended idle timeout");
+    assert_eq!(outcome.reason, "completed");
+
+    // 2) A tool hanging past `3 * idle_timeout` (1050ms) times out and closes the dangling tool_use with an accurate error.
+    let hung_tool_bin = tmp.path().join("hung-tool-codex.sh");
+    let hung_tool_script = "#!/bin/sh\n\
+        printf '{\"type\":\"thread.started\",\"thread_id\":\"t-hung\"}\\n'\n\
+        printf '{\"type\":\"item.started\",\"item\":{\"id\":\"cmd2\",\"type\":\"command_execution\",\"command\":\"gh run watch\"}}\\n'\n\
+        sleep 5\n";
+    std::fs::write(&hung_tool_bin, hung_tool_script).unwrap();
+    std::fs::set_permissions(&hung_tool_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let hung_sink = VecSink(Mutex::new(Vec::new()));
+    let hung_params = TurnParams {
+        kind: CliKind::Codex,
+        workspace: &ws,
+        snapshots: None,
+        turn: 2,
+        prompt: "watch".into(),
+        conversation_id: None,
+        model: "gpt-5.4".into(),
+        effort: "high".into(),
+        mode: Mode::Plan,
+        sandboxed: false,
+        read_only: true,
+        workspace_trusted: true,
+        extra_dirs: Vec::new(),
+        image_paths: Vec::new(),
+        mcp_servers: BTreeMap::new(),
+        prior_session_tokens: Tokens::default(),
+    };
+    let err = run_turn_with_limits(
+        hung_params,
+        Some(&hung_tool_bin),
+        Duration::from_millis(350),
+        MAX_CLI_LINE_BYTES,
+        &hung_sink,
+        &cancel,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("工具执行输出超时"), "unexpected error: {err}");
+
+    let events = hung_sink.0.lock().unwrap().clone();
+    let tool_result = events.iter().find_map(|ev| match ev {
+        Event::ToolResult {
+            tool,
+            content,
+            is_error,
+            ..
+        } => Some((tool.clone(), content.clone(), *is_error)),
+        _ => None,
+    });
+    let (tool, content, is_error) = tool_result.expect("timeout must close in-flight tool_use with ToolResult");
+    assert_eq!(tool, "run_command");
+    assert!(is_error);
+    assert!(content.contains("工具执行输出超时"), "unexpected tool error: {content}");
+}
+
 #[test]
 fn external_artifacts_only_admits_verified_images_under_allowed_temp_roots() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2428,4 +2547,122 @@ fn antigravity_resumed_turn_subtracts_prior_session_tokens_and_flags_soft_denied
             output: 14_749,
         })
     );
+}
+
+#[test]
+fn antigravity_remainder_drops_cumulative_raw_usage_and_preserves_context_estimate() {
+    use std::sync::Mutex;
+
+    struct VecSink(Mutex<Vec<Event>>);
+    impl Sink for VecSink {
+        fn log(&self, event: Event) -> Result<(), String> {
+            self.0.lock().unwrap().push(event);
+            Ok(())
+        }
+        fn stream(&self, _delta: StreamDelta) {}
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("project");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    // Simulate a resumed `agy` turn where internal compaction consumed extra unemitted tokens
+    // so `Result` reports a conversation-wide total larger than `prior + accounted`.
+    let params = TurnParams {
+        kind: CliKind::Antigravity,
+        workspace: &ws,
+        snapshots: None,
+        turn: 21,
+        prompt: "verify".into(),
+        conversation_id: Some("agy-conv-21".into()),
+        model: "gemini-4-neon".into(),
+        effort: "high".into(),
+        mode: Mode::Bypass,
+        sandboxed: false,
+        read_only: false,
+        workspace_trusted: true,
+        extra_dirs: Vec::new(),
+        image_paths: Vec::new(),
+        mcp_servers: BTreeMap::new(),
+        prior_session_tokens: Tokens {
+            input: 38_987_621,
+            cached: 37_928_744,
+            cache_write: 0,
+            output: 188_556,
+        },
+    };
+    let sink = VecSink(Mutex::new(Vec::new()));
+    let mut rec = TurnRecorder::new(&params, &sink);
+    rec.handle_event(CliEvent::AgentText {
+        conversation_id: Some("agy-conv-21".into()),
+        delta: "ALL HOST ASSERTIONS PASSED".into(),
+        done: true,
+        usage: json!({ "input_tokens": 2_204, "cache_read_tokens": 128_991, "output_tokens": 1_676 }),
+        tokens: Some(Tokens {
+            input: 131_195,
+            cached: 128_991,
+            cache_write: 0,
+            output: 1_676,
+        }),
+    })
+    .unwrap();
+    rec.handle_event(CliEvent::Result {
+        conversation_id: Some("agy-conv-21".into()),
+        success: true,
+        response: "ALL HOST ASSERTIONS PASSED".into(),
+        error: None,
+        usage: json!({
+            "input_tokens": 1_070_301,
+            "cache_read_tokens": 38_567_271,
+            "output_tokens": 196_311,
+        }),
+        tokens: Some(Tokens {
+            input: 39_637_572,
+            cached: 38_567_271,
+            cache_write: 0,
+            output: 196_311,
+        }),
+    })
+    .unwrap();
+    rec.finish().unwrap();
+
+    let logged = sink.0.lock().unwrap();
+    let assistant_msgs: Vec<_> = logged
+        .iter()
+        .filter_map(|ev| match ev {
+            Event::AssistantMessage {
+                content, usage, tokens, ..
+            } => Some((content.clone(), usage.clone(), *tokens)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(assistant_msgs.len(), 2);
+    // The trailing remainder message must NOT carry the raw 38M conversation-wide `usage` payload.
+    assert!(assistant_msgs[1].0.is_empty());
+    assert_eq!(assistant_msgs[1].1, Value::Null);
+    assert_eq!(
+        assistant_msgs[1].2,
+        Some(Tokens {
+            input: 518_756,
+            cached: 509_536,
+            cache_write: 0,
+            output: 6_079,
+        })
+    );
+
+    // `context_estimate` must keep the real latest step's context size (131_195 + 1_676),
+    // not jump to the unemitted remainder (518_756 + 6_079).
+    let mut envelopes = vec![crate::events::Envelope {
+        seq: 1,
+        ts: "2026-12-16T09:52:00Z".into(),
+        event: Event::TurnStart { turn: 21 },
+    }];
+    for (idx, ev) in logged.iter().cloned().enumerate() {
+        envelopes.push(crate::events::Envelope {
+            seq: (idx + 2) as u64,
+            ts: "2026-12-16T09:52:58Z".into(),
+            event: ev,
+        });
+    }
+    assert_eq!(crate::session::context_estimate(&envelopes), 131_195 + 1_676);
 }

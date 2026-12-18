@@ -288,15 +288,16 @@ impl StoreInner {
     }
 }
 
-/// Thread-safe store of per-model token usage, append-only cost ledger, and cooldown timers.
-pub struct ModelUsageStore {
-    inner: Arc<StoreInner>,
-}
-
-impl Drop for ModelUsageStore {
+impl Drop for StoreInner {
     fn drop(&mut self) {
         self.flush_sync();
     }
+}
+
+/// Thread-safe store of per-model token usage, append-only cost ledger, and cooldown timers.
+#[derive(Clone)]
+pub struct ModelUsageStore {
+    inner: Arc<StoreInner>,
 }
 
 impl ModelUsageStore {

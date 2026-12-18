@@ -448,6 +448,7 @@ impl<L: Llm + 'static> AppCore<L> {
             runtime: Some(self.runtime_dir()),
             painter: Some(Arc::new(move || painting.painter())),
             lsp: Some(self.lsp.clone()),
+            model_usage: Some((*self.model_usage).clone()),
         };
         let session = Session::new(
             log,

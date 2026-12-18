@@ -157,6 +157,7 @@ impl EvalHarness {
             runtime: None,
             painter: None,
             lsp: None,
+            model_usage: None,
         };
         let session = Session::new(
             log,
@@ -916,6 +917,7 @@ async fn session_sandbox_protects_worktree_origin_git_hooks_and_config() {
         runtime: None,
         painter: None,
         lsp: None,
+        model_usage: None,
     };
     let session = Session::new(
         log,
@@ -1045,6 +1047,7 @@ async fn untrusted_session_detects_all_cli_configs_and_fails_closed_for_external
         runtime: None,
         painter: None,
         lsp: None,
+        model_usage: None,
     };
     let session = Session::new(
         log,
@@ -1206,4 +1209,56 @@ fn append_records_auxiliary_token_usage_clears_auto_cooldown_and_undo_guards_wor
     assert_eq!(haiku.requests, 1);
     assert_eq!(haiku.input_tokens, 80);
     assert_eq!(haiku.output_tokens, 10);
+}
+
+#[tokio::test]
+async fn eval_session_records_usage_into_injected_store_only() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let usage_path = home.path().join("model-usage.json");
+    let usage_store = odg_core::model_usage::ModelUsageStore::at(&usage_path);
+
+    let store = SessionStore::new(home.path().join("sessions"));
+    let log = store
+        .create(workspace.path(), "anthropic", "claude-sonnet-5-5")
+        .unwrap();
+    let llm = EvalLlm::new(vec![turn_text("done", 200, 40)]);
+    let (tx, _rx) = unbounded_channel();
+    let tuning = Arc::new(|_: &str, _: &str| Tuning {
+        effort: "high".into(),
+        context_limit: u64::MAX,
+        context_window: u64::MAX,
+        guardian: None,
+        approval_wait: None,
+    });
+    let services = Services {
+        grants: Arc::new(GrantStore::new(home.path().join("grants.json"))),
+        mcp: None,
+        skills: None,
+        search: None,
+        sandbox: None,
+        chat: None,
+        runtime: None,
+        painter: None,
+        lsp: None,
+        model_usage: Some(usage_store.clone()),
+    };
+    let session = Session::new(log, llm, tuning, services, tx, tokio::runtime::Handle::current()).unwrap();
+    session.send("hello".into());
+    session.wait_idle().await;
+
+    let entries = usage_store.list();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].provider, "anthropic");
+    assert_eq!(entries[0].model, "claude-sonnet-5-5");
+    assert_eq!(entries[0].requests, 1);
+    assert_eq!(entries[0].input_tokens, 200);
+    assert_eq!(entries[0].output_tokens, 40);
+
+    // Dropping both handles flushes to the isolated file without touching ~/.odg.
+    drop(session);
+    drop(usage_store);
+    let reopened = odg_core::model_usage::ModelUsageStore::at(&usage_path);
+    assert_eq!(reopened.list().len(), 1);
+    assert_eq!(reopened.list()[0].requests, 1);
 }

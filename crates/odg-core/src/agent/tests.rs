@@ -145,6 +145,7 @@ fn fixture_with_worktree(llm: Arc<ScriptedLlm>, schedule: Option<&str>, sandbox:
         runtime: None,
         painter: None,
         lsp: None,
+        model_usage: None,
     };
     let session = Session::new(
         log,
@@ -778,6 +779,7 @@ async fn a_command_allowed_for_good_never_asks_again_in_that_workspace() {
         runtime: None,
         painter: None,
         lsp: None,
+        model_usage: None,
     };
     let later = Session::new(
         log,
@@ -1270,6 +1272,7 @@ async fn an_mcp_servers_tools_join_the_request_and_ask_before_each_call() {
         runtime: None,
         painter: None,
         lsp: None,
+        model_usage: None,
     };
     let session = Session::new(
         log,
@@ -1382,6 +1385,7 @@ async fn auto_mode_allows_added_mcp_tools_and_resources_while_asking_for_add_mcp
         runtime: None,
         painter: None,
         lsp: None,
+        model_usage: None,
     };
     let session = Session::new(
         log,
@@ -2686,6 +2690,7 @@ async fn a_side_conversation_is_read_only_and_briefed_on_the_main_session_before
         runtime: None,
         painter: None,
         lsp: None,
+        model_usage: None,
     };
     let session = Session::new(
         log,
@@ -2808,6 +2813,7 @@ async fn chat_session_trims_project_only_tools_and_prompt_references() {
         runtime: None,
         painter: None,
         lsp: None,
+        model_usage: None,
     };
     let session = Session::new(
         log,
@@ -2910,6 +2916,7 @@ async fn read_only_subagent_omits_write_tools_and_refuses_mutations_even_in_bypa
         runtime: None,
         painter: None,
         lsp: None,
+        model_usage: None,
     };
     let session = Session::new(
         log,
@@ -3114,6 +3121,7 @@ async fn deliverable_versions_are_snapshotted_restored_with_backup_and_saved_as_
         runtime: None,
         painter: None,
         lsp: None,
+        model_usage: None,
     };
     let forked = Session::new(
         forked_log,
@@ -3180,6 +3188,7 @@ async fn turn_status_guard_recovers_idle_status_and_unpoisoned_locks_after_panic
         runtime: None,
         painter: None,
         lsp: None,
+        model_usage: None,
     };
     let session = Session::new(
         log,
@@ -3340,6 +3349,7 @@ async fn disabled_search_withholds_web_search_even_on_anthropic() {
         runtime: None,
         painter: None,
         lsp: None,
+        model_usage: None,
     };
     let session = Session::new(
         log,
@@ -3398,6 +3408,7 @@ async fn auto_title_uses_configured_route_model_instead_of_stripped_served_model
         runtime: None,
         painter: None,
         lsp: None,
+        model_usage: None,
     };
     let session = Session::new(
         log,
@@ -3567,6 +3578,7 @@ async fn zhipu_search_quota_1113_falls_back_to_provider_search() {
         runtime: None,
         painter: None,
         lsp: None,
+        model_usage: None,
     };
     let session = Session::new(
         log,
@@ -3996,6 +4008,7 @@ async fn read_only_subagent_aside_and_plan_mode_cannot_modify_cross_session_memo
         runtime: None,
         painter: None,
         lsp: None,
+        model_usage: None,
     };
     let make_tuning = || {
         Arc::new(|_: &str, _: &str| Tuning {
@@ -4141,6 +4154,7 @@ async fn bypass_mode_requires_worktree_and_downgrades_on_restore() {
             runtime: None,
             painter: None,
             lsp: None,
+            model_usage: None,
         },
         tx,
         tokio::runtime::Handle::current(),
@@ -4228,6 +4242,7 @@ async fn turn_status_guard_repairs_dangling_tool_use_on_mid_turn_panic_so_next_s
             runtime: None,
             painter: None,
             lsp: None,
+            model_usage: None,
         },
         tx2,
         tokio::runtime::Handle::current(),

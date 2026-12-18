@@ -46,6 +46,9 @@ pub use prompt::{
 };
 
 pub(crate) const CLI_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// Multiplier applied to `idle_timeout` while an external CLI has at least one in-flight tool call
+/// (e.g. long-running `gh run watch`, builds, or test suites that stay silent on NDJSON stdout).
+pub(crate) const CLI_TOOL_IDLE_TIMEOUT_MULTIPLIER: u32 = 3;
 pub(crate) const MAX_CLI_LINE_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_STDERR_BYTES: usize = 512 * 1024;
 
@@ -730,11 +733,17 @@ pub(crate) async fn run_turn_with_limits<S: Sink>(
     let mut recorder = recorder::TurnRecorder::new(&params, sink);
 
     let cancelled = loop {
+        let running_tools = recorder.has_running_tools();
+        let effective_timeout = if running_tools {
+            idle_timeout.saturating_mul(CLI_TOOL_IDLE_TIMEOUT_MULTIPLIER)
+        } else {
+            idle_timeout
+        };
         match read_next_cli_line(
             &mut reader,
             &mut raw_line,
             max_line_bytes,
-            idle_timeout,
+            effective_timeout,
             started_at,
             &last_stderr_ms,
             cancel,
@@ -759,10 +768,20 @@ pub(crate) async fn run_turn_with_limits<S: Sink>(
                 crate::tools::kill_tree(&mut child).await;
                 group_guard.0 = None;
                 let _ = child.wait().await;
+                let secs = effective_timeout.as_secs().max(1);
+                if running_tools {
+                    let msg = format!(
+                        "等待 {} 工具执行输出超时（超过 {} 秒无响应），已终止子进程。",
+                        params.kind.display_name(),
+                        secs
+                    );
+                    recorder.abort_running_tools(&msg);
+                    return Err(msg);
+                }
                 return Err(format!(
                     "等待 {} 输出超时（超过 {} 秒无响应），已终止子进程。",
                     params.kind.display_name(),
-                    idle_timeout.as_secs().max(1)
+                    secs
                 ));
             }
             Err(error) => {

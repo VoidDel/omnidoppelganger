@@ -711,6 +711,9 @@ async fn run_turn(options: Options, background: Option<(&Queue, &mut Job)>) -> R
         runtime: Some(home.join("runtime")),
         painter: Some(Arc::new(move || painting.painter())),
         lsp: Some(lsp.clone()),
+        model_usage: Some(odg_core::model_usage::ModelUsageStore::at(
+            home.join("model-usage.json"),
+        )),
     };
     let (sender, mut events) = tokio::sync::mpsc::unbounded_channel::<UiEvent>();
     let session = Session::new(

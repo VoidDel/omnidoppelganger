@@ -225,6 +225,28 @@ impl<'a, S: Sink> TurnRecorder<'a, S> {
         })
     }
 
+    pub(super) fn has_running_tools(&self) -> bool {
+        !self.started_tools.is_empty()
+    }
+
+    /// Close all in-flight tool calls with an explicit error result (e.g. when the CLI
+    /// subprocess is killed after timing out mid-tool) so the session log records the true
+    /// reason instead of falling back to "The turn stopped before this tool ran.".
+    pub(super) fn abort_running_tools(&mut self, message: &str) {
+        let mut pending: Vec<StartedTool> = self.started_tools.drain().map(|(_, tool)| tool).collect();
+        pending.sort_by(|a, b| a.id.cmp(&b.id));
+        for started in pending {
+            let _ = self.sink.log(Event::ToolResult {
+                tool_use_id: started.id,
+                tool: started.name,
+                content: message.to_string(),
+                is_error: true,
+                meta: Value::Null,
+                images: Vec::new(),
+            });
+        }
+    }
+
     pub(super) fn finish(&mut self) -> Result<(), String> {
         self.flush_text(Value::Null, None)?;
         if let Some((pu, pt)) = self.pending_usage.take()
@@ -512,7 +534,11 @@ impl<'a, S: Sink> TurnRecorder<'a, S> {
                             output: turn_total.output.saturating_sub(self.accounted_tokens.output),
                         };
                         let non_zero = rem.input > 0 || rem.cached > 0 || rem.output > 0;
-                        (if non_zero { usage } else { Value::Null }, non_zero.then_some(rem))
+                        // Only keep the raw `usage` JSON when no subtraction happened (so `usage` matches `rem`);
+                        // otherwise a conversation-wide cumulative payload (e.g. `agy` with 38M cache_read) would
+                        // sit beside a much smaller subtracted `rem` in the session log.
+                        let raw_usage = if non_zero && rem == total { usage } else { Value::Null };
+                        (raw_usage, non_zero.then_some(rem))
                     }
                     None => match self.pending_usage.take() {
                         Some((pu, pt)) if pt.input > 0 || pt.cached > 0 || pt.output > 0 => (pu, Some(pt)),

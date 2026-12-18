@@ -1487,6 +1487,7 @@ fn context_estimate_start(events: &[Envelope]) -> (usize, u64, bool) {
 pub fn context_estimate(events: &[Envelope]) -> u64 {
     let guess = |text: &str| text.len() as u64 / 3;
     let (start_idx, mut current_turn, mut turn_answered) = context_estimate_start(events);
+    let mut turn_has_tokens = false;
     let mut estimate = 0;
     let mut turn_added: HashMap<u64, u64> = HashMap::new();
     let mut unanswered_added = 0u64;
@@ -1495,6 +1496,7 @@ pub fn context_estimate(events: &[Envelope]) -> u64 {
             Event::TurnStart { turn } => {
                 current_turn = *turn;
                 turn_answered = false;
+                turn_has_tokens = false;
                 unanswered_added = 0;
             }
             Event::ContextCompacted {
@@ -1511,6 +1513,7 @@ pub fn context_estimate(events: &[Envelope]) -> u64 {
                     None => 0,
                 };
                 turn_added.clear();
+                turn_has_tokens = false;
                 estimate = guess(summary) + retained + if !turn_answered { unanswered_added } else { 0 };
             }
             Event::AssistantMessage {
@@ -1519,7 +1522,16 @@ pub fn context_estimate(events: &[Envelope]) -> u64 {
                 ..
             } => {
                 turn_answered = true;
-                estimate = tokens.input + tokens.output;
+                // A synthetic empty `AssistantMessage { content: [] }` emitted at turn end settles
+                // unemitted external-CLI token remainders (e.g. `agy` internal compaction). Only use
+                // it as the context-window estimate when no real step in this turn reported tokens yet
+                // (e.g. Codex/Claude/Cursor turns whose only token count arrives on `Result`).
+                if !content.is_empty() {
+                    estimate = tokens.input + tokens.output;
+                    turn_has_tokens = true;
+                } else if !turn_has_tokens {
+                    estimate = tokens.input + tokens.output;
+                }
                 *turn_added.entry(current_turn).or_default() += json_slice_serialized_len(content) as u64 / 3;
             }
             Event::AssistantMessage {

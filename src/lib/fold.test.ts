@@ -681,4 +681,59 @@ describe("foldIncremental & pre-compaction usage fast-path (P2-5)", () => {
       calibrated.breakdown.tools;
     expect(totalBreakdown).toBe(calibrated.context);
   });
+
+  it("counts trailing empty remainder messages in spent tokens without clobbering context size", () => {
+    const events = log(
+      { type: "turn/start", data: { turn: 1 } },
+      { type: "user/message", data: { text: "verify", steering: false, mode: "bypass" } },
+      {
+        type: "assistant/message",
+        data: {
+          content: [{ type: "text", text: "ALL PASSED" }],
+          stop_reason: "end_turn",
+          model: "gemini-4-neon",
+          tokens: { input: 131_195, cached: 128_991, output: 1_676 },
+        },
+      },
+      {
+        type: "assistant/message",
+        data: {
+          content: [],
+          stop_reason: "end_turn",
+          model: "gemini-4-neon",
+          tokens: { input: 518_756, cached: 509_536, output: 6_079 },
+        },
+      },
+      { type: "turn/end", data: { turn: 1, reason: "completed", error: null } },
+    );
+
+    const u = usage(events);
+    expect(u.context).toBe(131_195 + 1_676);
+    expect(u.spent).toEqual({
+      input: 131_195 + 518_756,
+      cached: 128_991 + 509_536,
+      output: 1_676 + 6_079,
+    });
+
+    // When a turn has NO tokens on its text message (e.g. Codex), the trailing empty summary still sets context.
+    const codexEvents = log(
+      { type: "turn/start", data: { turn: 1 } },
+      { type: "user/message", data: { text: "hi", steering: false, mode: "auto" } },
+      {
+        type: "assistant/message",
+        data: { content: [{ type: "text", text: "hello" }], stop_reason: "end_turn", model: "gpt-5.4" },
+      },
+      {
+        type: "assistant/message",
+        data: {
+          content: [],
+          stop_reason: "end_turn",
+          model: "gpt-5.4",
+          tokens: { input: 12_000, cached: 8_000, output: 300 },
+        },
+      },
+      { type: "turn/end", data: { turn: 1, reason: "completed", error: null } },
+    );
+    expect(usage(codexEvents).context).toBe(12_300);
+  });
 });

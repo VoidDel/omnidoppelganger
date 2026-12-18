@@ -563,6 +563,7 @@ interface UsageState {
   skillsCatalogTokens: number;
   turnTokens: Map<number, UsageBreakdown>;
   currentTurn: number;
+  turnHasTokens: boolean;
 }
 
 export interface UsageCache {
@@ -601,6 +602,7 @@ function recordTurnUsageDelta(state: UsageState, turn: number, est: CachedTokenE
 function applyUsageStep(state: UsageState, event: Envelope): void {
   if (event.type === "turn/start") {
     state.currentTurn = event.data.turn;
+    state.turnHasTokens = false;
     return;
   }
   if (event.type === "instructions/loaded") {
@@ -611,7 +613,15 @@ function applyUsageStep(state: UsageState, event: Envelope): void {
     recordTurnUsageDelta(state, state.currentTurn, estimateEnvelopeTokens(event));
   } else if (event.type === "assistant/message") {
     addTokens(state.spent, event.data.tokens);
-    if (event.data.tokens) state.context = event.data.tokens.input + event.data.tokens.output;
+    if (event.data.tokens) {
+      const hasContent = (event.data.content?.length ?? 0) > 0;
+      if (hasContent) {
+        state.context = event.data.tokens.input + event.data.tokens.output;
+        state.turnHasTokens = true;
+      } else if (!state.turnHasTokens) {
+        state.context = event.data.tokens.input + event.data.tokens.output;
+      }
+    }
     recordTurnUsageDelta(state, state.currentTurn, estimateEnvelopeTokens(event));
   } else if (event.type === "guardian/reviewed") {
     addTokens(state.spent, event.data.tokens);
@@ -620,6 +630,7 @@ function applyUsageStep(state: UsageState, event: Envelope): void {
     recordTurnUsageDelta(state, state.currentTurn, estimateEnvelopeTokens(event));
   } else if (event.type === "context/compacted") {
     addTokens(state.spent, event.data.tokens);
+    state.turnHasTokens = false;
     const est = estimateEnvelopeTokens(event);
     const summaryOut = est.summary ?? 0;
     const keptFrom = event.data.kept_from_turn;
@@ -704,6 +715,7 @@ export function usageIncremental(prev: UsageCache | null, events: Envelope[]): U
       skillsCatalogTokens: prev.state.skillsCatalogTokens,
       turnTokens: new Map(prev.state.turnTokens),
       currentTurn: prev.state.currentTurn,
+      turnHasTokens: prev.state.turnHasTokens,
     };
     for (let i = prev.length; i < events.length; i++) {
       applyUsageStep(nextState, events[i]);
@@ -725,6 +737,7 @@ export function usageIncremental(prev: UsageCache | null, events: Envelope[]): U
     skillsCatalogTokens: 0,
     turnTokens: new Map(),
     currentTurn: 0,
+    turnHasTokens: false,
   };
 
   // Locate the last compaction event in reverse so discarded pre-compaction turns skip character-level token scanning,
@@ -744,6 +757,7 @@ export function usageIncremental(prev: UsageCache | null, events: Envelope[]): U
     const event = events[i];
     if (event.type === "turn/start") {
       state.currentTurn = event.data.turn;
+      state.turnHasTokens = false;
       continue;
     }
 
