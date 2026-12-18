@@ -1,6 +1,6 @@
 # 内置工具对照
 
-分身的内置工具与 Claude Code、Codex 的能力对照及演进记录。基线更新至 `v0.8.15`（初稿写于 v0.4.3）。
+分身的内置工具与 Claude Code、Codex 的能力对照及演进记录。基线更新至 `v0.8.16`（初稿写于 v0.4.3）。
 
 "本项目"一列对照代码核实过（`crates/odg-core/src/tools.rs`、`crates/odg-core/src/tools/`、`agent.rs`、`mcp.rs`）。Claude Code 和 Codex 两列凭对它们的了解写成，没有逐一对照最新版本核实，用之前先查一下。
 
