@@ -378,6 +378,7 @@ export default function App() {
                 spent={ctl.spent}
                 costUsd={ctl.costUsd}
                 planReady={ctl.planReady}
+                cancelledNextStep={ctl.cancelledNextStep}
                 isChatSession={isChatSession}
                 isProjectSession={isProjectSession}
                 canAside={canAside}

@@ -76,6 +76,23 @@ export interface ComposerDraft {
   quotes?: ComposerQuote[];
 }
 
+export type CancelledSuggestionKind = "after_edits" | "after_command" | "plan_mode" | "resume" | "redirect";
+
+export interface CancelledNextStep {
+  /** Unique key for the cancelled turn (e.g. turn number) so dismissing hides it only for that turn. */
+  key: string;
+  /** Predicted next-step intent based on what happened before the user stopped/recalled the agent. */
+  kind: CancelledSuggestionKind;
+}
+
+const CANCELLED_PROMPT_KEYS: Record<CancelledSuggestionKind, MessageKey> = {
+  after_edits: "prompt.cancelledAfterEdits",
+  after_command: "prompt.cancelledAfterCommand",
+  plan_mode: "prompt.cancelledPlan",
+  resume: "prompt.cancelledResume",
+  redirect: "prompt.cancelledRedirect",
+};
+
 /** Why a path could not be attached, localized via the active i18n dictionary. */
 const REFUSAL_KEYS: Record<Extract<Picked, { kind: "refused" }>["why"], MessageKey> = {
   missing: "composer.refuseMissing",
@@ -152,6 +169,8 @@ export interface ComposerProps {
   listModels: (provider: string) => Promise<RawListedModel[]>;
   /** The last turn in plan mode ended with the 分身's answer: offer to carry it out. */
   planReady: boolean;
+  /** Predicted next-step ghost suggestion inside the input box after stopping/recalling the agent ("收回分身"). */
+  cancelledNextStep?: CancelledNextStep | null;
   onMode: (mode: Mode) => void;
   /** Switch to `mode`, then tell the 分身 to carry out its plan. */
   onCarryOut: (mode: Mode) => void;
@@ -264,7 +283,7 @@ export function Composer(props: ComposerProps) {
           : null;
   const agyQuota = useProviderQuota(quotaSource);
   const activeQuotaGroup = quotaSource ? quotaGroupForModel(agyQuota.quota, model) : undefined;
-  const { onLimit, onCompact, onModel, onEffort, listModels, onMode, onCarryOut, onSend, onStop, seed, onSeedConsumed, trustable = true, sessionKey, workspace, drafts, commands: given, placeholder, acceptDrops = true, aside = false } = props;
+  const { onLimit, onCompact, onModel, onEffort, listModels, onMode, onCarryOut, onSend, onStop, cancelledNextStep, seed, onSeedConsumed, trustable = true, sessionKey, workspace, drafts, commands: given, placeholder, acceptDrops = true, aside = false } = props;
   const cli = cliOf(provider);
   const providerName = provider?.name ?? providerId;
   const limits = [...LIMITS.filter((limit) => limit < contextCeiling), contextCeiling];
@@ -274,6 +293,7 @@ export function Composer(props: ComposerProps) {
   const [atItems, setAtItems] = useState<FoundFile[]>([]);
   const [atChosen, setAtChosen] = useState(0);
   const [atDismissed, setAtDismissed] = useState<string | null>(null);
+  const [dismissedGhostKey, setDismissedGhostKey] = useState<string | null>(null);
   const atMenuList = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   // WKWebView can emit compositionend before the Enter that confirms an IME candidate. Keep the guard through
@@ -1031,136 +1051,176 @@ export function Composer(props: ComposerProps) {
               {t("composer.inlineFoot")}
             </p>
           )}
-          <label htmlFor={inputId} className="sr-only">
-            {t("composer.inputLabel")}
-          </label>
-          <textarea
-            id={inputId}
-            ref={input}
-            rows={2}
-            value={text}
-            placeholder={placeholder ?? (busy ? t("composer.placeholderBusy") : t("composer.placeholderIdle"))}
-            aria-controls={menu.length > 0 ? slashMenuId : atActive ? atMenuId : undefined}
-            aria-activedescendant={
-              menu.length > 0
-                ? `${uid}-slash-${Math.min(chosen, menu.length - 1)}`
-                : atActive && atItems.length > 0
-                  ? `${uid}-at-${Math.min(atChosen, atItems.length - 1)}`
-                  : undefined
-            }
-            onChange={(event) => {
-              setText(event.target.value);
-              setCaret(event.target.selectionStart ?? event.target.value.length);
-              setAtDismissed(null);
-            }}
-            onClick={(event) => setCaret(event.currentTarget.selectionStart ?? text.length)}
-            onCompositionStart={() => {
-              if (imeReset.current !== null) {
-                window.clearTimeout(imeReset.current);
-                imeReset.current = null;
-              }
-              imeComposing.current = true;
-            }}
-            onCompositionEnd={() => {
-              imeComposing.current = true;
-              if (imeReset.current !== null) window.clearTimeout(imeReset.current);
-              imeReset.current = window.setTimeout(() => {
-                imeComposing.current = false;
-                imeReset.current = null;
-              }, 0);
-            }}
-            onKeyUp={(event) => {
-              if (event.key === "Enter") {
-                imeComposing.current = false;
-                if (imeReset.current !== null) {
-                  window.clearTimeout(imeReset.current);
-                  imeReset.current = null;
-                }
-              }
-              setCaret(event.currentTarget.selectionStart ?? text.length);
-            }}
-            // The button's menu belongs to the box while the box has the keyboard: pressed elsewhere, it is put away.
-            onBlur={() => {
-              setBrowsing(false);
-              if (atKey) setAtDismissed(atKey);
-            }}
-            onPaste={(event) => {
-              // A pasted screenshot is attached; oversized text or SVG/HTML snippets collapse into clickable chips.
-              const pastedImages = [...event.clipboardData.items]
-                .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
-                .flatMap((item) => item.getAsFile() ?? []);
-              if (pastedImages.length > 0) {
-                event.preventDefault();
-                void attach(pastedImages);
-                return;
-              }
-              const pastedText = event.clipboardData.getData("text/plain");
-              if (pastedText && shouldCollapsePaste(pastedText)) {
-                event.preventDefault();
-                attachPastedText(pastedText);
-              }
-            }}
-            onKeyDown={(event) => {
-              const composing = imeComposing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
-              // While the "/" menu is up, the arrows go through it, Tab completes, Enter takes, Escape puts it away.
-              if (menu.length > 0 && !composing) {
-                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                  event.preventDefault();
-                  setChosen((at) => (at + (event.key === "ArrowDown" ? 1 : menu.length - 1)) % menu.length);
-                  return;
-                }
-                if (event.key === "Tab" && !event.shiftKey) {
-                  event.preventDefault();
-                  setBrowsing(false);
-                  setText(completion(menu[Math.min(chosen, menu.length - 1)]));
-                  return;
-                }
-                if (event.key === "Enter" && !event.shiftKey) {
-                  event.preventDefault();
-                  accept(menu[Math.min(chosen, menu.length - 1)]);
-                  return;
-                }
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  setBrowsing(false);
-                  setDismissed(text);
-                  return;
-                }
-              }
-              // While the "@" file menu is up, arrows navigate, Tab / Enter accepts, Escape dismisses.
-              if (atActive && menu.length === 0 && !composing) {
-                if (atItems.length > 0 && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
-                  event.preventDefault();
-                  setAtChosen((at) => (at + (event.key === "ArrowDown" ? 1 : atItems.length - 1)) % atItems.length);
-                  return;
-                }
-                if (atItems.length > 0 && ((event.key === "Tab" && !event.shiftKey) || (event.key === "Enter" && !event.shiftKey))) {
-                  event.preventDefault();
-                  acceptAt(atItems[Math.min(atChosen, atItems.length - 1)]);
-                  return;
-                }
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  if (atKey) setAtDismissed(atKey);
-                  return;
-                }
-              }
-              // Enter sends; Shift+Enter breaks the line. Enter that confirms an input-method candidate does neither.
-              if (event.key === "Enter" && !event.shiftKey && !composing) {
-                event.preventDefault();
-                if (inlineRaw !== null) {
-                  runInline(inlineRaw);
-                  return;
-                }
-                submit();
-              }
-              // Shift+Tab cycles the 禁制 instead of moving focus back.
-              if (!aside && event.key === "Tab" && event.shiftKey) {
-                event.preventDefault();
-                onMode(nextMode(mode));
-              }
-            }}
-          />
+          {(() => {
+            const ghostText =
+              !aside &&
+              status === "idle" &&
+              cancelledNextStep &&
+              dismissedGhostKey !== cancelledNextStep.key &&
+              text.length === 0
+                ? t(CANCELLED_PROMPT_KEYS[cancelledNextStep.kind])
+                : null;
+            return (
+              <>
+                <label htmlFor={inputId} className="sr-only">
+                  {t("composer.inputLabel")}
+                </label>
+                <div className="composer-input-wrap">
+                  {ghostText && (
+                    <div className="composer-ghost" aria-hidden="true">
+                      <span className="composer-ghost-text">{ghostText}</span>
+                      <kbd className="composer-ghost-kbd">Tab</kbd>
+                    </div>
+                  )}
+                  <textarea
+                    id={inputId}
+                    ref={input}
+                    rows={2}
+                    value={text}
+                    placeholder={ghostText ? "" : (placeholder ?? (busy ? t("composer.placeholderBusy") : t("composer.placeholderIdle")))}
+                    aria-description={ghostText ? t("composer.ghostHint", { text: ghostText }) : undefined}
+                    aria-controls={menu.length > 0 ? slashMenuId : atActive ? atMenuId : undefined}
+                    aria-activedescendant={
+                      menu.length > 0
+                        ? `${uid}-slash-${Math.min(chosen, menu.length - 1)}`
+                        : atActive && atItems.length > 0
+                          ? `${uid}-at-${Math.min(atChosen, atItems.length - 1)}`
+                          : undefined
+                    }
+                    onChange={(event) => {
+                      setText(event.target.value);
+                      setCaret(event.target.selectionStart ?? event.target.value.length);
+                      setAtDismissed(null);
+                    }}
+                    onClick={(event) => setCaret(event.currentTarget.selectionStart ?? text.length)}
+                    onCompositionStart={() => {
+                      if (imeReset.current !== null) {
+                        window.clearTimeout(imeReset.current);
+                        imeReset.current = null;
+                      }
+                      imeComposing.current = true;
+                    }}
+                    onCompositionEnd={() => {
+                      imeComposing.current = true;
+                      if (imeReset.current !== null) window.clearTimeout(imeReset.current);
+                      imeReset.current = window.setTimeout(() => {
+                        imeComposing.current = false;
+                        imeReset.current = null;
+                      }, 0);
+                    }}
+                    onKeyUp={(event) => {
+                      if (event.key === "Enter") {
+                        imeComposing.current = false;
+                        if (imeReset.current !== null) {
+                          window.clearTimeout(imeReset.current);
+                          imeReset.current = null;
+                        }
+                      }
+                      setCaret(event.currentTarget.selectionStart ?? text.length);
+                    }}
+                    // The button's menu belongs to the box while the box has the keyboard: pressed elsewhere, it is put away.
+                    onBlur={() => {
+                      setBrowsing(false);
+                      if (atKey) setAtDismissed(atKey);
+                    }}
+                    onPaste={(event) => {
+                      // A pasted screenshot is attached; oversized text or SVG/HTML snippets collapse into clickable chips.
+                      const pastedImages = [...event.clipboardData.items]
+                        .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+                        .flatMap((item) => item.getAsFile() ?? []);
+                      if (pastedImages.length > 0) {
+                        event.preventDefault();
+                        void attach(pastedImages);
+                        return;
+                      }
+                      const pastedText = event.clipboardData.getData("text/plain");
+                      if (pastedText && shouldCollapsePaste(pastedText)) {
+                        event.preventDefault();
+                        attachPastedText(pastedText);
+                      }
+                    }}
+                    onKeyDown={(event) => {
+                      const composing = imeComposing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+                      // While the "/" menu is up, the arrows go through it, Tab completes, Enter takes, Escape puts it away.
+                      if (menu.length > 0 && !composing) {
+                        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                          event.preventDefault();
+                          setChosen((at) => (at + (event.key === "ArrowDown" ? 1 : menu.length - 1)) % menu.length);
+                          return;
+                        }
+                        if (event.key === "Tab" && !event.shiftKey) {
+                          event.preventDefault();
+                          setBrowsing(false);
+                          setText(completion(menu[Math.min(chosen, menu.length - 1)]));
+                          return;
+                        }
+                        if (event.key === "Enter" && !event.shiftKey) {
+                          event.preventDefault();
+                          accept(menu[Math.min(chosen, menu.length - 1)]);
+                          return;
+                        }
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          setBrowsing(false);
+                          setDismissed(text);
+                          return;
+                        }
+                      }
+                      // While the "@" file menu is up, arrows navigate, Tab / Enter accepts, Escape dismisses.
+                      if (atActive && menu.length === 0 && !composing) {
+                        if (atItems.length > 0 && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+                          event.preventDefault();
+                          setAtChosen((at) => (at + (event.key === "ArrowDown" ? 1 : atItems.length - 1)) % atItems.length);
+                          return;
+                        }
+                        if (atItems.length > 0 && ((event.key === "Tab" && !event.shiftKey) || (event.key === "Enter" && !event.shiftKey))) {
+                          event.preventDefault();
+                          acceptAt(atItems[Math.min(atChosen, atItems.length - 1)]);
+                          return;
+                        }
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          if (atKey) setAtDismissed(atKey);
+                          return;
+                        }
+                      }
+                      // Inline ghost suggestion after stopping the agent: Tab accepts into the textarea, Escape dismisses.
+                      if (ghostText && menu.length === 0 && !atActive && !composing) {
+                        if (event.key === "Tab" && !event.shiftKey) {
+                          event.preventDefault();
+                          setText(ghostText);
+                          setCaret(ghostText.length);
+                          requestAnimationFrame(() => {
+                            input.current?.setSelectionRange(ghostText.length, ghostText.length);
+                          });
+                          return;
+                        }
+                        if (event.key === "Escape" && cancelledNextStep) {
+                          event.preventDefault();
+                          setDismissedGhostKey(cancelledNextStep.key);
+                          return;
+                        }
+                      }
+                      // Enter sends; Shift+Enter breaks the line. Enter that confirms an input-method candidate does neither.
+                      if (event.key === "Enter" && !event.shiftKey && !composing) {
+                        event.preventDefault();
+                        if (inlineRaw !== null) {
+                          runInline(inlineRaw);
+                          return;
+                        }
+                        submit();
+                      }
+                      // Shift+Tab cycles the 禁制 instead of moving focus back.
+                      if (!aside && event.key === "Tab" && event.shiftKey) {
+                        event.preventDefault();
+                        onMode(nextMode(mode));
+                      }
+                    }}
+                  />
+                </div>
+              </>
+            );
+          })()}
           <div className="composer-row">
             {/* First, where the hand goes to add something to the message; then how the 分身 stands. */}
             {!aside && (

@@ -2010,3 +2010,36 @@ button.select-button .bi {
   background: color-mix(in srgb, var(--ink) 10%, transparent);
   color: var(--ink);
 }
+
+/* Inline ghost-text prediction inside the composer textarea after stopping/recalling the agent ("收回分身"). */
+.composer-input-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.composer-ghost {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  font: inherit;
+  line-height: 1.7;
+  color: var(--ink-2);
+  opacity: 0.65;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.composer-ghost-kbd {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--well);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.45;
+  vertical-align: 1px;
+}

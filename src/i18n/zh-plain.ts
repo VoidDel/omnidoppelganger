@@ -135,6 +135,7 @@ export const zhPlain: Messages = {
   "composer.statusBypass": "完全放行模式已开启：所有操作将自动执行。",
   "composer.planReady": "方案已就绪，选择执行权限模式开始实施：",
   "composer.carryOutBtn": "{mode}，执行方案",
+  "composer.ghostHint": "按 Tab 采纳建议：{text}",
   "composer.dropNote": "松开鼠标以添加附件",
   "composer.gripAria": "拖动调整输入框高度，双击恢复默认",
   "composer.quotesAria": "已引用片段",
@@ -221,6 +222,11 @@ export const zhPlain: Messages = {
   "prompt.review":
     "请审查工作区内尚未提交的改动（git diff，含已暂存变更）：排查潜在 Bug、遗漏的边界条件、违反项目约定的写法及缺失的测试。按严重程度列出，注明文件路径与行号、问题原因及修复建议。仅做只读审查，不要修改文件。",
   "prompt.carryOut": "按这个方案开始执行。",
+  "prompt.cancelledResume": "请从刚才中断的地方继续完成剩余任务，不要重复已完成的步骤。",
+  "prompt.cancelledAfterEdits": "先不要继续修改，简要汇报刚才改动了哪些文件、当前进度如何，等我确认后再继续。",
+  "prompt.cancelledAfterCommand": "跳过刚才的命令，换一种更轻量的方式继续，或先说明当前状态。",
+  "prompt.cancelledPlan": "先给出一版精简方案要点，不用再继续展开分析。",
+  "prompt.cancelledRedirect": "换个方向，按以下要求重新处理：",
   "prompt.asideForwarded": "（以下是我在侧边只读问答中整理的结论，供你参考，请按需采纳调整，无需回复侧边会话）\n\n{text}",
 
   // Workbench

@@ -19,7 +19,7 @@ import type { Envelope, Mode, Provider, QueuedMessage, SessionItem, SettingsView
 import { AgentJobsPane } from "./AgentJobsPane";
 import { joinWs } from "./AppPanes";
 import { AsidePane } from "./AsidePane";
-import { Composer, type ComposerSeed, type QuotePayload } from "./Composer";
+import { type CancelledNextStep, Composer, type ComposerSeed, type QuotePayload } from "./Composer";
 import { ChatEmptyStage } from "./EmptyStage";
 import { Guard, lazyWithRetry } from "./Guard";
 import { ReplayBar } from "./Replay";
@@ -43,6 +43,7 @@ export interface ActiveSessionStageProps {
   spent: Usage;
   costUsd: number | null;
   planReady: boolean;
+  cancelledNextStep?: CancelledNextStep | null;
   isChatSession: boolean;
   isProjectSession: boolean;
   canAside: boolean;
@@ -294,6 +295,7 @@ export function ActiveSessionStage(props: ActiveSessionStageProps) {
                 contextAuto={!!props.settings?.settings.context_auto}
                 onLimit={props.onSaveLimit}
                 planReady={props.planReady}
+                cancelledNextStep={props.cancelledNextStep}
                 onMode={(mode) => props.onSwitchMode(mode).catch(props.onError)}
                 onCarryOut={props.onCarryOut}
                 onSend={props.onSend}

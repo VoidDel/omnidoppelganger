@@ -158,6 +158,7 @@ export const zhCN = {
   "composer.statusBypass": "全权托付中：分身什么都不请示。",
   "composer.planReady": "计划已呈上。本尊点头，就换个禁制让它动手：",
   "composer.carryOutBtn": "{mode}，照计划动手",
+  "composer.ghostHint": "按 Tab 采纳建议：{text}",
   "composer.dropNote": "松手，把文件附给分身",
   "composer.gripAria": "拖动调整输入框高度，双击恢复",
   "composer.quotesAria": "已引用的内容",
@@ -261,6 +262,11 @@ export const zhCN = {
   "prompt.review":
     "审查洞府里还没提交的改动（git diff，连同暂存的）：找出 bug、漏掉的边界情况、和项目约定不符的地方，以及缺了的测试。按严重程度列出，每条写明文件和行号、会出什么问题、怎么改。只看不改。",
   "prompt.carryOut": "照这个计划动手。",
+  "prompt.cancelledResume": "接着刚才停下的地方继续，不要重复已经完成的步骤。",
+  "prompt.cancelledAfterEdits": "先别继续改动，简明汇报刚才改了哪些文件、做到哪一步，等我确认后再继续。",
+  "prompt.cancelledAfterCommand": "跳过刚才那个命令，换一种更轻量的方式继续或先说明当前状态。",
+  "prompt.cancelledPlan": "先给出一版精简方案要点，不用继续展开探查。",
+  "prompt.cancelledRedirect": "换个思路，按以下要求重新处理：",
   "prompt.asideForwarded": "（以下是本尊在旁聊里得到的结论，转给你参考，看完按需调整，不必回复旁聊）\n\n{text}",
 
   // Structured Quotes

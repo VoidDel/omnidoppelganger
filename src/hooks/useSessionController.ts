@@ -9,6 +9,7 @@ import {
   type UsageCache,
   changedFiles,
   commandRuns,
+  editsFiles,
   foldIncremental,
   products,
   sessionCostUsdIncremental,
@@ -439,12 +440,30 @@ export function useSessionController() {
     [],
   );
 
-  const lastItems = rows[rows.length - 1]?.items ?? [];
+  const lastRow = rows[rows.length - 1];
+  const lastItems = lastRow?.items ?? [];
   const last = lastItems[lastItems.length - 1];
   const planReady =
     active?.mode === "plan" &&
     (last?.kind === "text" ||
       (last?.kind === "tool" && last.name === "present_plan" && !!last.result && !last.result.isError));
+  const cancelledNextStep = useMemo(() => {
+    if (!lastRow || last?.kind !== "notice" || last.reason !== "cancelled") return null;
+    const tools = lastRow.items.filter((item) => item.kind === "tool");
+    const edited = tools.some((tool) => editsFiles(tool.name));
+    const lastTool = tools[tools.length - 1];
+    const hasProgress = tools.length > 0 || lastRow.items.some((item) => item.kind === "text");
+    const kind = edited
+      ? ("after_edits" as const)
+      : lastTool?.name === "run_command"
+        ? ("after_command" as const)
+        : active?.mode === "plan"
+          ? ("plan_mode" as const)
+          : hasProgress
+            ? ("resume" as const)
+            : ("redirect" as const);
+    return { key: String(lastRow.turn), kind };
+  }, [active?.mode, last, lastRow]);
 
   return {
     state,
@@ -474,6 +493,7 @@ export function useSessionController() {
     activeId,
     costUsd,
     planReady,
+    cancelledNextStep,
     openFile,
     pictureOf,
     restoreArtifact,

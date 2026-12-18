@@ -54,6 +54,11 @@ describe("Compile-time strong i18n dictionaries & decoupling contracts (P2-13)",
     expect(reviewTaskPrompt("en")).not.toMatch(/[\u4e00-\u9fff]/);
     expect(forwarded("Check build", "en")).not.toMatch(/[\u4e00-\u9fff]/);
     expect(formatMessage("en", "prompt.carryOut")).toBe("Carry out this plan.");
+    expect(formatMessage("en", "prompt.cancelledResume")).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(formatMessage("en", "prompt.cancelledAfterEdits")).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(formatMessage("en", "prompt.cancelledAfterCommand")).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(formatMessage("en", "prompt.cancelledPlan")).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(formatMessage("en", "prompt.cancelledRedirect")).not.toMatch(/[\u4e00-\u9fff]/);
 
     rerender(createElement(I18nProvider, { locale: "zh-plain", children: createElement(Probe) }));
     expect(document.documentElement.lang).toBe("zh-CN");

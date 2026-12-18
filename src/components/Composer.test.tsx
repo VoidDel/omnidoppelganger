@@ -294,4 +294,34 @@ describe("Composer component (P1-15 & P2-12)", () => {
     expect(frame?.querySelector(":scope > .aura")).toBeTruthy();
     expect(frame?.querySelector(":scope > .edge")).toBeTruthy();
   });
+
+  it("shows an inline ghost next-step suggestion after recalling the agent, accepts it on Tab, and dismisses on Escape", async () => {
+    const user = userEvent.setup();
+    const { container, rerender, props } = renderComposer({
+      status: "idle",
+      cancelledNextStep: { key: "3", kind: "after_edits" },
+    });
+
+    const input = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const ghost = container.querySelector(".composer-ghost");
+    expect(ghost?.textContent).toContain("先别继续改动，简明汇报刚才改了哪些文件、做到哪一步，等我确认后再继续。");
+    expect(ghost?.textContent).toContain("Tab");
+    expect(input.placeholder).toBe("");
+
+    // Pressing Tab accepts the ghost suggestion directly into the textarea
+    fireEvent.keyDown(input, { key: "Tab" });
+    expect(input.value).toBe("先别继续改动，简明汇报刚才改了哪些文件、做到哪一步，等我确认后再继续。");
+    expect(container.querySelector(".composer-ghost")).toBeNull();
+
+    // Clearing the textarea brings the ghost suggestion back; pressing Escape dismisses it for this turn
+    await user.clear(input);
+    expect(container.querySelector(".composer-ghost")).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(container.querySelector(".composer-ghost")).toBeNull();
+    expect(input.placeholder).not.toBe("");
+
+    // A later cancelled turn re-shows the ghost suggestion with its predicted prompt
+    rerender(<Composer {...props} cancelledNextStep={{ key: "4", kind: "after_command" }} />);
+    expect(container.querySelector(".composer-ghost")?.textContent).toContain("跳过刚才那个命令");
+  });
 });

@@ -159,6 +159,7 @@ export const en: Messages = {
   "composer.statusBypass": "Bypass mode active: actions run without confirmation prompts.",
   "composer.planReady": "Plan is ready. Pick a permission mode to carry it out:",
   "composer.carryOutBtn": "{mode} & Execute Plan",
+  "composer.ghostHint": "Press Tab to accept suggestion: {text}",
   "composer.dropNote": "Drop files here to attach",
   "composer.gripAria": "Drag to resize composer height, double-click to reset",
   "composer.quotesAria": "Quoted context",
@@ -262,6 +263,11 @@ export const en: Messages = {
   "prompt.review":
     "Review the uncommitted changes in this workspace (both staged and unstaged git diff): identify bugs, missed edge cases, convention violations, and missing tests. List findings ordered by severity with exact file paths, line numbers, impact, and suggested fixes. Read-only review: do not modify any files.",
   "prompt.carryOut": "Carry out this plan.",
+  "prompt.cancelledResume": "Continue from where you stopped without repeating already completed steps.",
+  "prompt.cancelledAfterEdits": "Pause before making more changes: briefly summarize which files you edited and where you left off.",
+  "prompt.cancelledAfterCommand": "Skip that command and continue with a lighter approach, or summarize the current status.",
+  "prompt.cancelledPlan": "Share a concise outline of the plan so far without further exploration.",
+  "prompt.cancelledRedirect": "Let's take a different approach and handle it this way: ",
   "prompt.asideForwarded": "(Context forwarded from a read-only side chat for your reference; adapt as needed and do not reply to the side chat)\n\n{text}",
 
   // Structured Quotes
