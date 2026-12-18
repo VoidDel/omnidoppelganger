@@ -112,6 +112,8 @@ pub struct Services {
 struct State {
     status: Status,
     cancel: CancellationToken,
+    /// True when the active turn was interrupted by `deliver_queued` (立即传音) rather than user stop (`cancel`).
+    steered: bool,
     /// Messages sent while a turn runs, each with what was attached; they join the conversation at the next step.
     inbox: VecDeque<Said>,
     approvals: HashMap<String, oneshot::Sender<Decision>>,
@@ -416,6 +418,7 @@ impl<L: Llm> Session<L> {
                 state: Mutex::new(State {
                     status: Status::Idle,
                     cancel: CancellationToken::new(),
+                    steered: false,
                     inbox: VecDeque::new(),
                     approvals: HashMap::new(),
                     questions: HashMap::new(),
@@ -980,18 +983,28 @@ impl<L: Llm> Session<L> {
 
     /// Stop the running turn. The turn ends as `cancelled` once the current operation returns.
     pub fn cancel(&self) {
-        self.inner.state.lock_unpoisoned().cancel.cancel();
+        let mut state = self.inner.state.lock_unpoisoned();
+        state.steered = false;
+        state.cancel.cancel();
     }
 
     /// Interrupt the step in flight so messages waiting in the inbox are heard at once.
     /// Returns false when nothing was waiting (already picked up), so a late click never cancels the work it meant to trigger.
     pub fn deliver_queued(&self) -> bool {
-        let state = self.inner.state.lock_unpoisoned();
+        let mut state = self.inner.state.lock_unpoisoned();
         if state.status == Status::Idle || state.inbox.is_empty() {
             return false;
         }
+        state.steered = true;
         state.cancel.cancel();
         true
+    }
+
+    /// Remove one waiting steering message from the inbox by its 0-based queue index.
+    /// Returns false when the index is out of range (e.g. already picked up by the agent).
+    pub fn remove_queued(&self, index: usize) -> bool {
+        let mut state = self.inner.state.lock_unpoisoned();
+        state.inbox.remove(index).is_some()
     }
 }
 
@@ -1850,9 +1863,15 @@ impl<L: Llm> Inner<L> {
                 sizes,
             });
         }
+        let steered = std::mem::take(&mut self.state.lock_unpoisoned().steered);
+        let final_reason = if reason == "cancelled" && steered {
+            "steered"
+        } else {
+            reason
+        };
         let _ = self.append(Event::TurnEnd {
             turn,
-            reason: reason.to_string(),
+            reason: final_reason.to_string(),
             error,
         });
     }

@@ -359,9 +359,39 @@ export function useSessionController() {
       const id = stateRef.current.activeId;
       if (!id) return;
       api.sendMessage(id, text, images, attached).then(
-        (queued) => queued && dispatch({ type: "queued", id, text: text.trim() }),
+        (queued) => queued && dispatch({ type: "queued", id, text: text.trim(), images, files: attached }),
         fail,
       );
+    },
+    [fail],
+  );
+
+  const cancelQueued = useCallback(
+    (index: number) => {
+      const id = stateRef.current.activeId;
+      if (!id) return;
+      api.removeQueued(id, index).then(
+        (removed) => removed && dispatch({ type: "unqueue", id, index }),
+        fail,
+      );
+    },
+    [fail],
+  );
+
+  const recallQueued = useCallback(
+    (index: number, message: { text: string; images: Image[]; files: string[] }) => {
+      const id = stateRef.current.activeId;
+      if (!id) return;
+      api.removeQueued(id, index).then((removed) => {
+        if (!removed) return;
+        dispatch({ type: "unqueue", id, index });
+        setSeed({
+          id: Date.now(),
+          text: message.text,
+          attachPaths: message.files.length > 0 ? message.files : undefined,
+          attachImages: message.images.length > 0 ? message.images : undefined,
+        });
+      }, fail);
     },
     [fail],
   );
@@ -461,6 +491,8 @@ export function useSessionController() {
     createIn,
     create,
     send,
+    cancelQueued,
+    recallQueued,
     decide,
     answer,
     switchMode,

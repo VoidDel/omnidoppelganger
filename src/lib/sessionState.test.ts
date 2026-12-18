@@ -236,6 +236,47 @@ describe("sessionState reducer (P1-12)", () => {
     expect(appendLog(state, env(4))).toBe(state);
   });
 
+  it("retains attached files and images on queued steering messages and dequeues matching entries", () => {
+    let state = reduce(initial, { type: "opened", view: makeView("A", 2, "running"), navSeq: 1 });
+    state = reduce(state, {
+      type: "queued",
+      id: "A",
+      text: "",
+      images: [{ media_type: "image/png", data: "abc" }],
+      files: ["/ws/a.txt"],
+    });
+    state = reduce(state, {
+      type: "queued",
+      id: "A",
+      text: "",
+      images: [],
+      files: ["/ws/b.txt", "/ws/c.txt"],
+    });
+    expect(state.queued).toHaveLength(2);
+    expect(state.queued[0].files).toEqual(["/ws/a.txt"]);
+    expect(state.queued[0].images).toHaveLength(1);
+
+    const arriving = env(3, {
+      type: "user/message",
+      data: {
+        text: "",
+        steering: true,
+        images: [],
+        files: [
+          { path: "/ws/b.txt", bytes: 10 },
+          { path: "/ws/c.txt", bytes: 20 },
+        ],
+      },
+    });
+    state = reduce(state, { type: "event", event: { kind: "log", session_id: "A", envelope: arriving } });
+    expect(state.queued).toEqual([
+      { text: "", images: [{ media_type: "image/png", data: "abc" }], files: ["/ws/a.txt"] },
+    ]);
+
+    state = reduce(state, { type: "unqueue", id: "A", index: 0 });
+    expect(state.queued).toEqual([]);
+  });
+
   it("updates session title in sidebar list when session/renamed log event arrives", () => {
     let state: State = {
       ...initial,

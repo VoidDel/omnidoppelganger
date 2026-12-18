@@ -489,6 +489,11 @@ pub async fn deliver_queued(app: State<'_, App>, id: String) -> Result<bool, Str
     Ok(app.0.live(&id).await?.deliver_queued())
 }
 
+#[tauri::command]
+pub async fn remove_queued(app: State<'_, App>, id: String, index: usize) -> Result<bool, String> {
+    Ok(app.0.live(&id).await?.remove_queued(index))
+}
+
 /// Snapshot a split pane without changing the foreground session or its model.
 #[tauri::command]
 pub async fn peek_session(app: State<'_, App>, id: String) -> Result<SessionView, String> {

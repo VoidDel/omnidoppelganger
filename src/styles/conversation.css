@@ -427,18 +427,30 @@
 .original.queued {
   border-style: dashed;
   box-shadow: none;
-  align-items: center;
+  align-items: flex-start;
 }
 
-.original.queued .said-text {
+.original.queued .original-content {
   flex: 1;
+  min-width: 0;
 }
 
-.queued-now {
+.queued-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.queued-now,
+.queued-action {
   flex: none;
   width: 26px;
   height: 26px;
-  margin-left: auto;
+}
+
+.queued-now {
   color: var(--jade);
 }
 
@@ -446,6 +458,11 @@
   border-color: var(--jade);
   background: var(--jade-tint);
   color: var(--jade-tint-ink);
+}
+
+.queued-cancel:hover:not(:disabled) {
+  border-color: var(--cinnabar);
+  color: var(--cinnabar);
 }
 
 .said-meta {

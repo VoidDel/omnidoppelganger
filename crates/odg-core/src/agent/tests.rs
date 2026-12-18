@@ -2321,7 +2321,16 @@ async fn deliver_queued_interrupts_a_running_step_only_while_messages_are_waitin
         !fixture.session.deliver_queued(),
         "running session with empty inbox is not cancelled"
     );
+    assert!(fixture.session.send("drop me".into()));
     assert!(fixture.session.send("deliver now".into()));
+    assert!(
+        fixture.session.remove_queued(0),
+        "first queued message can be removed before delivery"
+    );
+    assert!(
+        !fixture.session.remove_queued(5),
+        "out-of-range queue index returns false"
+    );
     assert!(
         fixture.session.deliver_queued(),
         "running session with queued message is interrupted immediately"
@@ -2344,6 +2353,26 @@ async fn deliver_queued_interrupts_a_running_step_only_while_messages_are_waitin
             "turn/end"
         ]
     );
+    let end_reasons: Vec<String> = fixture
+        .session
+        .snapshot()
+        .iter()
+        .filter_map(|e| match &e.event {
+            Event::TurnEnd { reason, .. } => Some(reason.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(end_reasons, vec!["steered", "completed"]);
+    let user_texts: Vec<String> = fixture
+        .session
+        .snapshot()
+        .iter()
+        .filter_map(|e| match &e.event {
+            Event::UserMessage { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(user_texts, vec!["start", "deliver now"]);
     assert_eq!(fixture.end().0, "completed");
 }
 

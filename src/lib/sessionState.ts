@@ -1,4 +1,4 @@
-import type { Envelope, Schedule, SessionItem, SessionView, SettingsView, Status, UiEvent } from "./types";
+import type { Envelope, Image, QueuedMessage, Schedule, SessionItem, SessionView, SettingsView, Status, UiEvent } from "./types";
 
 export interface BufferedEnvelope {
   sessionId: string;
@@ -20,7 +20,7 @@ export interface State {
   events: Envelope[];
   status: Status;
   /** Messages sent during a turn that the agent has not picked up yet. */
-  queued: string[];
+  queued: QueuedMessage[];
   page: "chat" | "settings" | "schedules" | "mcp" | "skills" | "plugins";
   settings: SettingsView | null;
   /** The 功课, read when the app starts and again whenever one comes due. */
@@ -38,7 +38,8 @@ export type Action =
   | { type: "deleted"; id: string; navSeq?: number }
   | { type: "home"; navSeq: number }
   | { type: "event"; event: UiEvent }
-  | { type: "queued"; id: string; text: string }
+  | { type: "queued"; id: string; text: string; images?: Image[]; files?: string[] }
+  | { type: "unqueue"; id: string; index: number }
   | { type: "page"; page: State["page"] }
   | { type: "settings"; settings: SettingsView }
   | { type: "schedules"; schedules: Schedule[] }
@@ -79,6 +80,20 @@ export function removedSessionIds(sessions: SessionItem[], id: string): Set<stri
   return removed;
 }
 
+/** Find the queued steering message matching an arriving `user/message` event. */
+export function findQueuedIndex(
+  queued: QueuedMessage[],
+  data: { text: string; images?: Image[]; files?: unknown[] },
+): number {
+  const imageCount = data.images?.length ?? 0;
+  const fileCount = data.files?.length ?? 0;
+  const exact = queued.findIndex(
+    (item) => item.text === data.text && item.images.length === imageCount && item.files.length === fileCount,
+  );
+  if (exact >= 0) return exact;
+  return queued.findIndex((item) => item.text === data.text);
+}
+
 /** Add a log event unless the snapshot already holds it. */
 export function appendLog(state: State, envelope: Envelope): State {
   const last = state.events[state.events.length - 1]?.seq ?? 0;
@@ -86,7 +101,7 @@ export function appendLog(state: State, envelope: Envelope): State {
   let { queued } = state;
   // A queued message joins as steering, or opens the next turn when it arrived as the last one ended.
   if (envelope.type === "user/message") {
-    const at = queued.indexOf(envelope.data.text);
+    const at = findQueuedIndex(queued, envelope.data);
     if (at >= 0) queued = queued.filter((_, index) => index !== at);
   }
   return { ...state, events: [...state.events, envelope], queued };
@@ -247,7 +262,16 @@ export function reduce(state: State, action: Action): State {
       };
     }
     case "queued":
-      return action.id === state.activeId ? { ...state, queued: [...state.queued, action.text] } : state;
+      return action.id === state.activeId
+        ? {
+            ...state,
+            queued: [...state.queued, { text: action.text, images: action.images ?? [], files: action.files ?? [] }],
+          }
+        : state;
+    case "unqueue":
+      return action.id === state.activeId
+        ? { ...state, queued: state.queued.filter((_, index) => index !== action.index) }
+        : state;
     case "page":
       return { ...state, page: action.page };
     case "settings":

@@ -187,6 +187,8 @@ export const api = {
   cancelTurn: (id: string) => invoke<void>("cancel_turn", { id }),
   /** Interrupt the current step so queued steering messages are heard immediately; resolves false if already picked up. */
   deliverQueued: (id: string) => invoke<boolean>("deliver_queued", { id }),
+  /** Remove one queued steering message by 0-based index; resolves false if already picked up. */
+  removeQueued: (id: string, index: number) => invoke<boolean>("remove_queued", { id, index }),
   /** Have the model summarize the conversation now, between turns. Resolves with how many tokens it held before. */
   compactSession: (id: string, focus?: string) => invoke<number>("compact_session", { id, focus: focus?.trim() || null }),
   setWorkspaceTrust: (id: string, trusted: boolean) => invoke<SessionItem>("set_workspace_trust", { id, trusted }),

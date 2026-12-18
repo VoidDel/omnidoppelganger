@@ -423,6 +423,8 @@ export default function App() {
                 onSwitchMode={ctl.switchMode}
                 onCarryOut={ctl.carryOut}
                 onSend={ctl.send}
+                onCancelQueued={ctl.cancelQueued}
+                onRecallQueued={ctl.recallQueued}
               />
             </Suspense>
           ) : (
@@ -520,6 +522,14 @@ export default function App() {
               contextAuto={!!state.settings?.settings.context_auto}
               asideSeed={ctl.asideSeed}
               onClearAsideSeed={() => ctl.setAsideSeed(null)}
+              onRecallAsideQueued={(message) =>
+                ctl.setAsideSeed({
+                  id: Date.now(),
+                  text: message.text,
+                  attachPaths: message.files.length > 0 ? message.files : undefined,
+                  attachImages: message.images.length > 0 ? message.images : undefined,
+                })
+              }
               listedCheck={listedCheck}
               keyedCheck={keyedCheck}
               onSaveLimit={saveLimit}

@@ -11,6 +11,13 @@ export interface Image {
   data: string;
 }
 
+/** A steering message queued while the 分身 is busy, before it lands in the session log. */
+export interface QueuedMessage {
+  text: string;
+  images: Image[];
+  files: string[];
+}
+
 /** What one request cost. `input` is the whole prompt, the cached part included. */
 export interface Tokens {
   input: number;

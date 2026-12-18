@@ -217,13 +217,49 @@ describe("Transcript component (P1-15 & P1-13)", () => {
     expect(onFork).toHaveBeenCalledWith(2, "新分支回合");
   });
 
-  it("renders queued steering message and triggers onDeliverNow on immediate send", () => {
+  it("renders queued steering message with attached files and images and supports deliver, recall, and cancel", () => {
     const onDeliverNow = vi.fn();
-    renderTranscript({ status: "running", queued: ["先改测试文件"], onDeliverNow });
+    const onRecallQueued = vi.fn();
+    const onCancelQueued = vi.fn();
+    const firstMsg = {
+      text: "先改测试文件",
+      images: [{ media_type: "image/png", data: "iVBORw0KGgo=" }],
+      files: ["/workspace/src/app.ts", "/workspace/docs/spec.pdf"],
+    };
+    renderTranscript({
+      status: "running",
+      queued: [
+        firstMsg,
+        {
+          text: "",
+          images: [],
+          files: ["/workspace/notes.md"],
+        },
+      ],
+      onDeliverNow,
+      onRecallQueued,
+      onCancelQueued,
+    });
 
     expect(screen.getByText("先改测试文件")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "立即传音" }));
-    expect(onDeliverNow).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("图片 1")).toBeTruthy();
+    expect(screen.getByText("PNG")).toBeTruthy();
+    expect(screen.getByText("app.ts")).toBeTruthy();
+    expect(screen.getByText("spec.pdf")).toBeTruthy();
+    expect(screen.getByText("notes.md")).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "撤回修改" })[0]);
+    expect(onRecallQueued).toHaveBeenCalledWith(0, firstMsg);
+    fireEvent.click(screen.getAllByRole("button", { name: "取消传音" })[1]);
+    expect(onCancelQueued).toHaveBeenCalledWith(1);
+    expect(onDeliverNow).not.toHaveBeenCalled();
+  });
+
+  it("renders steered notice instead of cancelled when interrupted by immediate steering", () => {
+    const row = makeRow({
+      items: [{ kind: "notice", reason: "steered", error: null }],
+    });
+    renderTranscript({ rows: [row] });
+    expect(screen.getByText("本尊立即传音，已切入新指令。")).toBeTruthy();
   });
 
   it("renders thinking block content as formatted Markdown when expanded", () => {

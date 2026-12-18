@@ -3,7 +3,7 @@ import { api } from "../lib/api";
 import { emptyLive, liveReduce } from "../lib/aside";
 import { type FoldCache, type Usage, foldIncremental, usage } from "../lib/fold";
 import { streamStore } from "../lib/streamStore";
-import type { Image, SessionItem, SessionView, Status, UiEvent } from "../lib/types";
+import type { Image, QueuedMessage, SessionItem, SessionView, Status, UiEvent } from "../lib/types";
 import { ConfirmBubble } from "./ConfirmBubble";
 import { Transcript } from "./Transcript";
 
@@ -29,6 +29,8 @@ export interface AsidePaneProps {
   onAsideId?: (asideId: string | null) => void;
   /** Hand an answer to the main 分身. */
   onForward: (text: string) => void;
+  /** Put a recalled queued steering message back into the aside composer. */
+  onRecallQueued?: (message: QueuedMessage) => void;
   onError: (error: string) => void;
 }
 
@@ -36,7 +38,16 @@ const itemOf = ({ events: _, abandoned_brief: __, ...item }: SessionView): Sessi
 
 const ASK_FIRST = ["它现在做到哪一步了？", "刚才那几步为什么这么改？", "它接下来打算做什么？"];
 
-export function AsidePane({ main, visible, sessions, renderComposer, onAsideId, onForward, onError }: AsidePaneProps) {
+export function AsidePane({
+  main,
+  visible,
+  sessions,
+  renderComposer,
+  onAsideId,
+  onForward,
+  onRecallQueued,
+  onError,
+}: AsidePaneProps) {
   const [aside, setAside] = useState<SessionItem | null>(null);
   const [live, dispatch] = useReducer(liveReduce, emptyLive);
   const [opening, setOpening] = useState(false);
@@ -133,7 +144,7 @@ export function AsidePane({ main, visible, sessions, renderComposer, onAsideId, 
     const id = asideId.current;
     if (!id) return;
     api.sendMessage(id, text, images, files).then(
-      (queued) => queued && dispatch({ type: "queued", text: text.trim() }),
+      (queued) => queued && dispatch({ type: "queued", text: text.trim(), images, files }),
       (error) => onError(String(error)),
     );
   };
@@ -211,6 +222,25 @@ export function AsidePane({ main, visible, sessions, renderComposer, onAsideId, 
           onPicture={(path, snapshot) => api.picture(aside.id, path, snapshot)}
           onForward={onForward}
           onDeliverNow={() => api.deliverQueued(aside.id).catch((error) => onError(String(error)))}
+          onRecallQueued={
+            onRecallQueued
+              ? (index, message) =>
+                  api.removeQueued(aside.id, index).then(
+                    (removed) => {
+                      if (!removed) return;
+                      dispatch({ type: "unqueue", index });
+                      onRecallQueued(message);
+                    },
+                    (error) => onError(String(error)),
+                  )
+              : undefined
+          }
+          onCancelQueued={(index) =>
+            api.removeQueued(aside.id, index).then(
+              (removed) => removed && dispatch({ type: "unqueue", index }),
+              (error) => onError(String(error)),
+            )
+          }
         />
       )}
       {aside &&

@@ -3,7 +3,7 @@ import { inFlight, land } from "../lib/flight";
 import { type Item, type Row, type StreamBlock, type ToolItem, documentLabel, fileSize, shortCount, undoableTurns } from "../lib/fold";
 import { useMenuFocus } from "../lib/menuFocus";
 import { EMPTY_STREAM, useSessionStream } from "../lib/streamStore";
-import type { Decision, Image, Mode, Reply, SessionItem, Status } from "../lib/types";
+import type { Decision, Image, Mode, QueuedMessage, Reply, SessionItem, Status } from "../lib/types";
 import type { ComposerQuoteInput } from "./Composer";
 import { ConfirmBubble } from "./ConfirmBubble";
 import { Icon } from "./Icon";
@@ -70,6 +70,8 @@ function notice(reason: string, error: string | null): string {
   switch (reason) {
     case "cancelled":
       return "本尊收回了分身。";
+    case "steered":
+      return "本尊立即传音，已切入新指令。";
     case "refusal":
       return "此事分身不肯接：模型拒绝了这个请求。";
     case "max_tokens":
@@ -330,7 +332,7 @@ export interface Props {
   sessionId?: string;
   rows: Row[];
   stream?: StreamBlock[];
-  queued: string[];
+  queued: QueuedMessage[];
   status: Status;
   mode: Mode;
   origin: "user" | "agent" | "schedule";
@@ -348,6 +350,8 @@ export interface Props {
   versionOf?: (path: string, snapshot?: string) => number | undefined;
   onForward?: (text: string) => void;
   onDeliverNow?: () => void;
+  onRecallQueued?: (index: number, message: QueuedMessage) => void;
+  onCancelQueued?: (index: number) => void;
   onQuoteToMain?: (quote: ComposerQuoteInput) => void;
   onQuoteToAside?: (quote: ComposerQuoteInput) => void;
   onAttachToMain?: (path: string) => void;
@@ -431,31 +435,118 @@ function SaidText({ text }: { text: string }) {
   );
 }
 
-function Queued({ text, onDeliverNow }: { text: string; onDeliverNow?: () => void }) {
+function Queued({
+  message,
+  onDeliverNow,
+  onRecall,
+  onCancel,
+  onViewImage,
+}: {
+  message: QueuedMessage;
+  onDeliverNow?: () => void;
+  onRecall?: () => void;
+  onCancel?: () => void;
+  onViewImage: (images: Image[], at: number) => void;
+}) {
   const [sent, setSent] = useState(false);
+  const [acting, setActing] = useState(false);
+  const { text, images, files } = message;
+  const hasAttachments = images.length > 0 || files.length > 0;
+  const hasActions = !!(onDeliverNow || onRecall || onCancel);
+  const disabled = sent || acting;
   return (
     <div className="said-queued">
       <div className="original queued">
         <span className="seal" aria-hidden="true">
           音
         </span>
-        <div className="said-text">{text || "（附件）"}</div>
-        {onDeliverNow && (
-          <button
-            type="button"
-            className="icon-button queued-now"
-            disabled={sent}
-            title={sent ? "正在立即传音…" : "立即传音：打断当前这一步，马上把这句话交给分身"}
-            onClick={() => {
-              setSent(true);
-              onDeliverNow();
-            }}
-          >
-            <Icon name="send" size={14} />
-            <span className="sr-only">立即传音</span>
-          </button>
+        <div className="original-content">
+          {(text || !hasAttachments) && <div className="said-text">{text || "（附件）"}</div>}
+          {images.length > 0 && (
+            <div className="shots">
+              {images.map((image, at) => {
+                const ext = image.media_type.replace(/^image\//, "").toUpperCase() || "IMG";
+                return (
+                  <span key={at} className="file-chip openable shot-chip">
+                    <button
+                      type="button"
+                      className="file-chip-open"
+                      title="点开看大图（支持缩放）"
+                      onClick={() => onViewImage(images, at)}
+                    >
+                      <img className="shot-chip-thumb" src={imageSource(image)} alt={`本尊附的第 ${at + 1} 张图`} />
+                      <span className="file-chip-name">图片 {at + 1}</span>
+                      <span className="file-chip-size">{ext}</span>
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          )}
+        </div>
+        {hasActions && (
+          <div className="queued-actions">
+            {onDeliverNow && (
+              <button
+                type="button"
+                className="icon-button queued-now"
+                disabled={disabled}
+                title={sent ? "正在立即传音…" : "立即传音：打断当前这一步，马上把这句话交给分身"}
+                onClick={() => {
+                  setSent(true);
+                  onDeliverNow();
+                }}
+              >
+                <Icon name="send" size={14} />
+                <span className="sr-only">立即传音</span>
+              </button>
+            )}
+            {onRecall && (
+              <button
+                type="button"
+                className="icon-button queued-action"
+                disabled={disabled}
+                title="撤回修改：撤回这条在途传音并放回输入框修改"
+                onClick={() => {
+                  setActing(true);
+                  onRecall();
+                }}
+              >
+                <Icon name="arrow-counterclockwise" size={14} />
+                <span className="sr-only">撤回修改</span>
+              </button>
+            )}
+            {onCancel && (
+              <button
+                type="button"
+                className="icon-button queued-action queued-cancel"
+                disabled={disabled}
+                title="取消传音：撤回并放弃这条在途传音"
+                onClick={() => {
+                  setActing(true);
+                  onCancel();
+                }}
+              >
+                <Icon name="x-lg" size={14} />
+                <span className="sr-only">取消传音</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
+      {files.length > 0 && (
+        <div className="said-files">
+          {files.map((path) => {
+            const name = path.replace(/^.*[\\/]/, "") || path;
+            return (
+              <span key={path} className="file-chip" title={path}>
+                <Icon name="file-earmark-text" size={14} />
+                <span className="file-chip-name">{name}</span>
+              </span>
+            );
+          })}
+        </div>
+      )}
       <div className="said-foot">
         <span className="said-meta">{sent ? "正在打断当前步骤，立即传音…" : "传音在途，分身做完这一步就会听到"}</span>
       </div>
@@ -848,6 +939,8 @@ export function Transcript({
   versionOf,
   onForward,
   onDeliverNow,
+  onRecallQueued,
+  onCancelQueued,
   onQuoteToMain,
   onQuoteToAside,
   onAttachToMain,
@@ -1311,8 +1404,15 @@ export function Transcript({
           {queued.length > 0 && (
             <section className="turn turn-queued">
               <div className="turn-said">
-                {queued.map((text, at) => (
-                  <Queued key={at} text={text} onDeliverNow={frozen ? undefined : onDeliverNow} />
+                {queued.map((message, at) => (
+                  <Queued
+                    key={at}
+                    message={message}
+                    onDeliverNow={frozen ? undefined : onDeliverNow}
+                    onRecall={frozen || !onRecallQueued ? undefined : () => onRecallQueued(at, message)}
+                    onCancel={frozen || !onCancelQueued ? undefined : () => onCancelQueued(at)}
+                    onViewImage={(images, imgAt) => setViewing({ images, at: imgAt })}
+                  />
                 ))}
               </div>
             </section>

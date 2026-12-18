@@ -15,7 +15,7 @@ import { api } from "../lib/api";
 import type { Row, Usage } from "../lib/fold";
 import { turnAt } from "../lib/replay";
 import type { SlashCommand } from "../lib/slash";
-import type { Envelope, Mode, Provider, SessionItem, SettingsView, Status } from "../lib/types";
+import type { Envelope, Mode, Provider, QueuedMessage, SessionItem, SettingsView, Status } from "../lib/types";
 import { AgentJobsPane } from "./AgentJobsPane";
 import { joinWs } from "./AppPanes";
 import { AsidePane } from "./AsidePane";
@@ -36,7 +36,7 @@ export interface ActiveSessionStageProps {
   active: SessionItem;
   sessions: SessionItem[];
   events: Envelope[];
-  queued: string[];
+  queued: QueuedMessage[];
   status: Status;
   rows: Row[];
   stops: number[];
@@ -89,6 +89,8 @@ export interface ActiveSessionStageProps {
   onSwitchMode: (mode: Mode) => Promise<void>;
   onCarryOut: ComponentProps<typeof Composer>["onCarryOut"];
   onSend: ComponentProps<typeof Composer>["onSend"];
+  onCancelQueued: (index: number) => void;
+  onRecallQueued: (index: number, message: QueuedMessage) => void;
 }
 
 export function ActiveSessionStage(props: ActiveSessionStageProps) {
@@ -234,6 +236,8 @@ export function ActiveSessionStage(props: ActiveSessionStageProps) {
                 onPicture={props.onPicture}
                 versionOf={props.versionOf}
                 onDeliverNow={replay ? undefined : handleDeliverNow}
+                onRecallQueued={replay ? undefined : props.onRecallQueued}
+                onCancelQueued={replay ? undefined : props.onCancelQueued}
                 onQuoteToMain={replay ? undefined : props.onQuoteIntoMain}
                 onQuoteToAside={canAside ? props.onQuoteIntoAside : undefined}
                 onAttachToMain={replay ? undefined : props.onAttachIntoMain}
@@ -338,6 +342,7 @@ export interface AppRightPanelProps {
   contextAuto: boolean;
   asideSeed: ComposerSeed | null;
   onClearAsideSeed: () => void;
+  onRecallAsideQueued: (message: QueuedMessage) => void;
   listedCheck: (provider: string) => boolean;
   keyedCheck: (provider: string) => boolean;
   onSaveLimit: (limit: number | "auto", onDone: () => void) => void;
@@ -435,6 +440,7 @@ export function AppRightPanel(props: AppRightPanelProps) {
                       sessions={props.sessions}
                       onAsideId={props.onAsideId}
                       onForward={props.onForwardFromAside}
+                      onRecallQueued={props.onRecallAsideQueued}
                       onError={props.onError}
                       renderComposer={({ aside, status: asideStatus, usage: asideUsage, onItem, onSend: sendAside, onStop: stopAside, onCompact: compactAside }) => (
                         <Composer

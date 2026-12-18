@@ -37,6 +37,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         sessions::undo_turn,
         sessions::cancel_turn,
         sessions::deliver_queued,
+        sessions::remove_queued,
         sessions::compact_session,
         sessions::set_workspace_trust,
         // Workbench, attachments, pictures & paste lifecycle
