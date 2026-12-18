@@ -3320,7 +3320,7 @@ dependencies = [
 
 [[package]]
 name = "odg-cli"
-version = "0.8.16"
+version = "0.8.17"
 dependencies = [
  "odg-core",
  "serde_json",
@@ -3330,7 +3330,7 @@ dependencies = [
 
 [[package]]
 name = "odg-core"
-version = "0.8.16"
+version = "0.8.17"
 dependencies = [
  "calamine",
  "chrono",
@@ -3360,7 +3360,7 @@ dependencies = [
 
 [[package]]
 name = "omnidoppelganger"
-version = "0.8.16"
+version = "0.8.17"
 dependencies = [
  "block2",
  "notify",
