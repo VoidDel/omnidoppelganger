@@ -723,7 +723,7 @@ impl<L: Llm + 'static> RemoteHub<L> {
                 #[cfg(not(windows))]
                 {
                     let _ = (distro, user, sh_script);
-                    return Err(coded(ERR_WSL_UNAVAILABLE, "WSL 仅在 Windows 平台上可用。"));
+                    Err(coded(ERR_WSL_UNAVAILABLE, "WSL 仅在 Windows 平台上可用。"))
                 }
                 #[cfg(windows)]
                 {

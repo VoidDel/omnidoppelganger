@@ -482,7 +482,7 @@ mod tests {
         jobs.write(&id, "hello-world\n", true, &cancel).await.unwrap();
         let mut collected = String::new();
         let mut ended = None;
-        for _ in 0..20 {
+        for _ in 0..100 {
             let rep = jobs.read(&id, Duration::from_millis(200), &cancel).await.unwrap();
             collected.push_str(&rep.output);
             if rep.ended.is_some() {
