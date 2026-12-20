@@ -276,7 +276,10 @@ mod linux {
         if (st.f_flag & libc::ST_NODIRATIME) != 0 {
             flags |= libc::MS_NODIRATIME;
         }
-        if (st.f_flag & libc::ST_RELATIME) != 0 {
+        // Rust's `libc` crate omits `ST_RELATIME` on Linux musl targets even though
+        // the Linux kernel's `statfs`/`statvfs` exposes the same `0x1000` (4096) flag.
+        const LINUX_ST_RELATIME: libc::c_ulong = 0x1000;
+        if (st.f_flag & LINUX_ST_RELATIME) != 0 {
             flags |= libc::MS_RELATIME;
         }
         flags

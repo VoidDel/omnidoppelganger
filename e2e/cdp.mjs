@@ -77,7 +77,9 @@ export async function connect(port, timeoutMs = 60_000) {
   const button = (text) => {
     const wanted = JSON.stringify(text);
     const enabled = `[...document.querySelectorAll("button")].filter((b) => !b.disabled)`;
-    return `(${enabled}.find((b) => b.textContent.trim() === ${wanted}) ?? ${enabled}.find((b) => b.textContent.includes(${wanted})))`;
+    const exact = `(b) => b.textContent.trim() === ${wanted} || (b.getAttribute("aria-label") ?? "").trim() === ${wanted}`;
+    const partial = `(b) => b.textContent.includes(${wanted}) || (b.getAttribute("aria-label") ?? "").includes(${wanted})`;
+    return `(${enabled}.find(${exact}) ?? ${enabled}.find(${partial}))`;
   };
 
   return {
