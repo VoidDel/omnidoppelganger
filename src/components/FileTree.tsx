@@ -389,10 +389,10 @@ export function FileTree({
   const handleTreeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (found !== null || flatNodes.length === 0) return;
     const target = event.target as HTMLElement | null;
-    if (!target || target.getAttribute("role") !== "treeitem") return;
+    if (target?.getAttribute("role") !== "treeitem") return;
     const focusedPath = target.dataset.treePath ?? selectedPath;
     const idx = flatNodes.findIndex((n) => n.entry.path === focusedPath);
-    const curIdx = idx >= 0 ? idx : 0;
+    const curIdx = Math.max(idx, 0);
     const cur = flatNodes[curIdx];
     if (!cur) return;
 

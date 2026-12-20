@@ -170,7 +170,7 @@ export function useSlashCommands({
         hint: tr("slash.new.hint"),
         run: () => actionsRef.current.createIn(activeOrigin, false, activeRemote),
       },
-      ...(actionsRef.current.openRemote
+      ...(hasOpenRemote
         ? [
             {
               name: "remote",

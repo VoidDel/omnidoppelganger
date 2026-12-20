@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
+
+use tokio_util::sync::CancellationToken;
 
 use crate::remote::types::{PortForwardInfo, RemoteReadyBanner};
 use crate::sync_ext::MutexExt;
@@ -63,11 +65,34 @@ pub trait RpcHandler: Send + Sync + 'static {
 
 type PendingMap = HashMap<u64, oneshot::Sender<Result<Value, String>>>;
 
+// A caller may drop its future at any await point, including in select!.
+struct PendingCall<'a> {
+    peer: &'a RpcPeer,
+    id: u64,
+}
+
+impl Drop for PendingCall<'_> {
+    fn drop(&mut self) {
+        self.peer.pending.lock_unpoisoned().remove(&self.id);
+    }
+}
+
+// Never append another frame after cancellation midway through an NDJSON write.
+struct FrameWrite<'a>(&'a RpcPeer, bool);
+
+impl Drop for FrameWrite<'_> {
+    fn drop(&mut self) {
+        if !self.1 {
+            self.0.fail_all("[ERR_REMOTE_DISCONNECTED] 远程通道写入中断。");
+        }
+    }
+}
+
 pub struct RpcPeer {
     writer: AsyncMutex<Box<dyn AsyncWrite + Unpin + Send>>,
     next_id: AtomicU64,
     pending: Mutex<PendingMap>,
-    closed: AtomicBool,
+    closed: CancellationToken,
 }
 
 impl RpcPeer {
@@ -76,12 +101,12 @@ impl RpcPeer {
             writer: AsyncMutex::new(writer),
             next_id: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
-            closed: AtomicBool::new(false),
+            closed: CancellationToken::new(),
         })
     }
 
     pub fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
+        self.closed.is_cancelled()
     }
 
     async fn send_frame(&self, frame: &RpcFrame) -> Result<(), String> {
@@ -90,15 +115,23 @@ impl RpcPeer {
         }
         let mut line = serde_json::to_vec(frame).map_err(|e| format!("RPC 序列化失败：{e}"))?;
         line.push(b'\n');
-        let mut guard = self.writer.lock().await;
-        guard
-            .write_all(&line)
-            .await
-            .map_err(|e| format!("[ERR_REMOTE_DISCONNECTED] 写入远程通道失败：{e}"))?;
-        guard
-            .flush()
-            .await
-            .map_err(|e| format!("[ERR_REMOTE_DISCONNECTED] 刷新远程通道失败：{e}"))
+        let disconnected = || "[ERR_REMOTE_DISCONNECTED] 远程通道已断开。".to_string();
+        let mut guard = tokio::select! {
+            biased;
+            () = self.closed.cancelled() => return Err(disconnected()),
+            writer = self.writer.lock() => writer,
+        };
+        let mut write = FrameWrite(self, false);
+        tokio::select! {
+            biased;
+            () = self.closed.cancelled() => return Err(disconnected()),
+            result = async {
+                guard.write_all(&line).await?;
+                guard.flush().await
+            } => result.map_err(|e| format!("[ERR_REMOTE_DISCONNECTED] 写入远程通道失败：{e}"))?,
+        }
+        write.1 = true;
+        Ok(())
     }
 
     pub async fn notify(&self, topic: &str, payload: Value) -> Result<(), String> {
@@ -110,25 +143,39 @@ impl RpcPeer {
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
-        if self.is_closed() {
-            return Err("[ERR_REMOTE_DISCONNECTED] 远程连接已关闭。".to_string());
-        }
+        let seconds = match method {
+            "server/ping" | "pty/write" | "pty/resize" | "jobs/list" | "jobs/read_output" => 30,
+            "llm/stream" | "session/compact" | "session/auto_title" | "runtime/install" | "lsp/install"
+            | "host/paint_image" | "host/mcp_call" => 1800,
+            _ => 300,
+        };
+        self.call_with_timeout(method, params, Duration::from_secs(seconds))
+            .await
+    }
+
+    async fn call_with_timeout(&self, method: &str, params: Value, limit: Duration) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        self.pending.lock_unpoisoned().insert(id, tx);
-        if let Err(err) = self
-            .send_frame(&RpcFrame::Request {
+        {
+            let mut pending = self.pending.lock_unpoisoned();
+            if self.is_closed() {
+                return Err("[ERR_REMOTE_DISCONNECTED] 远程连接已关闭。".to_string());
+            }
+            pending.insert(id, tx);
+        }
+        let _pending = PendingCall { peer: self, id };
+        tokio::time::timeout(limit, async {
+            self.send_frame(&RpcFrame::Request {
                 id,
                 method: method.to_string(),
                 params,
             })
-            .await
-        {
-            self.pending.lock_unpoisoned().remove(&id);
-            return Err(err);
-        }
-        rx.await
-            .map_err(|_| "[ERR_REMOTE_DISCONNECTED] 远程守护进程在响应前断开。".to_string())?
+            .await?;
+            rx.await
+                .map_err(|_| "[ERR_REMOTE_DISCONNECTED] 远程守护进程在响应前断开。".to_string())?
+        })
+        .await
+        .map_err(|_| format!("[ERR_REMOTE_TIMEOUT] {method} 超时，远端操作可能仍在执行。"))?
     }
 
     pub async fn call_typed<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T, String> {
@@ -137,7 +184,7 @@ impl RpcPeer {
     }
 
     pub fn fail_all(&self, reason: &str) {
-        self.closed.store(true, Ordering::Release);
+        self.closed.cancel();
         let drained: Vec<_> = self.pending.lock_unpoisoned().drain().map(|(_, tx)| tx).collect();
         for tx in drained {
             let _ = tx.send(Err(reason.to_string()));
@@ -281,7 +328,11 @@ fn spawn_reader_loop_with_signal<R, H>(
         let mut line = Vec::with_capacity(4096);
         let disconnect_reason = loop {
             line.clear();
-            match read_bounded_line(&mut reader, &mut line, MAX_RPC_LINE_BYTES).await {
+            let read = tokio::select! {
+                () = peer.closed.cancelled() => break "[ERR_REMOTE_DISCONNECTED] 远程通道已断开。".to_string(),
+                result = read_bounded_line(&mut reader, &mut line, MAX_RPC_LINE_BYTES) => result,
+            };
+            match read {
                 Ok(0) => break "[ERR_REMOTE_DISCONNECTED] 远程连接已闭合。".to_string(),
                 Ok(_) => {
                     let trimmed = match std::str::from_utf8(&line) {
@@ -633,6 +684,42 @@ impl RemoteTunnelEndpoints {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn timeout_cancellation_and_disconnect_release_pending_calls() {
+        let peer = RpcPeer::new(Box::new(tokio::io::sink()));
+        for _ in 0..3 {
+            let err = peer
+                .call_with_timeout("silent", Value::Null, Duration::from_millis(1))
+                .await
+                .unwrap_err();
+            assert!(err.starts_with("[ERR_REMOTE_TIMEOUT]"));
+            assert!(peer.pending.lock_unpoisoned().is_empty());
+        }
+        {
+            let mut request = std::pin::pin!(peer.call("cancel", Value::Null));
+            assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(request.as_mut().poll(cx).is_pending())).await);
+            assert_eq!(peer.pending.lock_unpoisoned().len(), 1);
+        }
+        assert!(peer.pending.lock_unpoisoned().is_empty());
+        let (res, ()) = tokio::join!(biased; peer.call("wait", Value::Null), async { peer.fail_all("closed") });
+        assert_eq!(res.unwrap_err(), "closed");
+        assert!(peer.pending.lock_unpoisoned().is_empty());
+        assert!(peer.call("late", Value::Null).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn partial_frame_timeout_closes_the_channel() {
+        let (write, _unread) = tokio::io::duplex(2);
+        let peer = RpcPeer::new(Box::new(write));
+        assert!(
+            peer.call_with_timeout("blocked", Value::Null, Duration::from_millis(10))
+                .await
+                .is_err()
+        );
+        assert!(peer.is_closed());
+        assert!(peer.pending.lock_unpoisoned().is_empty());
+    }
 
     struct EchoServer {
         tunnels: Arc<RemoteTunnelEndpoints>,

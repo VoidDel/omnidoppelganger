@@ -19,7 +19,10 @@
     "enabled": true,
     "rules": {
       "correctness": {
-        "useExhaustiveDependencies": "warn",
+        "useExhaustiveDependencies": {
+          "level": "error",
+          "options": { "reportUnnecessaryDependencies": false }
+        },
         "useHookAtTopLevel": "error",
         "noUnusedVariables": "error",
         "noUnusedImports": "error"

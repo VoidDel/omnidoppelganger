@@ -1,19 +1,19 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ToolItem } from "../lib/fold";
 import { type Draft, blank, choose, isAnswered, replyOf, sayReply } from "../lib/questions";
 import type { Reply } from "../lib/types";
 
 /** The seconds left until `expiresAt`, counted down while the page is open; null when there is no end. */
 export function useSecondsLeft(expiresAt: string | undefined, frozen: boolean): number | null {
-  const left = () => (expiresAt ? Math.max(0, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 1000)) : null);
+  const left = useCallback(() => (expiresAt ? Math.max(0, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 1000)) : null), [expiresAt]);
   const [seconds, setSeconds] = useState(left);
   useEffect(() => {
     if (!expiresAt || frozen) return;
     setSeconds(left());
     const timer = setInterval(() => setSeconds(left()), 250);
     return () => clearInterval(timer);
-  }, [expiresAt, frozen]);
-  return frozen ? null : seconds;
+  }, [expiresAt, frozen, left]);
+  return frozen || !expiresAt ? null : seconds;
 }
 
 interface Props {

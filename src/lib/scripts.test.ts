@@ -124,7 +124,7 @@ function buildValidRepoFixture(version = "0.8.15"): Record<string, string> {
     "doc/user-guide.md": docBody,
     "doc/ROADMAP.md": `## 现状（v${version}）\n`,
     "doc/TOOLS.md": `基线更新至 \`v${version}\`\n支持 \`batch_inspect\` 与 \`read_only\`。\n`,
-    "doc/privacy.md": "说明：`auto_update_runtime`、`/v1/models`、`agy`。\n",
+    "doc/privacy.md": "说明：`auto_update_runtime`、`/v1/models`、`agy`。\n- **Remote & Container (~/.odg/cache/server/)**\n- **外境与容器 (~/.odg/cache/server/)**\n",
     "doc/faq.md": "常见问题。\n",
   };
 }
@@ -152,6 +152,16 @@ describe("scripts/check-docs.mjs & scripts/bump-version.mjs", () => {
     withTempRepo(base, (dir) => {
       const ok = checkDocsMod.checkDocs({ rootDir: dir });
       expect(ok.ok).toBe(true);
+    });
+
+    withTempRepo({
+      ...base,
+      ".github/workflows/release.yml": "tauri_args: --target universal-apple-darwin",
+      "doc/privacy.md": base["doc/privacy.md"] + "- **外境与容器自动部署 (~/.odg/cache/server/)**\n",
+    }, (dir) => {
+      const { errors } = checkDocsMod.checkDocs({ rootDir: dir });
+      expect(errors.some((e) => e.includes("remote bootstrap disclosure (中文), found 2"))).toBe(true);
+      expect(errors.some((e) => e.includes("Universal macOS"))).toBe(true);
     });
 
     const broken = {

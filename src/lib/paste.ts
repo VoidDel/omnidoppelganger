@@ -56,7 +56,7 @@ export function detectPasteKind(raw: string): DetectedPaste {
       } catch {
         // Not valid JSON; fall through.
       }
-    } else if (/^[\[{]\s*"/.test(trimmed)) {
+    } else if (/^[[{]\s*"/.test(trimmed)) {
       return { kind: "json", ext: "json", label: "JSON", lines };
     }
   }

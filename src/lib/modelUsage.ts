@@ -241,7 +241,7 @@ export function useProviderQuota(source: QuotaSource) {
     const cached = readCachedQuota(cacheKey);
     if (cached) setQuota(cached);
     refresh(false);
-  }, [kind, providerId, cacheKey, refresh]);
+  }, [kind, cacheKey, refresh]);
 
   useEffect(() => {
     if (!quota) return;

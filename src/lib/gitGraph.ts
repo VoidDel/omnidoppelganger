@@ -88,7 +88,7 @@ export function layoutGitGraph(commits: GitCommitItem[]): GitGraphLayout {
 
   const allocSlot = (hash: string, preferredColor?: number): { col: number; colorIdx: number } => {
     const colorIdx = preferredColor ?? nextColor++ % GRAPH_COLORS.length;
-    const emptyAt = lanes.findIndex((s) => s === null);
+    const emptyAt = lanes.indexOf(null);
     if (emptyAt >= 0) {
       lanes[emptyAt] = { hash, colorIdx };
       return { col: emptyAt, colorIdx };

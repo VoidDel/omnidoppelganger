@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
 
 /** Where the note stands: at the mark's left edge or held inside the window, under the mark or over it. */
@@ -36,11 +36,11 @@ export function Info({ children, label = "说明" }: { children: ReactNode; labe
     window.clearTimeout(leaving.current);
     leaving.current = window.setTimeout(() => setShown(false), 120);
   };
-  const shut = () => {
+  const shut = useCallback(() => {
     window.clearTimeout(leaving.current);
     setShown(false);
     setKept(false);
-  };
+  }, []);
   // Placed once it has a size: under the mark, or over it where there is no room under; never off the window's side.
   useLayoutEffect(() => {
     if (!open || !mark.current || !note.current) return setPlace(null);
@@ -65,7 +65,7 @@ export function Info({ children, label = "说明" }: { children: ReactNode; labe
       window.removeEventListener("pointerdown", away, true);
       window.removeEventListener("resize", shut);
     };
-  }, [open]);
+  }, [open, shut]);
   useEffect(() => () => window.clearTimeout(leaving.current), []);
   return (
     <span className="info" onMouseEnter={show} onMouseLeave={hide}>

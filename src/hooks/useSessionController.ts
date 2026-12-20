@@ -186,12 +186,14 @@ export function useSessionController() {
   const active = state.sessions.find((session) => session.id === state.activeId);
   const activeId = state.activeId;
   const costCacheRef = useRef<SessionCostCache | null>(null);
+  const provider = active?.provider;
+  const model = active?.model;
   const costUsd = useMemo(() => {
-    if (!active) return null;
-    const next = sessionCostUsdIncremental(costCacheRef.current, state.events, active.provider, active.model);
+    if (provider === undefined || model === undefined) return null;
+    const next = sessionCostUsdIncremental(costCacheRef.current, state.events, provider, model);
     costCacheRef.current = next;
     return next.value;
-  }, [state.events, active?.provider, active?.model]);
+  }, [state.events, provider, model]);
 
   const openFile = useCallback(
     (path: string, reveal: boolean, snapshot?: string, version?: number) =>

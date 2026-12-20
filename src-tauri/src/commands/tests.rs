@@ -1926,3 +1926,27 @@ async fn app_core_remote_loopback_session_bridges_llm_mirrors_log_tunnels_ports_
 
     core.remote.shutdown_all();
 }
+
+#[tokio::test]
+async fn concurrent_remote_connect_disconnect_and_reconnect() {
+    let (_tmp, _ws, _llm, core, _events) = setup_core();
+    let target = odg_core::remote::RemoteTarget::Loopback {
+        label: "test".into(),
+        remote_home: None,
+    };
+    let hub = &core.remote;
+    let connect = || hub.ensure_connected(&core, &target);
+    let (cancelled, ()) = tokio::join!(biased; connect(), async { hub.disconnect(&target.connection_key()) });
+    assert!(cancelled.is_err());
+    let (a, b) = tokio::join!(connect(), connect());
+    let a = a.unwrap();
+    assert!(Arc::ptr_eq(&a, &b.unwrap()));
+    hub.disconnect(&target.connection_key());
+    assert!(a.peer.is_closed());
+    let next = connect().await.unwrap();
+    assert_ne!(a.conn_seq, next.conn_seq);
+    next.peer.call("server/ping", Value::Null).await.unwrap();
+    assert!(Arc::ptr_eq(&next, &connect().await.unwrap()));
+    hub.shutdown_all();
+    assert!(next.peer.is_closed());
+}

@@ -34,6 +34,11 @@ type ResizeCallback = () => void;
 const resizeRegistry = new Map<Element, Set<ResizeCallback>>();
 let sharedResizeObserver: ResizeObserver | null = null;
 
+function renderedText(element: HTMLElement): string | null {
+  // biome-ignore lint/performance/useDomNodeTextContent: Copy visible paragraphs with their rendered line breaks on user request.
+  return (element.innerText || element.textContent || "").trim() || null;
+}
+
 function observeSharedResize(el: Element, cb: ResizeCallback): () => void {
   if (typeof ResizeObserver === "undefined") return () => undefined;
   if (!sharedResizeObserver) {
@@ -1162,10 +1167,10 @@ export function Transcript({
     let blockText: string | null = null;
     let blockLabel = "复制整段内容";
     if (proseEl) {
-      blockText = (proseEl.innerText || proseEl.textContent || "").trim() || null;
+      blockText = renderedText(proseEl);
       blockLabel = "复制整段回复";
     } else if (originalEl) {
-      blockText = (originalEl.innerText || originalEl.textContent || "").trim() || null;
+      blockText = renderedText(originalEl);
       blockLabel = "复制这条消息";
     }
 

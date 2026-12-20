@@ -68,8 +68,6 @@ OmniDoppelganger（`odg`）是一款本地优先的编码 Agent 桌面与命令�
    - **检查应用更新**：在“设置 › 关于 › 版本与更新”点击 **检查更新**（或确认执行经 Ed25519 签名校验的应用内更新）时，向 GitHub 公开接口（`api.github.com` / `github.com`）查询或下载最新发布版本；不点不请求。
    - **第三方灵宝坊（`~/.odg/cache/marketplaces/`）**：在“设置 › 灵宝 › 灵宝坊”或命令行执行 `odg plugin source add|refresh` 时，仅拉取你显式添加的插件市场仓库或 JSON 目录索引并缓存在本机 `cache/marketplaces/<id>.json`；切换查看灵宝坊列表仅读取本地缓存，无任何后台静默请求。安装插件（`install_plugin` 或 `odg plugin install`）仅在你主动点击或批准后执行，并在清单声明 `sha` 时严格核验 Git 提交哈希。
    - **语言服务（`~/.odg/lsp/`）与文房 Python 运行时（`~/.odg/runtime/`）**：**默认绝不在后台静默联网自动升级**。文房依赖库随版本变更的自动补装受设置项 `auto_update_runtime` 控制（默认关闭）；仅在你主动点击安装/更新、在对话中批准 `document_runtime` 工具，或在设置中显式开启 `auto_update_runtime` 时，应用才会向官方发布源（GitHub Releases、PyPI 或你通过 `ODG_PYTHON_MIRROR` / `PIP_INDEX_URL` 配置的镜像源）下载对应文件并在本机严格核验 SHA-256 校验码。
-   - **外境与容器无头服务端按需部署（`~/.odg/cache/server/`）**：当你主动连接尚未安装同版本 `odg` 的 WSL、SSH 远端主机或 Docker / Podman 容器（且未设置 `ODG_REMOTE_BIN_OVERRIDE`）时，宿主机从 GitHub Releases 下载对应架构的 `odg-cli` 压缩包与 `SHA256SUMS.txt`，在本机完成 SHA-256 校验并缓存在 `cache/server/` 后，通过既有 WSL / SSH / 容器标准输入管道流式部署并启动 `odg serve --stdio`。云端模型请求默认由宿主机反向桥接转发，不会向远端磁盘写入任何 API 密钥。
-   - **外境与容器无头服务端自动部署（`~/.odg/cache/server/`）**：仅当你主动发起连接某个 WSL、SSH 远端或 Docker/Podman 容器且目标环境尚未安装同版本 `odg`（且未设置 `ODG_REMOTE_BIN_OVERRIDE`）时，桌面宿主机才会从 GitHub Releases 下载对应架构的 `odg-cli` 压缩包与 `SHA256SUMS.txt`，在本机校验 SHA-256 后缓存在 `cache/server/` 并经现有管道流式注入启动 `odg serve --stdio`；云端模型请求默认由本机反向桥接，API 密钥不会写入远端磁盘。
    - **外境与容器无头服务端按需部署（`~/.odg/cache/server/`）**：仅当你主动发起 WSL、SSH 远端或 Docker/Podman 容器连接，且目标环境尚未安装同版本 `odg`（且未设置 `ODG_REMOTE_BIN_OVERRIDE` 本地覆盖路径）时，宿主机才会从 GitHub Releases 下载对应架构的 `odg-cli` 发布包与 `SHA256SUMS.txt`，在本机完成 SHA-256 校验并缓存在 `cache/server/` 后经现有管道流式注入启动 `odg serve --stdio`；云端模型请求默认经宿主机反向桥接，API 密钥不写入远端磁盘。
 
 ## 彻底删除数据

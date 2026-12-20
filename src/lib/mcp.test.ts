@@ -25,7 +25,7 @@ describe("a 法器 added by hand", () => {
   });
 
   it("goes from the form to an entry and back", () => {
-    const entry = { command: "node", args: ["C:\\My Tools\\s.js"], env: { TOKEN: "${TOKEN}" } };
+    const entry = { command: "node", args: ["C:\\My Tools\\s.js"], env: { TOKEN: `\${TOKEN}` } };
     const form = toForm("tools", entry);
     expect(form).toMatchObject({ name: "tools", runs: "command", line: 'node "C:\\My Tools\\s.js"' });
     expect(fromForm(form)).toEqual(entry);

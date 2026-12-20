@@ -32,7 +32,7 @@ export function useMenuFocus(
     } else if (!open && wasOpenRef.current) {
       const target = triggerRef?.current ?? savedTriggerRef.current;
       savedTriggerRef.current = null;
-      if (target && target.isConnected) {
+      if (target?.isConnected) {
         target.focus();
       }
     }

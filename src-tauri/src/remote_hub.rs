@@ -111,11 +111,25 @@ impl RemoteConn {
     }
 }
 
+// Publish one attempt per target. Waiters share failures too, so they cannot
+// retry initialization on a cell already removed from the registry.
+#[derive(Default)]
+struct ConnectionAttempt {
+    result: OnceCell<Result<Arc<RemoteConn>, String>>,
+    cancel: CancellationToken,
+}
+
+impl ConnectionAttempt {
+    fn get(&self) -> Option<&Arc<RemoteConn>> {
+        self.result.get()?.as_ref().ok()
+    }
+}
+
 pub struct RemoteHub<L: Llm + 'static = odg_core::providers::Router> {
     profiles_path: PathBuf,
     cache_dir: PathBuf,
     next_conn_seq: AtomicU64,
-    connections: Mutex<HashMap<String, Arc<OnceCell<Arc<RemoteConn>>>>>,
+    connections: Mutex<HashMap<String, Arc<ConnectionAttempt>>>,
     last_errors: Mutex<HashMap<String, (RemoteTarget, String)>>,
     session_meta: Mutex<HashMap<String, RemoteSessionMeta>>,
     pty_owners: Mutex<HashMap<String, (String, String)>>,
@@ -545,17 +559,40 @@ impl<L: Llm + 'static> RemoteHub<L> {
             .collect()
     }
 
-    pub fn disconnect(&self, key: &str) {
+    // Call with the registry locked so a replacement connection cannot inherit
+    // or lose the old connection's terminals, forwarding rules or busy state.
+    fn clear_connection_state(&self, key: &str) {
         self.tunnels.stop_connection(key);
-        self.last_errors.lock_unpoisoned().remove(key);
-        if let Some(cell) = self.connections.lock_unpoisoned().remove(key)
-            && let Some(conn) = cell.get()
-        {
-            conn.shutdown();
-        }
         self.pty_owners
             .lock_unpoisoned()
             .retain(|_, (owner_key, _)| owner_key != key);
+        for meta in self.session_meta.lock_unpoisoned().values_mut() {
+            if meta
+                .summary
+                .remote
+                .as_ref()
+                .map(RemoteTarget::connection_key)
+                .as_deref()
+                == Some(key)
+            {
+                meta.status = odg_core::agent::Status::Idle;
+            }
+        }
+    }
+
+    pub fn disconnect(&self, key: &str) {
+        let cell = {
+            let mut connections = self.connections.lock_unpoisoned();
+            self.clear_connection_state(key);
+            self.last_errors.lock_unpoisoned().remove(key);
+            connections.remove(key)
+        };
+        if let Some(cell) = cell {
+            cell.cancel.cancel();
+            if let Some(conn) = cell.get() {
+                conn.shutdown();
+            }
+        }
         self.emit_status_changed();
     }
 
@@ -572,49 +609,65 @@ impl<L: Llm + 'static> RemoteHub<L> {
         target: &RemoteTarget,
     ) -> Result<Arc<RemoteConn>, String> {
         let key = target.connection_key();
-        let (cell, already_pending) = {
+        let (cell, fresh) = {
             let mut map = self.connections.lock_unpoisoned();
-            if let Some(existing) = map.get(&key) {
+            if let Some(existing) = map.get(&key)
+                && !existing.get().is_some_and(|conn| conn.peer.is_closed())
+            {
                 if let Some(conn) = existing.get() {
-                    if !conn.peer.is_closed() {
-                        return Ok(conn.clone());
-                    }
-                    map.remove(&key);
-                    (Arc::new(OnceCell::new()), false)
-                } else {
-                    (existing.clone(), true)
+                    return Ok(conn.clone());
                 }
+                (existing.clone(), false)
             } else {
-                (Arc::new(OnceCell::new()), false)
+                if map.contains_key(&key) {
+                    self.clear_connection_state(&key);
+                }
+                let cell = Arc::new(ConnectionAttempt::default());
+                map.insert(key.clone(), cell.clone());
+                (cell, true)
             }
         };
-        if already_pending {
-            return cell.get_or_try_init(|| self.connect_fresh(core, target)).await.cloned();
+        if fresh {
+            self.emit_status_changed();
         }
+        let disconnected = || coded(crate::error::ERR_REMOTE_DISCONNECTED, "远程连接已断开。");
+        let outcome = cell
+            .result
+            .get_or_init(|| async {
+                tokio::select! {
+                    biased;
+                    () = cell.cancel.cancelled() => Err(disconnected()),
+                    result = self.connect_fresh(core, target) => result,
+                }
+            })
+            .await;
         {
-            self.connections.lock_unpoisoned().insert(key.clone(), cell.clone());
+            let mut map = self.connections.lock_unpoisoned();
+            if !map.get(&key).is_some_and(|current| Arc::ptr_eq(current, &cell)) {
+                if let Ok(conn) = outcome {
+                    conn.shutdown();
+                    return Err(disconnected());
+                }
+                return outcome.clone();
+            }
+            match outcome {
+                Ok(conn) if !conn.peer.is_closed() => {
+                    self.last_errors.lock_unpoisoned().remove(&key);
+                }
+                Ok(_) => {
+                    map.remove(&key);
+                    return Err(disconnected());
+                }
+                Err(err) => {
+                    map.remove(&key);
+                    self.last_errors
+                        .lock_unpoisoned()
+                        .insert(key, (target.clone(), err.clone()));
+                }
+            }
         }
         self.emit_status_changed();
-
-        match cell.get_or_try_init(|| self.connect_fresh(core, target)).await {
-            Ok(conn) => {
-                self.last_errors.lock_unpoisoned().remove(&key);
-                self.emit_status_changed();
-                Ok(conn.clone())
-            }
-            Err(err) => {
-                let mut map = self.connections.lock_unpoisoned();
-                if map.get(&key).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
-                    map.remove(&key);
-                }
-                drop(map);
-                self.last_errors
-                    .lock_unpoisoned()
-                    .insert(key, (target.clone(), err.clone()));
-                self.emit_status_changed();
-                Err(err)
-            }
-        }
+        outcome.clone()
     }
 
     async fn connect_fresh(
@@ -697,9 +750,21 @@ impl<L: Llm + 'static> RemoteHub<L> {
             }
         };
 
+        // During configuration the reader already owns a peer. Close it if
+        // initialization fails or is cancelled, including for loopback pipes.
+        struct ConfigureGuard(Option<Arc<odg_core::remote::RpcPeer>>);
+        impl Drop for ConfigureGuard {
+            fn drop(&mut self) {
+                if let Some(peer) = self.0.take() {
+                    peer.fail_all("[ERR_REMOTE_DISCONNECTED] 远程初始化中断。");
+                }
+            }
+        }
+        let mut guard = ConfigureGuard(Some(peer.clone()));
         let cfg = self.build_configure_params(core, target);
         let cfg_val = serde_json::to_value(cfg).map_err(|e| e.to_string())?;
         peer.call("server/configure", cfg_val).await?;
+        guard.0.take();
 
         Ok(Arc::new(RemoteConn {
             conn_seq,
@@ -829,7 +894,7 @@ impl<L: Llm + 'static> RemoteHub<L> {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let probe_out = tokio::time::timeout(PROBE_TIMEOUT, probe_cmd.output())
+        let probe_out = tokio::time::timeout(PROBE_TIMEOUT, probe_cmd.kill_on_drop(true).output())
             .await
             .map_err(|_| coded(crate::error::ERR_REMOTE_TIMEOUT, "探测远程环境超时。"))?
             .map_err(|e| coded(ERR_REMOTE_UNREACHABLE, format!("无法启动远程连接命令：{e}")))?;
@@ -965,6 +1030,7 @@ impl<L: Llm + 'static> RemoteHub<L> {
             .stderr(Stdio::piped());
 
         let mut child = install_cmd
+            .kill_on_drop(true)
             .spawn()
             .map_err(|e| coded(ERR_REMOTE_BOOTSTRAP_FAILED, format!("无法启动远程服务端部署：{e}")))?;
         if let Some(mut stdin) = child.stdin.take() {
@@ -1061,7 +1127,7 @@ cat "$TARGET_DIR/release/odg"
                 );
                 cmd.args(["--exec", "/bin/sh", "-c", &build_script]);
                 cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-                let out = tokio::time::timeout(Duration::from_secs(600), cmd.output())
+                let out = tokio::time::timeout(Duration::from_secs(600), cmd.kill_on_drop(true).output())
                     .await
                     .map_err(|_| {
                         coded(
@@ -1109,7 +1175,7 @@ cat "$TARGET_DIR/release/odg"
                     "odg",
                 ]);
                 cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-                let out = tokio::time::timeout(Duration::from_secs(600), cmd.output())
+                let out = tokio::time::timeout(Duration::from_secs(600), cmd.kill_on_drop(true).output())
                     .await
                     .map_err(|_| coded(crate::error::ERR_REMOTE_TIMEOUT, "编译本地开发版 odg 服务端超时。"))?
                     .map_err(|e| {
@@ -1145,7 +1211,8 @@ cat "$TARGET_DIR/release/odg"
         );
         let mut cmd = self.build_target_shell_cmd(target, &exec_script).await?;
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        cmd.spawn()
+        cmd.kill_on_drop(true)
+            .spawn()
             .map_err(|e| coded(ERR_REMOTE_UNREACHABLE, format!("无法启动远程 odg serve 进程：{e}")))
     }
 
@@ -1531,23 +1598,21 @@ impl<L: Llm + 'static> odg_core::remote::RpcHandler for HostClientHandler<L> {
     fn on_disconnect(&self, reason: String) {
         self.stream_hub.cancel_all();
         if let Some(hub) = self.hub.upgrade() {
-            hub.tunnels.stop_connection(&self.conn_key);
-            hub.connections.lock_unpoisoned().remove(&self.conn_key);
+            // A reader from an older generation may exit after reconnection.
+            let mut connections = hub.connections.lock_unpoisoned();
+            if !connections
+                .get(&self.conn_key)
+                .and_then(|cell| cell.get())
+                .is_some_and(|conn| conn.conn_seq == self.conn_seq)
+            {
+                return;
+            }
+            connections.remove(&self.conn_key);
+            hub.clear_connection_state(&self.conn_key);
             hub.last_errors
                 .lock_unpoisoned()
                 .insert(self.conn_key.clone(), (self.target.clone(), reason));
-            for meta in hub.session_meta.lock_unpoisoned().values_mut() {
-                if meta
-                    .summary
-                    .remote
-                    .as_ref()
-                    .map(RemoteTarget::connection_key)
-                    .as_deref()
-                    == Some(self.conn_key.as_str())
-                {
-                    meta.status = odg_core::agent::Status::Idle;
-                }
-            }
+            drop(connections);
             hub.emit_status_changed();
         }
     }

@@ -174,10 +174,26 @@ export function checkDocs(options = {}) {
     errors.push(`${privacyRel}:1: file is missing`);
   } else {
     const privacyContent = readFileSync(privacyAbs, "utf8");
+    for (const [language, heading] of [["English", "Remote & Container"], ["中文", "外境与容器"]]) {
+      const entries = privacyContent.split("\n").filter((line) =>
+        line.trimStart().startsWith(`- **${heading}`) && line.includes("~/.odg/cache/server/"));
+      if (entries.length !== 1) {
+        errors.push(`${privacyRel}:1: expected one remote bootstrap disclosure (${language}), found ${entries.length}`);
+      }
+    }
     for (const token of ["auto_update_runtime", "/v1/models", "agy"]) {
       if (!privacyContent.includes(token)) {
         errors.push(`${privacyRel}:1: missing required privacy disclosure token "${token}"`);
       }
+    }
+  }
+
+  const release = join(rootDir, ".github/workflows/release.yml");
+  if (existsSync(release) && readFileSync(release, "utf8").includes("--target universal-apple-darwin")) {
+    const faq = join(rootDir, "doc/faq.md");
+    const content = existsSync(faq) ? readFileSync(faq, "utf8") : "";
+    if (!content.split("\n").some((line) => ["Universal", "Intel", "Apple Silicon", ".dmg"].every((word) => line.includes(word)))) {
+      errors.push("doc/faq.md:1: document the Universal macOS .dmg for Intel and Apple Silicon");
     }
   }
 

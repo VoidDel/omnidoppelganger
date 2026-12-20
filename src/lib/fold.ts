@@ -155,7 +155,7 @@ function ensureMutableTool(state: FoldState, id: string): ToolItem | undefined {
   const row = state.rows[loc.rowIdx];
   if (!row) return undefined;
   const item = row.items[loc.itemIdx];
-  if (!item || item.kind !== "tool") return undefined;
+  if (item?.kind !== "tool") return undefined;
   if (loc.rowIdx < state.frozenCount) {
     const mutRow = ensureMutableRow(state, loc.rowIdx)!;
     const cur = mutRow.items[loc.itemIdx] as ToolItem;

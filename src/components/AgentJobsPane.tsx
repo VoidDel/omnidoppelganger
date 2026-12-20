@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { fileSize, type ToolItem } from "../lib/fold";
 import type { JobSnapshot } from "../lib/types";
@@ -12,7 +12,11 @@ export interface AgentJobsPaneProps {
 }
 
 /** Dedicated panel for the agent's live background commands and historical command runs. */
-export function AgentJobsPane({ sessionId, runs, onSendToChat, onError }: AgentJobsPaneProps) {
+export function AgentJobsPane(props: AgentJobsPaneProps) {
+  return <SessionJobs key={props.sessionId} {...props} />;
+}
+
+function SessionJobs({ sessionId, runs, onSendToChat, onError }: AgentJobsPaneProps) {
   const [subTab, setSubTab] = useState<"jobs" | "runs">("jobs");
   const [jobs, setJobs] = useState<JobSnapshot[]>([]);
   const [openJobId, setOpenJobId] = useState<string | null>(null);
@@ -20,53 +24,79 @@ export function AgentJobsPane({ sessionId, runs, onSendToChat, onError }: AgentJ
   const [jobInputs, setJobInputs] = useState<Record<string, string>>({});
   const [jobBusy, setJobBusy] = useState<string | null>(null);
 
-  const refreshJobs = useCallback(() => {
-    api.listJobs(sessionId).then(setJobs, () => undefined);
+  const listVersion = useRef(0);
+  const logVersion = useRef(0);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      listVersion.current++;
+      logVersion.current++;
+    };
+  }, []);
+
+  // A new command should appear immediately, even between scheduled polls.
+  const runCount = runs.length;
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      const version = ++listVersion.current;
+      try {
+        const next = await api.listJobs(sessionId);
+        if (!cancelled && version === listVersion.current) setJobs(next);
+      } catch {
+        // Keep the last snapshot during a temporary disconnect.
+      }
+      if (!cancelled) timer = setTimeout(poll, subTab === "jobs" ? 2000 : 5000);
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [sessionId, subTab, runCount]);
+
+  const loadJobLog = useCallback(async (jobId: string) => {
+    const version = ++logVersion.current;
+    try {
+      const view = await api.readJobOutput(sessionId, jobId);
+      if (version !== logVersion.current) return;
+      setJobLogs((prev) => (prev[jobId] === view.output ? prev : { ...prev, [jobId]: view.output }));
+      if (!view.job.running) {
+        setJobs((prev) => prev.map((j) => (j.id === jobId && j.running ? view.job : j)));
+      }
+    } catch {
+      // The next poll or a manual refresh can retry.
+    }
   }, [sessionId]);
 
+  const running = jobs.find((job) => job.id === openJobId)?.running;
   useEffect(() => {
-    setJobs([]);
-    setOpenJobId(null);
-    setJobLogs({});
-    setJobInputs({});
-  }, [sessionId]);
-
-  useEffect(() => {
-    refreshJobs();
-    const interval = setInterval(refreshJobs, subTab === "jobs" ? 2000 : 5000);
-    return () => clearInterval(interval);
-  }, [refreshJobs, subTab, runs.length]);
-
-  const loadJobLog = useCallback(
-    (jobId: string) => {
-      api.readJobOutput(sessionId, jobId).then(
-        (view) => {
-          setJobLogs((prev) => (prev[jobId] === view.output ? prev : { ...prev, [jobId]: view.output }));
-          setJobs((prev) => prev.map((j) => (j.id === view.job.id ? view.job : j)));
-        },
-        () => undefined,
-      );
-    },
-    [sessionId],
-  );
-
-  useEffect(() => {
-    if (subTab !== "jobs" || !openJobId) return;
-    loadJobLog(openJobId);
-    const activeJob = jobs.find((j) => j.id === openJobId);
-    if (!activeJob?.running) return;
-    const interval = setInterval(() => loadJobLog(openJobId), 1200);
-    return () => clearInterval(interval);
-  }, [subTab, openJobId, loadJobLog, jobs]);
+    if (subTab !== "jobs" || !openJobId || running === undefined) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      await loadJobLog(openJobId);
+      if (!cancelled && running) timer = setTimeout(poll, 1200);
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      logVersion.current++;
+      clearTimeout(timer);
+    };
+  }, [subTab, openJobId, loadJobLog, running]);
 
   const handleStopJob = async (jobId: string) => {
     setJobBusy(jobId);
     try {
       const updated = await api.stopJob(sessionId, jobId);
+      listVersion.current++;
       setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
-      loadJobLog(jobId);
     } catch (err) {
-      onError(String(err));
+      if (mounted.current) onError(String(err));
     } finally {
       setJobBusy(null);
     }
@@ -75,10 +105,11 @@ export function AgentJobsPane({ sessionId, runs, onSendToChat, onError }: AgentJ
   const handleDismissJob = async (jobId: string) => {
     try {
       await api.dismissJob(sessionId, jobId);
+      listVersion.current++;
       setJobs((prev) => prev.filter((j) => j.id !== jobId));
-      if (openJobId === jobId) setOpenJobId(null);
+      setOpenJobId((id) => id === jobId ? null : id);
     } catch (err) {
-      onError(String(err));
+      if (mounted.current) onError(String(err));
     }
   };
 
@@ -87,10 +118,9 @@ export function AgentJobsPane({ sessionId, runs, onSendToChat, onError }: AgentJ
     if (!text) return;
     try {
       await api.writeJobInput(sessionId, jobId, `${text}\n`);
-      setJobInputs((prev) => ({ ...prev, [jobId]: "" }));
-      setTimeout(() => loadJobLog(jobId), 150);
+      setJobInputs((prev) => prev[jobId] === text ? { ...prev, [jobId]: "" } : prev);
     } catch (err) {
-      onError(String(err));
+      if (mounted.current) onError(String(err));
     }
   };
 

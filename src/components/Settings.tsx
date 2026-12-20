@@ -1,5 +1,5 @@
 import "../styles/pages.css";
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { LOCALE_OPTIONS, resolveLocale, useI18n } from "../i18n";
 import { api, type BackgroundJob } from "../lib/api";
 import { effortName, effortNote } from "../lib/efforts";
@@ -1285,6 +1285,7 @@ export function SettingsPage({
   // What the chosen provider says it serves, asked again when the provider or its key changes.
   const [served, setServed] = useState<{ models: [string, string][]; why: string | null }>({ models: [], why: null });
   const keyed = view.keys[settings.provider]?.source ?? "none";
+  const refreshContext = useEffectEvent(() => onRefresh());
   const [asked, setAsked] = useState(0);
   const [asking, setAsking] = useState(false);
   useEffect(() => {
@@ -1302,7 +1303,7 @@ export function SettingsPage({
           });
           setServed({ models, why: null });
           // The provider may have said how large its models' context windows are: read what is now known.
-          onRefresh();
+          refreshContext();
         },
         (error) => current && setServed({ models: [], why: String(error) }),
       )

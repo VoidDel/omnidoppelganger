@@ -679,7 +679,7 @@ export function Composer(props: ComposerProps) {
     }
     onSeedConsumed?.();
     requestAnimationFrame(() => input.current?.focus());
-  }, [seed, onSeedConsumed]);
+  }, [seed, onSeedConsumed, t]);
   // Files dragged from the system onto the window are attached where they are dropped.
   useEffect(() => {
     if (!acceptDrops) {
@@ -696,17 +696,18 @@ export function Composer(props: ComposerProps) {
   }, [acceptDrops]);
   const atMention = sessionKey && workspace && menu.length === 0 ? findAtMention(text, caret) : null;
   const atKey = atMention ? `${atMention.start}:${atMention.query}` : null;
+  const atQuery = atMention?.query;
   const atActive = !!atMention && atDismissed !== atKey;
 
   useEffect(() => {
-    if (!atActive || !atMention || !sessionKey) {
+    if (!atActive || atQuery === undefined || !sessionKey) {
       setAtItems([]);
       return;
     }
     let cancelled = false;
     const timer = setTimeout(
       () => {
-        api.searchWorkspaceFiles(sessionKey, atMention.query, 24).then(
+        api.searchWorkspaceFiles(sessionKey, atQuery, 24).then(
           (list) => {
             if (cancelled) return;
             setAtItems(list);
@@ -717,13 +718,13 @@ export function Composer(props: ComposerProps) {
           },
         );
       },
-      atMention.query ? 80 : 0,
+      atQuery ? 80 : 0,
     );
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [atActive, atMention?.query, sessionKey]);
+  }, [atActive, atQuery, sessionKey]);
 
   useEffect(() => {
     if (!atActive || atItems.length === 0) return;

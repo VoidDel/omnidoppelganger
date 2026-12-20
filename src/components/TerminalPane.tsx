@@ -336,7 +336,7 @@ export default function TerminalPane({ sessionId, onSendToChat, onError }: Termi
       stopOut.then((fn) => fn()).catch(() => undefined);
       stopExit.then((fn) => fn()).catch(() => undefined);
     };
-  }, [sessionId]);
+  }, []);
 
   // Load existing PTYs for this session (or auto-spawn the first one) on mount / session switch.
   useEffect(() => {

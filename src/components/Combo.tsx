@@ -22,8 +22,9 @@ interface ComboProps {
  */
 export function Combo({ id, value, options, editable, mono, placeholder, onSave, onDraftChange }: ComboProps) {
   const shownFor = (kept: string) => (editable ? kept : (options.find((option) => option.value === kept)?.text ?? kept));
-  const [draft, setDraft] = useState(shownFor(value));
-  useEffect(() => setDraft(shownFor(value)), [value, options.length]);
+  const displayValue = shownFor(value);
+  const [draft, setDraft] = useState(displayValue);
+  useEffect(() => setDraft(displayValue), [displayValue]);
   const [open, setOpen] = useState(false);
   /** Whether the user has typed since the list opened: only then does what is typed narrow it. */
   const [typed, setTyped] = useState(false);

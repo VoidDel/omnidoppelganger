@@ -20,7 +20,7 @@ xattr -cr /Applications/OmniDoppelganger.app
 
 ### 有 Intel 芯片的 macOS 安装包吗？
 
-预构建的 `.dmg` 目前面向 Apple Silicon（M 系列芯片）。Intel Mac 可以安装 Rust 1.85+、Node.js 24 与 pnpm 后克隆仓库，在本机执行 `pnpm install && pnpm tauri build` 自行打包运行。
+有。当前发布流程使用 Universal 构建，Apple Silicon 和 Intel Mac 可下载同一份桌面 `.dmg`。独立命令行工具按架构分包，Intel Mac 请选择 `x86_64-apple-darwin`，Apple Silicon 请选择 `aarch64-apple-darwin`。
 
 ### 卸载后怎么把历史会话和保存的密钥彻底删干净？
 

@@ -247,51 +247,49 @@ export function SchedulesPage({ schedules, sessions, mode, workspace, onOpen, on
                   <strong>{schedule.name}</strong>
                   {!schedule.enabled && <span className="chip pending">已停课</span>}
                   <span className="spacer" />
-                  <>
-                      {/* Pictures, each named in its title and for a screen reader. */}
-                      <button type="button" className="icon-button" title="现在就办：不等时辰，现在就化一个分身去办；下次的时辰照旧" onClick={() => act(onRun(schedule.id))}>
-                        <Icon name="play-fill" size={15} />
-                        <span className="sr-only">现在就办</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-button"
-                        title={schedule.enabled ? "停课：先停下，留着不删" : "复课：接着按时辰办"}
-                        onClick={() => act(onSave({ ...schedule, enabled: !schedule.enabled }))}
+                  {/* Pictures, each named in its title and for a screen reader. */}
+                  <button type="button" className="icon-button" title="现在就办：不等时辰，现在就化一个分身去办；下次的时辰照旧" onClick={() => act(onRun(schedule.id))}>
+                    <Icon name="play-fill" size={15} />
+                    <span className="sr-only">现在就办</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    title={schedule.enabled ? "停课：先停下，留着不删" : "复课：接着按时辰办"}
+                    onClick={() => act(onSave({ ...schedule, enabled: !schedule.enabled }))}
+                  >
+                    <Icon name={schedule.enabled ? "pause-fill" : "arrow-clockwise"} size={15} />
+                    <span className="sr-only">{schedule.enabled ? "停课" : "复课"}</span>
+                  </button>
+                  <button type="button" className="icon-button" title="改这门功课" onClick={() => setDraft(draftOf(schedule, new Date()))}>
+                    <Icon name="pencil" size={14} />
+                    <span className="sr-only">改</span>
+                  </button>
+                  <span className="bubble-anchor">
+                    <button
+                      type="button"
+                      className="icon-button danger"
+                      aria-expanded={deleting === schedule.id}
+                      title="删除这门功课"
+                      onClick={() => setDeleting(deleting === schedule.id ? null : schedule.id)}
+                    >
+                      <Icon name="trash3" size={14} />
+                      <span className="sr-only">删除</span>
+                    </button>
+                    {deleting === schedule.id && (
+                      <ConfirmBubble
+                        label="删除这门功课"
+                        confirm="确认删除"
+                        onConfirm={() => {
+                          setDeleting(null);
+                          act(onDelete(schedule.id));
+                        }}
+                        onCancel={() => setDeleting(null)}
                       >
-                        <Icon name={schedule.enabled ? "pause-fill" : "arrow-clockwise"} size={15} />
-                        <span className="sr-only">{schedule.enabled ? "停课" : "复课"}</span>
-                      </button>
-                      <button type="button" className="icon-button" title="改这门功课" onClick={() => setDraft(draftOf(schedule, new Date()))}>
-                        <Icon name="pencil" size={14} />
-                        <span className="sr-only">改</span>
-                      </button>
-                      <span className="bubble-anchor">
-                        <button
-                          type="button"
-                          className="icon-button danger"
-                          aria-expanded={deleting === schedule.id}
-                          title="删除这门功课"
-                          onClick={() => setDeleting(deleting === schedule.id ? null : schedule.id)}
-                        >
-                          <Icon name="trash3" size={14} />
-                          <span className="sr-only">删除</span>
-                        </button>
-                        {deleting === schedule.id && (
-                          <ConfirmBubble
-                            label="删除这门功课"
-                            confirm="确认删除"
-                            onConfirm={() => {
-                              setDeleting(null);
-                              act(onDelete(schedule.id));
-                            }}
-                            onCancel={() => setDeleting(null)}
-                          >
-                            <p>这门功课就此作罢；它化出过的分身还留着。</p>
-                          </ConfirmBubble>
-                        )}
-                      </span>
-                  </>
+                        <p>这门功课就此作罢；它化出过的分身还留着。</p>
+                      </ConfirmBubble>
+                    )}
+                  </span>
                 </div>
                 <p className="schedule-task">{schedule.prompt}</p>
                 {/* When it next comes due, large, and how far off that is; or why it will not. */}
