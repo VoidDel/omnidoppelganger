@@ -4,7 +4,7 @@ OmniDoppelganger 从 v0.1 到 v1.0 分五个阶段，阶段名借用五层境界
 
 工作量按一个人全职开发粗估：小是几天，中是一两周，大是数周。这里不排日期。
 
-## 现状（v0.8.18）
+## 现状（v0.8.19）
 
 已全面定版落地：agent 循环（回合、步骤、审批、传音与立即传音、收回、带尾保留压缩、异常中断状态自愈守卫）、内置 31 种工具（含 `batch_inspect` 批量探查与 `install_plugin` 灵宝安装；多成员批量里另有 `team_message`，MCP 服务还会带来各自的工具）、五种禁制、护法模型审核、项目信任门禁与通行符（长期许可）、追加式会话日志（`session.v1.jsonl`）与逐步回溯分叉、七家云端 HTTP 供应商（Anthropic、OpenAI、Google Gemini、OpenRouter、DeepSeek、Kimi、GLM）与本机免密服务（Ollama、Magpie）及两类兼容服务、六家本机编码 CLI 无头流式引擎（Antigravity `agy`、Codex、Claude Code、Cursor、Grok、OpenCode，支持宗门启用开关与五档权限映射）、灵宝通用插件包、第三方灵宝坊插件源与 MCP 法器（工具与资源）、十六部内置秘籍与参数化提示词模板、识海（跨会话 Markdown 记忆）、代码导航（Rust、TypeScript、Python 的独立语言服务可由应用按校验码下载）、子分身（含 `read_only: true` 只读探查型子分身与灵宝专属角色子分身）、独立工作树（桌面与 `odg --land` 一键并回）、功课（定时任务）与后台系统桌面通知、命令沙箱（Linux Landlock 与 macOS `sandbox-exec`，含 macOS 与独立工作树下的 `.git/{hooks,config}` 写保护）及 Unix `~/.odg` `0700`/`0600` 私有权限保护、文房文档运行时、画图与丹青、代码工作台（侧边文件树、多标签虚拟滚动代码查看器、Git 管理与分块 Diff 对照、旁聊只读会话、侧边交互式本地 PTY 终端）、流式渲染与长会话性能优化（后端 12ms 流合并、前端 `rAF` 批处理与增量 `fold()`）、三套界面语言切换（雅言中文 / 现代中文 / English）与键盘无障碍支持、三平台桌面安装包（自动构建与发布；商业代码签名与 Apple 公证尚未配置）与 `tauri-plugin-updater` 应用内自动更新、三平台独立分发的命令行 `odg`（支持 `--version`、续聊、`-w --mode bypass`、`--land`、NDJSON 流与 Markdown 导出），以及覆盖 Windows、macOS、Linux 三端的 CI 静态检查、单测、回归评测集、版本/文档一致性门禁与 Windows 真实窗口端到端测试。
 
