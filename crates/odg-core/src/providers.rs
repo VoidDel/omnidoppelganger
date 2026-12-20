@@ -392,6 +392,66 @@ pub fn resolve_auto_model(provider_id: &str, effort: &str) -> Option<String> {
     Some(chosen.to_string())
 }
 
+/// Known context windows by normalized model slug (after stripping gateway/aggregator
+/// prefixes such as `agy-cli/`, `grok/`, `minimax-cn/`, `moonshotai/`), used as a fallback
+/// when an OpenAI-compatible gateway (`cpa`, `magpie`, `openrouter`, `custom`, etc.) does not
+/// report `context_window` / `context_length` in `/v1/models`.
+fn documented_window_by_slug(model: &str) -> Option<u64> {
+    let raw = model.trim().to_ascii_lowercase();
+    let tail = raw.rsplit_once('/').map_or(raw.as_str(), |(_, t)| t);
+    let slug = tail.strip_suffix(":free").unwrap_or(tail);
+    if slug.starts_with("kimi-k3-256k") || slug.starts_with("k3-256k") {
+        Some(262_144)
+    } else if slug.starts_with("kimi-k3.1-pro") || slug.starts_with("k3.1-pro") || slug == "kimi-k3" {
+        Some(1_048_576)
+    } else if slug.starts_with("kimi-k2") || slug.starts_with("k2.7") {
+        Some(262_144)
+    } else if slug.starts_with("claude-opus-5")
+        || slug.starts_with("claude-sonnet-5")
+        || slug.starts_with("claude-haiku-5")
+        || slug.starts_with("claude-fable-5")
+    {
+        Some(1_000_000)
+    } else if slug.starts_with("claude-opus-4")
+        || slug.starts_with("claude-sonnet-4")
+        || slug.starts_with("claude-haiku-4")
+    {
+        Some(200_000)
+    } else if slug.starts_with("gpt-6.2-") {
+        Some(1_050_000)
+    } else if slug.starts_with("gpt-5") {
+        Some(400_000)
+    } else if slug.starts_with("gpt-4.1") {
+        Some(1_000_000)
+    } else if slug.starts_with("gemini-3.1-flash-image") {
+        Some(65_536)
+    } else if slug.starts_with("gemini-") {
+        Some(1_048_576)
+    } else if slug.starts_with("deepseek-v4-pro") || slug.starts_with("deepseek-flash") {
+        Some(1_000_000)
+    } else if slug.starts_with("deepseek-v4.1") {
+        Some(258_624)
+    } else if slug.starts_with("glm-5.3") || slug.starts_with("glm-5.2") || slug == "glm-4-long" {
+        Some(1_000_000)
+    } else if slug == "glm-5"
+        || slug.starts_with("glm-5.1")
+        || slug.starts_with("glm-5v-")
+        || slug.starts_with("glm-5-turbo")
+        || slug.starts_with("glm-4.7")
+        || slug.starts_with("glm-4.6")
+    {
+        Some(200_000)
+    } else if slug.starts_with("glm-4.1v-thinking-flash") {
+        Some(64_000)
+    } else if slug.starts_with("grok-4") {
+        Some(256_000)
+    } else if slug.starts_with("minimax-m") {
+        Some(204_800)
+    } else {
+        None
+    }
+}
+
 /// How many tokens a model's context window holds, from each provider's
 /// documentation as of November 2026. `None` for a model that is not listed:
 /// a newer one typed in by hand, or anything on a custom service.
@@ -404,7 +464,7 @@ pub fn documented_window(provider: &str, model: &str) -> Option<u64> {
     if let Some(Protocol::Cli(kind)) = self::provider(provider).map(|known| known.protocol) {
         return Some(crate::cli_agents::context_window(kind));
     }
-    match (kind_id(provider), model) {
+    let exact = match (kind_id(provider), model) {
         ("anthropic", model) if anthropic::MODELS.iter().any(|(id, _)| *id == model) => Some(1_000_000),
         ("openai", "gpt-6.2-astra" | "gpt-6.2-sol") => Some(1_050_000),
         ("gemini", m) if m.starts_with("gemini-") => Some(1_048_576),
@@ -423,7 +483,12 @@ pub fn documented_window(provider: &str, model: &str) -> Option<u64> {
         // Smaller than what an unlisted model is assumed to hold, so these must be said.
         ("zhipu", "glm-4.1v-thinking-flashx" | "glm-4.1v-thinking-flash") => Some(64_000),
         _ => None,
-    }
+    };
+    exact.or_else(|| {
+        matches!(kind_id(provider), "cpa" | "magpie" | "openrouter")
+            .then(|| documented_window_by_slug(model))
+            .flatten()
+    })
 }
 
 /// [`documented_window`], or for a model that is not listed
@@ -983,6 +1048,15 @@ mod tests {
         assert_eq!(context_window("anthropic", "claude-opus-5-5"), 1_000_000);
         assert_eq!(context_window("zhipu", "glm-9"), UNKNOWN_CONTEXT_WINDOW);
         assert_eq!(context_window("custom", "anything"), UNKNOWN_CONTEXT_WINDOW);
+        // Aggregator gateways (`cpa`, `magpie`, `openrouter`) fall back to known model-slug context windows
+        // instead of 128k, while generic `custom` keeps `UNKNOWN_CONTEXT_WINDOW` unless reported/configured.
+        assert_eq!(context_window("cpa", "kimi-k3.1-pro"), 1_048_576);
+        assert_eq!(context_window("cpa", "kimi-k3-256k"), 262_144);
+        assert_eq!(context_window("magpie", "grok/grok-4.7"), 256_000);
+        assert_eq!(context_window("magpie", "agy-cli/gemini-4-hydrogen"), 1_048_576);
+        assert_eq!(context_window("magpie", "minimax-cn/MiniMax-M4"), 204_800);
+        assert_eq!(context_window("openrouter", "anthropic/claude-sonnet-4-6"), 200_000);
+        assert_eq!(context_window("custom", "glm-5.3-flash"), UNKNOWN_CONTEXT_WINDOW);
         assert_eq!(
             (
                 documented_window("zhipu", "glm-4.7"),

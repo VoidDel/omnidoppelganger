@@ -4302,3 +4302,95 @@ async fn turn_status_guard_repairs_dangling_tool_use_on_mid_turn_panic_so_next_s
         "second request must include repaired tool_result: {second_req_json}"
     );
 }
+
+#[tokio::test]
+async fn batch_approvals_short_circuit_immediately_after_first_timeout_in_auto_mode() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let out_str = outside.path().to_string_lossy().into_owned();
+
+    // One assistant step emits 3 outside-workspace `find_files` calls that all require approval.
+    let script = vec![
+        calls(&[
+            ("f1", "find_files", json!({ "path": out_str, "glob": "*.txt" })),
+            ("f2", "find_files", json!({ "path": out_str, "glob": "*.rs" })),
+            ("f3", "find_files", json!({ "path": out_str, "glob": "*.md" })),
+        ]),
+        says("User was away, stopping here."),
+    ];
+    let llm = ScriptedLlm::new(script, None);
+    let log = SessionStore::new(home.path())
+        .create(workspace.path(), "anthropic", "scripted")
+        .unwrap();
+    let (tx, _rx) = unbounded_channel();
+    let tuning = Arc::new(|_: &str, _: &str| Tuning {
+        effort: "high".to_string(),
+        context_limit: u64::MAX,
+        context_window: u64::MAX,
+        guardian: None,
+        approval_wait: Some(Duration::from_millis(120)),
+    });
+    let session = Session::new(
+        log,
+        llm,
+        tuning,
+        Services {
+            grants: Arc::new(GrantStore::new(home.path().join("grants.json"))),
+            mcp: None,
+            skills: None,
+            search: None,
+            sandbox: None,
+            chat: None,
+            runtime: None,
+            painter: None,
+            lsp: None,
+            model_usage: None,
+        },
+        tx,
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    session.set_mode(Mode::Auto).unwrap();
+
+    let started = std::time::Instant::now();
+    session.send("search outside".into());
+    session.wait_idle().await;
+    let elapsed = started.elapsed();
+
+    // Must wait once (~120ms), NOT 3 × 120ms (360ms).
+    assert!(
+        elapsed < Duration::from_millis(300),
+        "remaining approvals in the same step should short-circuit after the first timeout, elapsed={elapsed:?}"
+    );
+    let events = session.snapshot();
+    assert!(crate::session::unanswered_tool_uses(&events).is_empty());
+    let timed_out_resolutions = events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.event,
+                Event::ApprovalResolved {
+                    decision: Decision::Deny,
+                    timed_out: true,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(timed_out_resolutions, 3);
+    let immediate_declines = events
+        .iter()
+        .filter(|e| {
+            matches!(
+                &e.event,
+                Event::ToolResult {
+                    is_error: true,
+                    content,
+                    ..
+                } if content.contains("already timed out")
+            )
+        })
+        .count();
+    assert_eq!(immediate_declines, 2);
+}

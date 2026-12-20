@@ -19,6 +19,49 @@ use super::{Inner, Session, Status, Tuning};
 
 /// How long a stopped turn waits for its subagents to stop too before it ends without them.
 const SUBAGENT_STOP: std::time::Duration = std::time::Duration::from_secs(5);
+/// Hard character ceiling on a persisted compaction summary so repeated compactions never snowball
+/// into 20k+ character summaries that immediately re-trigger compaction.
+pub(crate) const MAX_COMPACT_SUMMARY_CHARS: usize = 12_000;
+
+/// Enforce an upper character bound on a compaction summary while keeping both the leading section
+/// (user goals & decisions) and the trailing section (latest state & next steps) intact.
+pub(crate) fn cap_compact_summary(summary: &str, max_chars: usize) -> String {
+    let trimmed = summary.trim();
+    let total = trimmed.chars().count();
+    if total <= max_chars {
+        return trimmed.to_string();
+    }
+    const MARKER: &str = "\n\n[... earlier intermediate details trimmed to stay within compaction budget ...]\n\n";
+    let marker_len = MARKER.chars().count();
+    let budget = max_chars.saturating_sub(marker_len);
+    if budget < 64 {
+        return trimmed.chars().take(max_chars).collect();
+    }
+    let head_budget = (budget * 2) / 5;
+    let tail_budget = budget - head_budget;
+
+    let head_byte = trimmed
+        .char_indices()
+        .nth(head_budget)
+        .map_or(trimmed.len(), |(idx, _)| idx);
+    let head_raw = &trimmed[..head_byte];
+    let head = head_raw
+        .rfind('\n')
+        .filter(|&pos| pos >= head_raw.len() / 2)
+        .map_or(head_raw, |pos| &head_raw[..pos])
+        .trim_end();
+
+    let tail_start_char = total.saturating_sub(tail_budget);
+    let tail_byte = trimmed.char_indices().nth(tail_start_char).map_or(0, |(idx, _)| idx);
+    let tail_raw = &trimmed[tail_byte..];
+    let tail = tail_raw
+        .find('\n')
+        .filter(|&pos| pos < tail_raw.len() / 2)
+        .map_or(tail_raw, |pos| &tail_raw[pos + 1..])
+        .trim_start();
+
+    format!("{head}{MARKER}{tail}")
+}
 
 const AUTO_TITLE_SYSTEM: &str = "\
 You generate concise, descriptive titles for chat sessions.
@@ -786,8 +829,9 @@ impl<L: Llm> Inner<L> {
             if summary.is_empty() {
                 return Err(LlmError::Protocol("the model wrote no summary".to_string()));
             }
+            let summary = cap_compact_summary(summary, MAX_COMPACT_SUMMARY_CHARS);
             let event = Event::ContextCompacted {
-                summary: summary.to_string(),
+                summary,
                 tokens_before,
                 focus: focus_clean.map(str::to_string),
                 kept_from_turn,
@@ -1178,5 +1222,24 @@ mod tests {
         assert_eq!(sanitize_auto_title("「」"), None);
         let long = "a".repeat(50);
         assert_eq!(sanitize_auto_title(&long).map(|s| s.chars().count()), Some(36));
+    }
+
+    #[test]
+    fn cap_compact_summary_bounds_runaway_growth_while_preserving_head_and_tail() {
+        assert_eq!(cap_compact_summary("  short summary  ", 200), "short summary");
+
+        let mut huge = String::from("GOAL: keep user constraints\n");
+        for i in 0..500 {
+            huge.push_str(&format!("step {i}: verbose intermediate output line\n"));
+        }
+        huge.push_str("NEXT: run final verification tests");
+        assert!(huge.chars().count() > MAX_COMPACT_SUMMARY_CHARS);
+
+        let capped = cap_compact_summary(&huge, 1_000);
+        assert!(capped.chars().count() <= 1_000);
+        assert!(capped.starts_with("GOAL: keep user constraints"));
+        assert!(capped.ends_with("NEXT: run final verification tests"));
+        assert!(capped.contains("trimmed to stay within compaction budget"));
+        assert!(SUMMARIZE.contains("merge and deduplicate"));
     }
 }

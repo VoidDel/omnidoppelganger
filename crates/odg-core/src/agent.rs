@@ -2053,6 +2053,10 @@ impl<L: Llm> Inner<L> {
 
             // Reads that ran while an earlier call of this message waited for approval.
             let mut ran_early: HashSet<String> = HashSet::new();
+            // Once an auto-mode approval times out in this batch, nobody is at the keyboard:
+            // immediately decline remaining approval-requiring calls in this same step instead
+            // of stalling N × approval_timeout seconds sequentially.
+            let mut step_approval_timed_out: Option<u64> = None;
             // A plan presented in plan mode ends the turn once this message's calls are done.
             let mut presented = false;
             for (index, (id, name, input)) in calls.iter().enumerate() {
@@ -2232,6 +2236,26 @@ impl<L: Llm> Inner<L> {
                     other => other,
                 };
                 if let Verdict::Ask { reason, detail, grant } = verdict {
+                    if auto && let Some(seconds) = step_approval_timed_out {
+                        self.append(Event::ApprovalRequested {
+                            tool_use_id: id.clone(),
+                            tool: name.clone(),
+                            reason: reason.to_string(),
+                            detail,
+                            grant,
+                            expires_at: None,
+                        })?;
+                        self.append(Event::ApprovalResolved {
+                            tool_use_id: id.clone(),
+                            decision: Decision::Deny,
+                            timed_out: true,
+                        })?;
+                        let content = format!(
+                            "An earlier approval in this step already timed out after {seconds} seconds, so this was declined immediately. Do not try to get around it: carry on without it, and say in your reply what you need the user to approve."
+                        );
+                        self.tool_result(&id, &name, content, true, Value::Null)?;
+                        continue;
+                    }
                     let (sender, receiver) = oneshot::channel();
                     self.state.lock_unpoisoned().approvals.insert(id.clone(), sender);
                     // In auto mode nobody may be there to answer: the request is declined by itself in time.
@@ -2292,6 +2316,7 @@ impl<L: Llm> Inner<L> {
                     match decision {
                         Decision::Deny if timed_out => {
                             let seconds = wait.map_or(0, |wait| wait.as_secs());
+                            step_approval_timed_out = Some(seconds);
                             let content = format!(
                                 "Nobody answered within {seconds} seconds, so this was declined. Do not try to get around it: carry on without it, and say in your reply what you need the user to approve."
                             );

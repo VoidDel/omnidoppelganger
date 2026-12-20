@@ -407,7 +407,7 @@ fn builds_codex_claude_cursor_grok_and_opencode_cli_arguments() {
         None,
         None,
         "grok-4.7",
-        "high",
+        "max",
         Mode::Bypass,
         false,
         false,
@@ -418,6 +418,25 @@ fn builds_codex_claude_cursor_grok_and_opencode_cli_arguments() {
             .any(|w| w == ["--permission-mode", "bypassPermissions"])
     );
     assert!(grok_bypass.iter().any(|a| a == "--always-approve"));
+    assert!(
+        grok_bypass.windows(2).any(|w| w == ["--reasoning-effort", "xhigh"]),
+        "grok CLI rejects `max`; effort `max` must map to `xhigh`: {grok_bypass:?}"
+    );
+    let grok_medium = build_args(
+        CliKind::Grok,
+        "check",
+        None,
+        None,
+        "grok-4.7",
+        "medium",
+        Mode::Auto,
+        false,
+        false,
+    );
+    assert!(
+        grok_medium.windows(2).any(|w| w == ["--reasoning-effort", "medium"]),
+        "grok CLI supports `medium` directly: {grok_medium:?}"
+    );
 
     // OpenCode: Plan & Manual -> --agent plan; Edit -> default; Auto & Bypass -> --auto.
     let opencode_manual = build_args(

@@ -279,7 +279,8 @@ pub fn build_turn_args(
             }
             if !effort.is_empty() {
                 let mapped = match effort {
-                    "low" | "high" | "xhigh" | "max" => effort,
+                    "low" | "medium" | "high" | "xhigh" => effort,
+                    "max" => "xhigh",
                     _ => "high",
                 };
                 args.push("--reasoning-effort".to_string());

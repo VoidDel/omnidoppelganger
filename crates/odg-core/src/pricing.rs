@@ -288,6 +288,20 @@ const BUILTIN_SPECS: &[BuiltinSpec] = &[
         rate: ModelRate::usd(0.15, 0.03, 0.15, 0.60),
         context_window: 128_000,
     },
+    BuiltinSpec {
+        provider: "grok",
+        model: "grok-4.7",
+        name: "Grok 4.7",
+        rate: ModelRate::usd(3.0, 0.75, 3.0, 15.0),
+        context_window: 256_000,
+    },
+    BuiltinSpec {
+        provider: "minimax",
+        model: "minimax-m4",
+        name: "MiniMax M4",
+        rate: ModelRate::usd(0.30, 0.03, 0.30, 1.20),
+        context_window: 204_800,
+    },
 ];
 
 /// Normalize a model identifier to its lowercase bare slug (stripping any `provider/` prefix).
@@ -334,6 +348,8 @@ fn map_models_dev_provider(raw: &str) -> Option<&'static str> {
         "deepseek" => Some("deepseek"),
         "moonshotai" | "moonshotai-cn" | "kimi" | "kimi-for-coding" => Some("moonshot"),
         "zhipuai" | "zai" | "zhipu" => Some("zhipu"),
+        "xai" | "grok" => Some("grok"),
+        "minimax" | "minimax-cn" => Some("minimax"),
         "openrouter" => Some("openrouter"),
         _ => None,
     }
@@ -401,6 +417,12 @@ pub fn builtin_rate_for(model: &str) -> Option<ModelRate> {
         ModelRate::usd(0.15, 0.03, 0.15, 0.60)
     } else if m.starts_with("glm-5") || m.starts_with("glm-4") {
         ModelRate::usd(0.70, 0.14, 0.70, 2.80)
+    } else if m.starts_with("grok-") && (m.contains("fast") || m.contains("mini")) {
+        ModelRate::usd(0.30, 0.075, 0.30, 0.50)
+    } else if m.starts_with("grok-") {
+        ModelRate::usd(3.0, 0.75, 3.0, 15.0)
+    } else if m.starts_with("minimax-") {
+        ModelRate::usd(0.30, 0.03, 0.30, 1.20)
     } else {
         return None;
     };
@@ -925,5 +947,11 @@ mod tests {
         store.delete_custom("moonshot/kimi-k3.1-pro").unwrap();
         let after_del = store.resolve("moonshot", "kimi-k3.1-pro").unwrap();
         assert_eq!(after_del.source, PriceSource::ModelsDev);
+
+        // Built-in fallbacks cover Grok, MiniMax, and gateway-prefixed slugs (e.g. Magpie).
+        assert!(store.resolve("magpie", "grok/grok-4.7").is_some());
+        assert!(store.resolve("grok", "grok-4-fast").is_some());
+        assert!(store.resolve("magpie", "minimax-cn/MiniMax-M4").is_some());
+        assert!(store.resolve("magpie", "agy-cli/gemini-4-hydrogen").is_some());
     }
 }

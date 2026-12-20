@@ -20,11 +20,12 @@ use odg_core::remote::{
     BoxFuture, ContainerInfo, ContainerRuntime, ENV_ASKPASS_ADDR, ENV_ASKPASS_DEST, ENV_ASKPASS_MODE,
     ENV_ASKPASS_TOKEN, HostStreamHub, PortTunnelManager, RemoteConnectionStatus, RemoteEnsureOpenResult,
     RemoteReadyBanner, RemoteSessionMeta, RemoteTarget, ServerConfigureParams, SshAskpassBroker, SshAuthPrompt,
-    SshAuthResponse, SshHostEntry, SyncedFile, WireToolOutput, WslDistroInfo, candidate_rust_targets,
-    decode_wsl_output, encode_base64, fetch_cached_cli_archive, parse_container_ps_output, parse_devcontainer_config,
-    parse_ssh_config, parse_wsl_list_verbose, posix_install_stdin_script, posix_probe_script, serialize_painted,
-    serve_stream,
+    SshAuthResponse, SshHostEntry, SyncedFile, WireToolOutput, WslDistroInfo, candidate_rust_targets, encode_base64,
+    fetch_cached_cli_archive, parse_container_ps_output, parse_devcontainer_config, parse_ssh_config,
+    posix_install_stdin_script, posix_probe_script, serialize_painted, serve_stream,
 };
+#[cfg(windows)]
+use odg_core::remote::{decode_wsl_output, parse_wsl_list_verbose};
 use odg_core::sync_ext::MutexExt;
 use odg_core::watcher::WorkspaceChanged;
 use serde::de::DeserializeOwned;

@@ -212,9 +212,42 @@ pub(crate) fn parse_retry_after(raw: &str, now: chrono::DateTime<chrono::Utc>) -
     }
 }
 
+/// Detect transient concurrency / rate-limit / overload payloads that some gateways report with
+/// HTTP 400 or 403 (e.g. Kimi / proxy `access_terminated_error: You've reached your concurrent
+/// request limit...`) instead of standard 429, while never retrying permanent auth or billing errors.
+fn is_transient_limit_error(status: u16, kind: &str, message: &str) -> bool {
+    if status == 401 {
+        return false;
+    }
+    let k = kind.to_ascii_lowercase();
+    let m = message.to_ascii_lowercase();
+    if m.contains("insufficient")
+        || m.contains("balance")
+        || m.contains("billing")
+        || m.contains("invalid api key")
+        || m.contains("invalid_api_key")
+        || m.contains("suspended")
+    {
+        return false;
+    }
+    if m.contains("concurrent request limit")
+        || m.contains("too many concurrent")
+        || m.contains("concurrency limit")
+        || m.contains("ongoing requests to finish")
+    {
+        return true;
+    }
+    matches!(
+        k.as_str(),
+        "overloaded_error" | "rate_limit_error" | "rate_limit_exceeded"
+    ) || (k == "access_terminated_error"
+        && (m.contains("concurrent") || m.contains("rate limit") || m.contains("try again")))
+}
+
 /// Turn a non-success HTTP response into an error. Every provider here wraps
 /// its error as `{"error": {"message": ..., "type" or "code": ...}}`.
-/// 408, 409, 429, and 5xx are retryable unless `x-should-retry` says otherwise.
+/// 408, 409, 429, 5xx, and transient concurrency/overload errors are retryable
+/// unless `x-should-retry` says otherwise.
 pub async fn http_failure(response: reqwest::Response) -> (LlmError, Option<Duration>) {
     let status = response.status().as_u16();
     let header = |name: &str| {
@@ -246,7 +279,7 @@ pub async fn http_failure(response: reqwest::Response) -> (LlmError, Option<Dura
     });
     let retryable = match should_retry.as_deref() {
         Some(value) => value == "true",
-        None => matches!(status, 408 | 409 | 429) || status >= 500,
+        None => matches!(status, 408 | 409 | 429) || status >= 500 || is_transient_limit_error(status, &kind, &message),
     };
     (
         LlmError::Api {
@@ -451,6 +484,46 @@ mod tests {
         let resp = reqwest::Client::new().get(&addr).send().await.unwrap();
         let (err, _) = http_failure(resp).await;
         assert!(!err.retryable());
+
+        // Transient concurrency/overload errors reported via HTTP 403/400 are retryable,
+        // while permanent auth/account-suspension/invalid-request errors stay non-retryable.
+        let make_resp = |status: &str, body: &str| {
+            format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let responses = vec![
+            make_resp(
+                "403 Forbidden",
+                r#"{"error":{"type":"access_terminated_error","message":"You've reached your concurrent request limit. Please wait for your ongoing requests to finish and try again."}}"#,
+            ),
+            make_resp(
+                "403 Forbidden",
+                r#"{"error":{"type":"access_terminated_error","message":"Your account has been suspended due to billing."}}"#,
+            ),
+            make_resp(
+                "401 Unauthorized",
+                r#"{"error":{"type":"authentication_error","message":"concurrent request limit invalid api key"}}"#,
+            ),
+            make_resp(
+                "400 Bad Request",
+                r#"{"error":{"type":"invalid_request_error","message":"tool_call_id is not found"}}"#,
+            ),
+        ];
+        let (addr2, _srv2) = crate::testing::serve(responses).await;
+        let client = reqwest::Client::new();
+        let (e_conc, _) = http_failure(client.get(&addr2).send().await.unwrap()).await;
+        assert!(e_conc.retryable(), "concurrent request limit must be retryable");
+        let (e_susp, _) = http_failure(client.get(&addr2).send().await.unwrap()).await;
+        assert!(!e_susp.retryable(), "suspended/billing error must not be retryable");
+        let (e_401, _) = http_failure(client.get(&addr2).send().await.unwrap()).await;
+        assert!(!e_401.retryable(), "HTTP 401 must never be retryable");
+        let (e_400, _) = http_failure(client.get(&addr2).send().await.unwrap()).await;
+        assert!(
+            !e_400.retryable(),
+            "HTTP 400 invalid_request_error must not be retryable"
+        );
     }
 
     #[tokio::test]
