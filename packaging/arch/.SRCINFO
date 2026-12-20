@@ -25,7 +25,7 @@ pkgbase = omnidoppelganger
 	options = !lto
 	source = omnidoppelganger-0.8.19.tar.gz::https://github.com/VoidDel/omnidoppelganger/archive/refs/tags/v0.8.19.tar.gz
 	source = omnidoppelganger.desktop
-	sha256sums = 53242b86f1e8de36132ffb293b92b0b1f2d17d91e9044bf3c9a786c9ba80bfe2
+	sha256sums = 2d35f593f79929b0335116d15adff1d01a781e130f34a3066665a97258a06178
 	sha256sums = 7ca396aba270ea9f01b1c1a9bc9cb44caf4cb0264675d50fdc9547a2add70bbf
 
 pkgname = omnidoppelganger
