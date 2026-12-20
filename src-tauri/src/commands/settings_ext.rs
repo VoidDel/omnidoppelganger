@@ -42,71 +42,81 @@ pub async fn get_settings(app: State<'_, App>) -> Result<SettingsView, String> {
 #[tauri::command]
 pub async fn save_settings(app: State<'_, App>, settings: Settings) -> Result<SettingsView, String> {
     let core = app.0.clone();
-    tokio::task::spawn_blocking(move || {
+    let view = tokio::task::spawn_blocking(move || {
         let prev_plugins = core.settings.load().plugins;
         let saved = core.settings.save(settings).map_err(|error| error.to_string())?;
         if saved.plugins != prev_plugins {
             core.mcp.reload();
         }
         core.reconcile_live_models();
-        Ok(core.settings_view())
+        Ok::<_, String>(core.settings_view())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    app.remote.push_config_to_all(&app.0);
+    Ok(view)
 }
 
 #[tauri::command]
 pub async fn save_mcp_config(app: State<'_, App>, config: String) -> Result<SettingsView, String> {
     let core = app.0.clone();
-    tokio::task::spawn_blocking(move || {
+    let view = tokio::task::spawn_blocking(move || {
         core.mcp.save_config(&config)?;
-        Ok(core.settings_view())
+        Ok::<_, String>(core.settings_view())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    app.remote.push_config_to_all(&app.0);
+    Ok(view)
 }
 
 #[tauri::command]
 pub async fn revoke_grant(app: State<'_, App>, workspace: String, grant: String) -> Result<SettingsView, String> {
     let core = app.0.clone();
-    tokio::task::spawn_blocking(move || {
+    let view = tokio::task::spawn_blocking(move || {
         core.grants
             .remove(&workspace, &grant)
             .map_err(|error| error.to_string())?;
         if grant == odg_core::grants::PROJECT_TRUST_GRANT {
             core.mcp.reload();
         }
-        Ok(core.settings_view())
+        Ok::<_, String>(core.settings_view())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    app.remote.push_config_to_all(&app.0);
+    Ok(view)
 }
 
 #[tauri::command]
 pub async fn save_api_key(app: State<'_, App>, provider: String, key: String) -> Result<SettingsView, String> {
     let core = app.0.clone();
-    tokio::task::spawn_blocking(move || {
+    let view = tokio::task::spawn_blocking(move || {
         core.settings
             .save_api_key(&provider, &key)
             .map_err(|error| error.to_string())?;
-        Ok(core.settings_view())
+        Ok::<_, String>(core.settings_view())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    app.remote.push_config_to_all(&app.0);
+    Ok(view)
 }
 
 #[tauri::command]
 pub async fn delete_api_key(app: State<'_, App>, provider: String) -> Result<SettingsView, String> {
     let core = app.0.clone();
-    tokio::task::spawn_blocking(move || {
+    let view = tokio::task::spawn_blocking(move || {
         core.settings
             .delete_api_key(&provider)
             .map_err(|error| error.to_string())?;
         core.reconcile_live_models();
-        Ok(core.settings_view())
+        Ok::<_, String>(core.settings_view())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    app.remote.push_config_to_all(&app.0);
+    Ok(view)
 }
 
 #[tauri::command]

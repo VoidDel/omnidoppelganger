@@ -3,6 +3,7 @@ import type { ComposerDraft, ComposerSeed } from "../components/Composer";
 import { STEP_MS } from "../components/Replay";
 import { formatMessage, getCurrentLocale } from "../i18n";
 import { api } from "../lib/api";
+import { localizeBackendError } from "../lib/errorCode";
 import {
   type FoldCache,
   type SessionCostCache,
@@ -20,15 +21,37 @@ import { notifyBackground } from "../lib/notify";
 import { type ReplayStopsCache, replayStopsIncremental } from "../lib/replay";
 import { initial, reduce, removedSessionIds } from "../lib/sessionState";
 import { streamStore } from "../lib/streamStore";
-import type { Decision, Image, Mode, Reply, Schedule, SessionItem, SettingsView } from "../lib/types";
+import type {
+  Decision,
+  Image,
+  Mode,
+  RemoteConnectionStatus,
+  RemoteTarget,
+  Reply,
+  Schedule,
+  SessionItem,
+  SettingsView,
+  SshAuthPrompt,
+} from "../lib/types";
 
 export function useSessionController() {
   const [state, dispatch] = useReducer(reduce, initial);
-  const fail = useCallback((error: unknown) => dispatch({ type: "error", error: String(error) }), []);
+  const fail = useCallback(
+    (error: unknown) => dispatch({ type: "error", error: localizeBackendError(error, getCurrentLocale()) }),
+    [],
+  );
   const refresh = useCallback(
     () => api.listSessions().then((sessions) => dispatch({ type: "sessions", sessions }), fail),
     [fail],
   );
+  const [remoteConnections, setRemoteConnections] = useState<RemoteConnectionStatus[]>([]);
+  const [sshPrompts, setSshPrompts] = useState<SshAuthPrompt[]>([]);
+  const refreshRemoteConnections = useCallback(() => {
+    api.listRemoteConnections().then(setRemoteConnections).catch(() => undefined);
+  }, []);
+  const dismissSshPrompt = useCallback((promptId: string) => {
+    setSshPrompts((cur) => cur.filter((p) => p.id !== promptId));
+  }, []);
 
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -88,6 +111,7 @@ export function useSessionController() {
     });
     const readSchedules = () => api.listSchedules().then((schedules) => dispatch({ type: "schedules", schedules }), fail);
     readSchedules();
+    refreshRemoteConnections();
     const stopSchedules = api.onSchedulesChanged(() => {
       readSchedules();
       refresh();
@@ -96,12 +120,22 @@ export function useSessionController() {
       readSchedules();
       dispatch({ type: "page", page: "schedules" });
     });
+    const stopRemoteStatus = api.onRemoteStatusChanged?.(() => {
+      refreshRemoteConnections();
+    });
+    stopRemoteStatus?.catch(() => undefined);
+    const stopSshPrompt = api.onSshAuthPrompt?.((prompt) => {
+      setSshPrompts((cur) => (cur.some((p) => p.id === prompt.id) ? cur : [...cur, prompt]));
+    });
+    stopSshPrompt?.catch(() => undefined);
     return () => {
-      stop.then((unlisten) => unlisten());
-      stopSchedules.then((unlisten) => unlisten());
-      stopOpenSchedules?.then((unlisten) => unlisten());
+      stop.then((unlisten) => unlisten(), () => undefined);
+      stopSchedules.then((unlisten) => unlisten(), () => undefined);
+      stopOpenSchedules?.then((unlisten) => unlisten(), () => undefined);
+      stopRemoteStatus?.then((unlisten) => unlisten(), () => undefined);
+      stopSshPrompt?.then((unlisten) => unlisten(), () => undefined);
     };
-  }, [refresh, fail]);
+  }, [refresh, refreshRemoteConnections, fail]);
 
   const [replay, setReplay] = useState<{ at: number; playing: boolean; speed: number } | null>(null);
   useEffect(() => setReplay(null), [state.activeId, state.page]);
@@ -328,6 +362,7 @@ export function useSessionController() {
 
   const chatting = useCallback(
     (session: SessionItem) => {
+      if (session.remote) return false;
       const plain = (path: string) => path.replace(/[\\/]+$/, "").toLowerCase();
       return !!state.settings && plain(session.workspace) === plain(state.settings.chat_folder);
     },
@@ -335,10 +370,10 @@ export function useSessionController() {
   );
 
   const createIn = useCallback(
-    (workspace: string, isolated?: boolean) => {
+    (workspace: string, isolated?: boolean, remote?: RemoteTarget | null) => {
       const navSeq = nextNavSeq();
       dispatch({ type: "opening", id: null, navSeq });
-      api.createSession(workspace, isolated).then((view) => dispatch({ type: "opened", view, navSeq }), fail);
+      api.createSession(workspace, isolated, remote).then((view) => dispatch({ type: "opened", view, navSeq }), fail);
     },
     [nextNavSeq, fail],
   );
@@ -472,6 +507,10 @@ export function useSessionController() {
     fail,
     refresh,
     refreshSettings,
+    remoteConnections,
+    refreshRemoteConnections,
+    sshPrompts,
+    dismissSshPrompt,
     saved,
     scheduled,
     draftsRef,

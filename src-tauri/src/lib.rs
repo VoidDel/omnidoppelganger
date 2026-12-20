@@ -5,6 +5,7 @@ mod commands;
 pub mod error;
 mod notify;
 mod pty;
+pub mod remote_hub;
 mod state;
 mod tray;
 mod watcher;
@@ -43,6 +44,9 @@ fn background_launch(args: impl IntoIterator<Item = String>) -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if let Some(code) = odg_core::remote::maybe_run_askpass_helper() {
+        std::process::exit(code);
+    }
     odg_core::env::adopt_shell_path();
     // A Start menu launch can arrive while a login launch is still building the window.
     let foreground_requested = Arc::new(AtomicBool::new(!background_launch(std::env::args())));
@@ -148,6 +152,13 @@ pub fn run() {
                         };
                         if let Some(session) = app_state.0.loaded_session(&sid) {
                             let _ = session.auto_title().await;
+                        } else if let Some(target) = app_state.0.session_remote_target(&sid)
+                            && let Ok(conn) = app_state.0.remote.ensure_connected(&app_state.0, &target).await
+                        {
+                            let _ = conn
+                                .peer
+                                .call("session/auto_title", serde_json::json!({ "id": sid }))
+                                .await;
                         }
                     });
                 }
@@ -191,6 +202,34 @@ pub fn run() {
             ));
             core.bind_mcp_plugin_source();
             core.mcp.reload();
+            {
+                let h1 = app.handle().clone();
+                let h2 = app.handle().clone();
+                let h3 = app.handle().clone();
+                let h4 = app.handle().clone();
+                let h5 = app.handle().clone();
+                let h6 = app.handle().clone();
+                core.remote.set_callbacks(remote_hub::RemoteUiCallbacks {
+                    on_pty_output: Arc::new(move |payload| {
+                        let _ = h1.emit(pty::PTY_OUTPUT_EVENT, payload);
+                    }),
+                    on_pty_exit: Arc::new(move |payload| {
+                        let _ = h2.emit(pty::PTY_EXIT_EVENT, payload);
+                    }),
+                    on_workspace_changed: Arc::new(move |changed| {
+                        let _ = h3.emit(watcher::WORKSPACE_CHANGED_EVENT, changed);
+                    }),
+                    on_runtime_progress: Arc::new(move |step| {
+                        let _ = h4.emit(commands::runtime_lsp::RUNTIME_EVENT, step);
+                    }),
+                    on_ssh_prompt: Arc::new(move |prompt| {
+                        let _ = h5.emit(remote_hub::SSH_AUTH_PROMPT_EVENT, prompt);
+                    }),
+                    on_status_changed: Arc::new(move || {
+                        let _ = h6.emit(remote_hub::REMOTE_STATUS_EVENT, ());
+                    }),
+                });
+            }
             app.manage(App(core));
 
             let tick_handle = app.handle().clone();
@@ -310,6 +349,7 @@ pub fn run() {
                 let app = handle.state::<App>();
                 odg_core::daemon::clear_desktop_pid(&app.home);
                 app.kill_all_jobs();
+                app.remote.shutdown_all();
                 app.model_usage.flush_sync();
                 app.mcp.shutdown();
                 app.lsp.shutdown();

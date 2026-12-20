@@ -1,6 +1,7 @@
 //! Unified registry of all desktop Tauri IPC command handlers (`P2-2`).
 
 pub mod git;
+pub mod remote;
 pub mod runtime_lsp;
 pub mod sessions;
 pub mod settings_ext;
@@ -151,6 +152,22 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         settings_ext::append_memory_entry,
         settings_ext::delete_project_memory,
         settings_ext::open_memory_file,
+        // Remote & container execution (WSL, SSH-Remote, Docker/Podman, Port Forwarding)
+        remote::list_wsl_distros,
+        remote::list_ssh_hosts,
+        remote::list_containers,
+        remote::list_remote_profiles,
+        remote::save_remote_profile,
+        remote::remove_remote_profile,
+        remote::list_remote_connections,
+        remote::connect_remote,
+        remote::disconnect_remote,
+        remote::browse_remote_dir,
+        remote::resolve_ssh_auth,
+        remote::start_port_forward,
+        remote::stop_port_forward,
+        remote::list_port_forwards,
+        remote::launch_devcontainer,
         crate::notify::notify_desktop,
     ]
 }

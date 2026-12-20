@@ -7,6 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use odg_core::events::{Image, Picked, pick};
 use odg_core::llm::Llm;
+use odg_core::remote::{RemoteTarget, decode_base64};
+use serde_json::json;
 use tauri::{Emitter, State};
 
 use crate::state::{App, AppCore, safe_session_id};
@@ -466,6 +468,50 @@ pub async fn remove_pasted_file(app: State<'_, App>, path: String) -> Result<(),
         .map_err(|error| error.to_string())?
 }
 
+async fn fetch_remote_file_bytes<L: Llm + 'static>(
+    core: &Arc<AppCore<L>>,
+    target: &RemoteTarget,
+    session_id: &str,
+    path: &str,
+    snapshot: Option<&str>,
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    let (_, val): (_, serde_json::Value) = core
+        .remote
+        .call_session(
+            core,
+            target,
+            session_id,
+            "fs/read_bytes",
+            json!({
+                "session_id": session_id,
+                "path": path,
+                "snapshot": snapshot,
+                "max_bytes": max_bytes,
+            }),
+        )
+        .await?;
+    let b64 = val["bytes_base64"]
+        .as_str()
+        .ok_or_else(|| "远端文件响应缺少字节数据。".to_string())?;
+    decode_base64(b64)
+}
+
+fn open_or_reveal_local_preview(preview: &Path, reveal: bool, dry: bool) -> Result<String, String> {
+    if reveal || !safe_to_open_directly(preview) || preview.is_dir() {
+        if !dry {
+            tauri_plugin_opener::reveal_item_in_dir(preview)
+                .map_err(|error| format!("没能在文件夹里显示它：{error}"))?;
+        }
+        return Ok("revealed".to_string());
+    }
+    if !dry {
+        tauri_plugin_opener::open_path(preview.to_string_lossy().as_ref(), None::<&str>)
+            .map_err(|error| format!("没能打开它：{error}"))?;
+    }
+    Ok("opened".to_string())
+}
+
 #[tauri::command]
 pub async fn open_attachment(
     app: State<'_, App>,
@@ -476,8 +522,31 @@ pub async fn open_attachment(
     version: Option<u32>,
 ) -> Result<String, String> {
     let core: Arc<AppCore> = app.0.clone();
-    let session = core.live(&id).await?;
     let dry = std::env::var_os("ODG_E2E_DRY_OPEN").is_some();
+    if let Some(target) = core.session_remote_target(&id) {
+        #[cfg(windows)]
+        if snapshot.as_deref().is_none_or(str::is_empty)
+            && let RemoteTarget::Wsl { distro, .. } = &target
+            && path.starts_with('/')
+        {
+            let unc = PathBuf::from(odg_core::remote::to_wsl_unc_path(distro, &path));
+            if unc.exists() {
+                return tokio::task::spawn_blocking(move || open_or_reveal_local_preview(&unc, reveal, dry))
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        let bytes = fetch_remote_file_bytes(&core, &target, &id, &path, snapshot.as_deref(), 50 * 1024 * 1024).await?;
+        return tokio::task::spawn_blocking(move || {
+            let versions_root = prepare_versions_root_for(&core)?;
+            let snap_tag = snapshot.as_deref().filter(|s| !s.is_empty()).unwrap_or("remote_live");
+            let preview = materialize_snapshot_in(&versions_root, &id, Path::new(&path), snap_tag, version, &bytes)?;
+            open_or_reveal_local_preview(&preview, reveal, dry)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    let session = core.live(&id).await?;
     tokio::task::spawn_blocking(move || {
         open_attachment_blocking(&core, &session, &path, reveal, snapshot.as_deref(), version, dry)
     })
@@ -493,6 +562,25 @@ pub async fn restore_artifact(
     snapshot: String,
     version: u32,
 ) -> Result<odg_core::agent::RestoredArtifact, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let (_, restored) = app
+            .0
+            .remote
+            .call_session(
+                &app.0,
+                &target,
+                &id,
+                "session/restore_artifact",
+                json!({
+                    "id": id,
+                    "path": path,
+                    "snapshot": snapshot,
+                    "version": version,
+                }),
+            )
+            .await?;
+        return Ok(restored);
+    }
     let session = app.0.live(&id).await?;
     tokio::task::spawn_blocking(move || session.restore_artifact(&path, &snapshot, version))
         .await
@@ -507,6 +595,25 @@ pub async fn save_artifact_copy(
     snapshot: String,
     version: u32,
 ) -> Result<String, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let (_, saved) = app
+            .0
+            .remote
+            .call_session(
+                &app.0,
+                &target,
+                &id,
+                "session/save_artifact_copy",
+                json!({
+                    "id": id,
+                    "path": path,
+                    "snapshot": snapshot,
+                    "version": version,
+                }),
+            )
+            .await?;
+        return Ok(saved);
+    }
     let session = app.0.live(&id).await?;
     tokio::task::spawn_blocking(move || session.save_artifact_copy(&path, &snapshot, version))
         .await
@@ -515,10 +622,76 @@ pub async fn save_artifact_copy(
 
 #[tauri::command]
 pub async fn picture(app: State<'_, App>, id: String, path: String, snapshot: Option<String>) -> Result<Image, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let ext = Path::new(&path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        let media_type = PICTURES
+            .iter()
+            .find(|(kind, _)| *kind == ext)
+            .map(|(_, media)| (*media).to_string())
+            .ok_or("这不是能显示的图片。")?;
+        let (_, val): (_, serde_json::Value) = app
+            .0
+            .remote
+            .call_session(
+                &app.0,
+                &target,
+                &id,
+                "fs/read_bytes",
+                json!({
+                    "session_id": id,
+                    "path": path,
+                    "snapshot": snapshot,
+                    "max_bytes": PICTURE_BYTES,
+                }),
+            )
+            .await?;
+        let data = val["bytes_base64"]
+            .as_str()
+            .ok_or_else(|| "读取远端图片失败。".to_string())?
+            .to_string();
+        return Ok(Image { media_type, data });
+    }
     let session = app.0.live(&id).await?;
     tokio::task::spawn_blocking(move || picture_blocking(&session, &path, snapshot.as_deref()))
         .await
         .map_err(|error| error.to_string())?
+}
+
+pub async fn list_workspace_dir_core<L: Llm + 'static>(
+    core: &Arc<AppCore<L>>,
+    id: &str,
+    path: String,
+    show_hidden: bool,
+    show_ignored: bool,
+) -> Result<Vec<odg_core::explorer::TreeEntry>, String> {
+    if let Some(target) = core.session_remote_target(id) {
+        let (_, rows) = core
+            .remote
+            .call_session(
+                core,
+                &target,
+                id,
+                "workbench/list_dir",
+                json!({
+                    "id": id,
+                    "path": path,
+                    "show_hidden": show_hidden,
+                    "show_ignored": show_ignored,
+                }),
+            )
+            .await?;
+        return Ok(rows);
+    }
+    let workspace = core.session_workspace(id).await?;
+    tokio::task::spawn_blocking(move || {
+        odg_core::explorer::list_directory(&workspace, &path, show_hidden, show_ignored)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -529,12 +702,7 @@ pub async fn list_workspace_dir(
     show_hidden: bool,
     show_ignored: bool,
 ) -> Result<Vec<odg_core::explorer::TreeEntry>, String> {
-    let workspace = app.0.session_workspace(&id).await?;
-    tokio::task::spawn_blocking(move || {
-        odg_core::explorer::list_directory(&workspace, &path, show_hidden, show_ignored)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    list_workspace_dir_core(&app.0, &id, path, show_hidden, show_ignored).await
 }
 
 #[tauri::command]
@@ -544,8 +712,22 @@ pub async fn search_workspace_files(
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<odg_core::explorer::FoundFile>, String> {
-    let workspace = app.0.session_workspace(&id).await?;
     let cap = limit.unwrap_or(odg_core::explorer::DEFAULT_SEARCH_LIMIT);
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let (_, rows) = app
+            .0
+            .remote
+            .call_session(
+                &app.0,
+                &target,
+                &id,
+                "workbench/search_files",
+                json!({ "id": id, "query": query, "limit": cap }),
+            )
+            .await?;
+        return Ok(rows);
+    }
+    let workspace = app.0.session_workspace(&id).await?;
     tokio::task::spawn_blocking(move || odg_core::explorer::search_files(&workspace, &query, cap))
         .await
         .map_err(|error| error.to_string())?
@@ -557,6 +739,20 @@ pub async fn read_workspace_file(
     id: String,
     path: String,
 ) -> Result<odg_core::explorer::FileView, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let (_, view) = app
+            .0
+            .remote
+            .call_session(
+                &app.0,
+                &target,
+                &id,
+                "workbench/read_file",
+                json!({ "id": id, "path": path }),
+            )
+            .await?;
+        return Ok(view);
+    }
     let workspace = app.0.session_workspace(&id).await?;
     tokio::task::spawn_blocking(move || odg_core::explorer::read_file_view(&workspace, &path))
         .await
@@ -570,6 +766,20 @@ pub async fn create_workspace_entry(
     path: String,
     is_dir: bool,
 ) -> Result<String, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let (_, created) = app
+            .0
+            .remote
+            .call_session(
+                &app.0,
+                &target,
+                &id,
+                "workbench/create_entry",
+                json!({ "id": id, "path": path, "is_dir": is_dir }),
+            )
+            .await?;
+        return Ok(created);
+    }
     let workspace = app.0.session_workspace(&id).await?;
     tokio::task::spawn_blocking(move || odg_core::explorer::create_entry(&workspace, &path, is_dir))
         .await
@@ -583,6 +793,20 @@ pub async fn rename_workspace_entry(
     from: String,
     to: String,
 ) -> Result<String, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let (_, renamed) = app
+            .0
+            .remote
+            .call_session(
+                &app.0,
+                &target,
+                &id,
+                "workbench/rename_entry",
+                json!({ "id": id, "from": from, "to": to }),
+            )
+            .await?;
+        return Ok(renamed);
+    }
     let workspace = app.0.session_workspace(&id).await?;
     tokio::task::spawn_blocking(move || odg_core::explorer::rename_entry(&workspace, &from, &to))
         .await
@@ -591,6 +815,20 @@ pub async fn rename_workspace_entry(
 
 #[tauri::command]
 pub async fn delete_workspace_entry(app: State<'_, App>, id: String, path: String) -> Result<(), String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let (_, _): (_, serde_json::Value) = app
+            .0
+            .remote
+            .call_session(
+                &app.0,
+                &target,
+                &id,
+                "workbench/delete_entry",
+                json!({ "id": id, "path": path }),
+            )
+            .await?;
+        return Ok(());
+    }
     let workspace = app.0.session_workspace(&id).await?;
     tokio::task::spawn_blocking(move || odg_core::explorer::delete_entry(&workspace, &path))
         .await
@@ -604,6 +842,34 @@ pub async fn open_workspace_entry(
     path: String,
     reveal: bool,
 ) -> Result<String, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let core: Arc<AppCore> = app.0.clone();
+        let dry = std::env::var_os("ODG_E2E_DRY_OPEN").is_some();
+        #[cfg(windows)]
+        if let RemoteTarget::Wsl { distro, .. } = &target {
+            let ws = core.session_workspace(&id).await?;
+            let ws_str = ws.to_string_lossy();
+            let posix = if path.starts_with('/') {
+                path.clone()
+            } else {
+                format!("{}/{}", ws_str.trim_end_matches('/'), path.trim_start_matches('/'))
+            };
+            let unc = PathBuf::from(odg_core::remote::to_wsl_unc_path(distro, &posix));
+            if unc.exists() {
+                return tokio::task::spawn_blocking(move || open_or_reveal_local_preview(&unc, reveal, dry))
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        let bytes = fetch_remote_file_bytes(&core, &target, &id, &path, None, 50 * 1024 * 1024).await?;
+        return tokio::task::spawn_blocking(move || {
+            let versions_root = prepare_versions_root_for(&core)?;
+            let preview = materialize_snapshot_in(&versions_root, &id, Path::new(&path), "remote_ws", None, &bytes)?;
+            open_or_reveal_local_preview(&preview, reveal, dry)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
     let workspace = app.0.session_workspace(&id).await?;
     tokio::task::spawn_blocking(move || {
         let (file, _) = odg_core::explorer::resolve_confined(&workspace, &path, true, true)?;
@@ -611,18 +877,7 @@ pub async fn open_workspace_entry(
             return Err(format!("找不到这个文件了，可能已经移走或删掉：{path}"));
         }
         let dry = std::env::var_os("ODG_E2E_DRY_OPEN").is_some();
-        if reveal || !safe_to_open_directly(&file) || file.is_dir() {
-            if !dry {
-                tauri_plugin_opener::reveal_item_in_dir(&file)
-                    .map_err(|error| format!("没能在文件夹里显示它：{error}"))?;
-            }
-            return Ok("revealed".to_string());
-        }
-        if !dry {
-            tauri_plugin_opener::open_path(file.to_string_lossy().as_ref(), None::<&str>)
-                .map_err(|error| format!("没能打开它：{error}"))?;
-        }
-        Ok("opened".to_string())
+        open_or_reveal_local_preview(&file, reveal, dry)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -630,6 +885,24 @@ pub async fn open_workspace_entry(
 
 #[tauri::command]
 pub async fn watch_workspace(handle: tauri::AppHandle, app: State<'_, App>, id: Option<String>) -> Result<(), String> {
+    if let Some(session_id) = id.as_deref().filter(|s| !s.is_empty())
+        && let Some(target) = app.0.session_remote_target(session_id)
+    {
+        app.watcher.stop();
+        if let Ok((_conn, _)) = app
+            .0
+            .remote
+            .call_session::<serde_json::Value>(
+                &app.0,
+                &target,
+                session_id,
+                "workbench/watch",
+                json!({ "id": session_id }),
+            )
+            .await
+        {}
+        return Ok(());
+    }
     let target = match id {
         Some(session_id) if !session_id.is_empty() => Some(app.0.session_workspace(&session_id).await?),
         _ => None,

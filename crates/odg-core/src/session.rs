@@ -8,7 +8,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::events::{Envelope, Event, Fork, SkillInfo, Worktree};
@@ -37,9 +37,10 @@ use crate::sync_ext::MutexExt;
 /// the `artifact/restored` event for deliverable version history. Format 20
 /// adds `aside` to the header and the `aside/briefed` event, for side
 /// conversations. Format 21 adds the `external/session` event for external
-/// CLI agent backends (such as Antigravity `agy`). A build from before a
-/// format refuses its sessions rather than misread them.
-pub const FORMAT_VERSION: u32 = 21;
+/// CLI agent backends (such as Antigravity `agy`). Format 22 adds `remote` on
+/// `session/created` for WSL, SSH-Remote, and container workspaces. A build
+/// from before a format refuses its sessions rather than misread them.
+pub const FORMAT_VERSION: u32 = 22;
 const FILE_NAME: &str = "session.v1.jsonl";
 
 #[derive(Debug, thiserror::Error)]
@@ -60,7 +61,7 @@ pub enum SessionError {
 }
 
 /// What a session list shows, folded from the log.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub id: String,
     pub title: String,
@@ -80,6 +81,9 @@ pub struct SessionSummary {
     pub fork: Option<Fork>,
     /// The session this one is a side conversation (旁聊) beside, when it is one.
     pub aside: Option<String>,
+    /// Remote execution environment (`WSL`, `SSH`, or `Container`), when `workspace` is remote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<crate::remote::RemoteTarget>,
     /// The mode of the last message, which a reopened session resumes.
     pub mode: Mode,
     pub created_at: String,
@@ -176,6 +180,15 @@ impl SessionStore {
 
     /// Create a session: a subagent's, one that works in a worktree, one a schedule starts, a side conversation, or a plain one.
     pub fn create_with(&self, new: NewSession) -> Result<SessionLog, SessionError> {
+        self.create_with_remote(new, None)
+    }
+
+    /// Create a session with an optional [`crate::remote::RemoteTarget`] recorded on its header.
+    pub fn create_with_remote(
+        &self,
+        new: NewSession,
+        remote: Option<crate::remote::RemoteTarget>,
+    ) -> Result<SessionLog, SessionError> {
         let NewSession {
             workspace,
             provider,
@@ -208,6 +221,7 @@ impl SessionStore {
             schedule: schedule.map(str::to_string),
             fork: None,
             aside: aside.map(str::to_string),
+            remote: remote.map(Box::new),
         })?;
         Ok(log)
     }
@@ -233,6 +247,7 @@ impl SessionStore {
             worktree,
             schedule,
             aside,
+            remote,
             ..
         }) = events.first().map(|envelope| &envelope.event)
         else {
@@ -297,6 +312,7 @@ impl SessionStore {
                 turn,
             }),
             aside: None,
+            remote: remote.clone(),
         })?;
         for envelope in copied {
             log.append_at(envelope.ts.clone(), envelope.event.clone())?;
@@ -427,6 +443,69 @@ impl SessionStore {
     pub fn read(&self, id: &str) -> Result<Vec<Envelope>, SessionError> {
         let path = self.path(id)?;
         Ok(parse(&path, &fs::read(&path)?)?.0)
+    }
+
+    /// Synchronize ordered `incoming` envelopes into stored session `id` (for host log mirroring
+    /// and container-rebuild log hydration). Already-stored prefix `seq <= current_len` is skipped,
+    /// and contiguous new envelopes preserve their original `ts`.
+    pub fn sync_envelopes(&self, id: &str, incoming: &[Envelope]) -> Result<Vec<Envelope>, SessionError> {
+        let plain = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        if !plain {
+            return Err(SessionError::Refused(format!("invalid session id `{id}`")));
+        }
+        if incoming.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut log = if self.path(id).is_ok() {
+            self.open(id)?
+        } else {
+            let first = &incoming[0];
+            match &first.event {
+                Event::SessionCreated {
+                    id: header_id, format, ..
+                } => {
+                    if *format > FORMAT_VERSION {
+                        return Err(SessionError::FutureFormat(*format));
+                    }
+                    if header_id != id || first.seq != 1 {
+                        return Err(SessionError::Refused(format!(
+                            "cannot initialize mirror for `{id}` from mismatched header"
+                        )));
+                    }
+                }
+                _ => return Err(SessionError::MissingHeader(id.to_string())),
+            }
+            let directory = self.root.join(id);
+            ensure_private_dir(&self.root)?;
+            ensure_private_dir(&directory)?;
+            let path = directory.join(FILE_NAME);
+            let file = open_new_private_log_file(&path)?;
+            SessionLog {
+                id: id.to_string(),
+                path,
+                events: Vec::new(),
+                file,
+            }
+        };
+
+        let mut appended = Vec::new();
+        for env in incoming {
+            let expected = log.events().len() as u64 + 1;
+            if env.seq < expected {
+                continue;
+            }
+            if env.seq > expected {
+                return Err(SessionError::Refused(format!(
+                    "cannot sync session `{id}`: expected seq {expected}, got {}",
+                    env.seq
+                )));
+            }
+            appended.push(log.append_at(env.ts.clone(), env.event.clone())?);
+        }
+        if !appended.is_empty() {
+            self.invalidate_cache(id);
+        }
+        Ok(appended)
     }
 
     /// Ids of every stored session, in no particular order.
@@ -1199,6 +1278,14 @@ pub fn aside(events: &[Envelope]) -> Option<&str> {
     }
 }
 
+/// Remote target environment recorded when the session was created, if any.
+pub fn remote(events: &[Envelope]) -> Option<&crate::remote::RemoteTarget> {
+    match &events.first()?.event {
+        Event::SessionCreated { remote, .. } => remote.as_deref(),
+        _ => None,
+    }
+}
+
 /// The briefing on the session a side conversation is beside that was logged last, if any.
 pub fn last_brief(events: &[Envelope]) -> Option<&str> {
     events.iter().rev().find_map(|envelope| match &envelope.event {
@@ -1672,7 +1759,9 @@ pub fn matches(events: &[Envelope], query: &str) -> bool {
     let holds = |text: &str| text.to_lowercase().contains(&query);
     query.is_empty()
         || events.iter().any(|envelope| match &envelope.event {
-            Event::SessionCreated { workspace, .. } => holds(workspace),
+            Event::SessionCreated { workspace, remote, .. } => {
+                holds(workspace) || remote.as_ref().is_some_and(|r| holds(&r.badge_label()))
+            }
             Event::SessionRenamed { title } => holds(title),
             Event::UserMessage { text, .. } => holds(text),
             Event::AssistantMessage { content, .. } => content
@@ -1701,6 +1790,7 @@ pub fn summarize(events: &[Envelope]) -> SessionSummary {
             schedule: None,
             fork: None,
             aside: None,
+            remote: None,
             mode: Mode::default(),
             created_at: String::new(),
             updated_at: String::new(),
@@ -1777,6 +1867,7 @@ pub fn summarize(events: &[Envelope]) -> SessionSummary {
         schedule: schedule(events).map(str::to_string),
         fork: forked_from(events).cloned(),
         aside: aside(events).map(str::to_string),
+        remote: remote(events).cloned(),
         mode,
         created_at: first_ts.clone(),
         // A fork is new when it is made, though the last event copied into it is as old as it was.
@@ -3668,6 +3759,7 @@ Read a; it holds x."
                 schedule: None,
                 fork: None,
                 aside: None,
+                remote: None,
             },
         );
 

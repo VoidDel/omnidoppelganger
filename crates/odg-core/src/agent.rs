@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
@@ -43,7 +43,7 @@ pub use prompts::{GUARDIAN, Origin, SUMMARIZE, system_prompt};
 /// A turn that needs more model requests than this is stopped: it is looping.
 const MAX_STEPS: usize = 200;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     Idle,
@@ -53,7 +53,7 @@ pub enum Status {
 
 /// What a client observes. `Log` events are durable and arrive in log order;
 /// `Stream` fragments are transient and belong to the message being generated.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 // Nearly every event sent is a log event, so a smaller enum with the envelope boxed would save nothing.
 #[allow(clippy::large_enum_variant)]
@@ -160,6 +160,12 @@ struct Inner<L: Llm> {
     granted_in: PathBuf,
     /// The worktree the workspace is in, which a subagent works in too.
     worktree: Option<crate::events::Worktree>,
+    /// Remote execution target recorded on this session's header, inherited by subagents.
+    remote: Option<crate::remote::RemoteTarget>,
+    /// Federated bridge back to the desktop host (`web_search`, `generate_image`, `memory`, Host MCP).
+    host_bridge: Mutex<Option<Arc<dyn crate::remote::HostToolBridge>>>,
+    /// Additional user skills directory synced from the desktop host (`~/.odg/host-sync/skills`).
+    extra_user_skills: Mutex<Option<PathBuf>>,
     /// Where `edit_file` saves what files held, beside the log.
     snapshots: PathBuf,
     /// Commands left running in the background.
@@ -213,7 +219,7 @@ struct Inner<L: Llm> {
 }
 
 /// What restoring a deliverable version did.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestoredArtifact {
     /// Display path relative to the workspace.
     pub path: String,
@@ -358,6 +364,7 @@ impl<L: Llm> Session<L> {
         let aside = crate::session::aside(log.events()).map(str::to_string);
         // A side conversation only looks: the main agent is at work on the same files.
         let read_only = read_only || aside.is_some();
+        let remote = crate::session::remote(log.events()).cloned();
         let granted_in = worktree
             .as_ref()
             .map_or_else(|| workspace.clone(), |worktree| PathBuf::from(&worktree.origin));
@@ -390,6 +397,9 @@ impl<L: Llm> Session<L> {
                 workspace,
                 granted_in,
                 worktree,
+                remote,
+                host_bridge: Mutex::new(None),
+                extra_user_skills: Mutex::new(None),
                 snapshots,
                 jobs: Arc::default(),
                 kept,
@@ -464,6 +474,26 @@ impl<L: Llm> Session<L> {
     /// Attach a callback persisting `enabled = Some(true)` when `install_plugin` installs a bundle whose manifest sets `disabled: true`.
     pub fn set_plugin_enabler(&self, enabler: crate::plugins::PluginEnabler) {
         *self.inner.plugin_enabler.lock_unpoisoned() = Some(enabler);
+    }
+
+    /// Attach a federated host tool bridge (`web_search`, `generate_image`, `memory`, Host MCP) for `odg serve`.
+    pub fn set_host_bridge(&self, bridge: Arc<dyn crate::remote::HostToolBridge>) {
+        *self.inner.host_bridge.lock_unpoisoned() = Some(bridge);
+    }
+
+    /// Directly set the `<user-memory>` prompt snippet pushed from the desktop host.
+    pub fn set_memory_prompt_override(&self, prompt: Option<String>) {
+        *self.inner.cached_memory_prompt.lock_unpoisoned() = prompt;
+    }
+
+    /// Attach an extra user skills directory synced from the desktop host.
+    pub fn set_extra_user_skills(&self, dir: Option<PathBuf>) {
+        *self.inner.extra_user_skills.lock_unpoisoned() = dir;
+    }
+
+    /// Remote execution target recorded on this session's header, if any.
+    pub fn remote(&self) -> Option<&crate::remote::RemoteTarget> {
+        self.inner.remote.as_ref()
     }
 
     /// Whether this session's workspace is trusted to load project-local instructions (`AGENTS.md` / `CLAUDE.md`)
@@ -1230,6 +1260,7 @@ impl<L: Llm> Inner<L> {
 
     fn active_skill_roots(&self) -> Vec<PathBuf> {
         let mut roots = crate::plugins::active_skill_roots(&self.discovered_plugins());
+        roots.extend(self.extra_user_skills.lock_unpoisoned().iter().cloned());
         roots.extend(self.user_skills.iter().cloned());
         if self.is_project_trusted() {
             let agents_skills = self.workspace.join(".agents").join("skills");
@@ -1515,21 +1546,31 @@ impl<L: Llm> Inner<L> {
             specs.push(tools::ask_user_spec());
             specs.push(tools::present_plan_spec());
         }
+        let bridge = self.host_bridge.lock_unpoisoned().clone();
         // Through Zhipu with a GLM key, or else through the session's own provider where it can search —
         // unless the user explicitly switched 天机阁 off.
-        match self.search_mode() {
-            crate::web::SearchMode::Zhipu(_) => specs.push(tools::search_spec()),
-            crate::web::SearchMode::ProviderFallback if crate::provider_search::can_search(&self.provider()) => {
-                specs.push(tools::search_spec());
+        if bridge.as_ref().is_some_and(|hb| hb.search_available()) {
+            specs.push(tools::search_spec());
+        } else {
+            match self.search_mode() {
+                crate::web::SearchMode::Zhipu(_) => specs.push(tools::search_spec()),
+                crate::web::SearchMode::ProviderFallback if crate::provider_search::can_search(&self.provider()) => {
+                    specs.push(tools::search_spec());
+                }
+                crate::web::SearchMode::ProviderFallback | crate::web::SearchMode::Disabled => {}
             }
-            crate::web::SearchMode::ProviderFallback | crate::web::SearchMode::Disabled => {}
         }
-        if !self.read_only
-            && let Some(config) = self.painter_config()
-        {
-            specs.push(tools::image_spec(config.painter));
+        if !self.read_only {
+            if let Some(config) = self.painter_config() {
+                specs.push(tools::image_spec(config.painter));
+            } else if let Some(pid) = bridge.as_ref().and_then(|hb| hb.painter_id())
+                && let Some(painter) = crate::imagegen::painter(&pid)
+            {
+                specs.push(tools::image_spec(painter));
+            }
         }
-        if !self.read_only && self.parent.is_none() && self.aside.is_none() && self.memory_root().is_some() {
+        let has_memory = self.memory_root().is_some() || bridge.as_ref().is_some_and(|hb| hb.memory_enabled());
+        if !self.read_only && self.parent.is_none() && self.aside.is_none() && has_memory {
             specs.extend(tools::memory_specs());
         }
         if let Some(hub) = &self.mcp {
@@ -1545,6 +1586,21 @@ impl<L: Llm> Inner<L> {
                 .collect();
             if !servers.is_empty() {
                 specs.extend(tools::mcp_resource_specs(&servers));
+            }
+        }
+        if !self.read_only
+            && let Some(hb) = &bridge
+        {
+            for host_spec in hb.host_mcp_specs() {
+                let Some(tool_name) = host_spec["name"].as_str() else {
+                    continue;
+                };
+                if !specs
+                    .iter()
+                    .any(|existing| existing["name"].as_str() == Some(tool_name))
+                {
+                    specs.push(host_spec);
+                }
             }
         }
         if self.parent.is_some() {
@@ -2296,34 +2352,115 @@ impl<L: Llm> Inner<L> {
                         }
                     }
                     // Without Zhipu's search, the session's own provider searches, unless web search is disabled.
-                    "web_search" => match self.search_mode() {
-                        crate::web::SearchMode::Disabled => {
-                            ToolOutput::error("Web search (天机阁) is disabled in settings.")
-                        }
-                        crate::web::SearchMode::ProviderFallback => {
-                            match self.search_with_provider(&input, cancel).await {
-                                Some(output) => output,
-                                None => return Ok("cancelled"),
+                    "web_search" => {
+                        let bridged = self
+                            .host_bridge
+                            .lock_unpoisoned()
+                            .clone()
+                            .filter(|hb| hb.search_available());
+                        if let Some(hb) = bridged {
+                            match input["query"].as_str().map(str::trim).filter(|q| !q.is_empty()) {
+                                Some(query) => hb.web_search(query, &input, cancel).await,
+                                None => ToolOutput::error("`query` is empty: give search terms."),
                             }
-                        }
-                        crate::web::SearchMode::Zhipu(_) => {
-                            let zhipu_out = tools::execute(&name, &input, &self.tool_context(cancel)).await;
-                            if crate::web::should_fallback_to_provider(&zhipu_out)
-                                && crate::provider_search::can_search(&self.provider())
-                            {
-                                match self.search_with_provider(&input, cancel).await {
-                                    Some(mut fallback) if !fallback.is_error => {
-                                        fallback.meta["fallback_from"] = json!("zhipu");
-                                        fallback
-                                    }
-                                    Some(_) => zhipu_out,
-                                    None => return Ok("cancelled"),
+                        } else {
+                            match self.search_mode() {
+                                crate::web::SearchMode::Disabled => {
+                                    ToolOutput::error("Web search (天机阁) is disabled in settings.")
                                 }
-                            } else {
-                                zhipu_out
+                                crate::web::SearchMode::ProviderFallback => {
+                                    match self.search_with_provider(&input, cancel).await {
+                                        Some(output) => output,
+                                        None => return Ok("cancelled"),
+                                    }
+                                }
+                                crate::web::SearchMode::Zhipu(_) => {
+                                    let zhipu_out = tools::execute(&name, &input, &self.tool_context(cancel)).await;
+                                    if crate::web::should_fallback_to_provider(&zhipu_out)
+                                        && crate::provider_search::can_search(&self.provider())
+                                    {
+                                        match self.search_with_provider(&input, cancel).await {
+                                            Some(mut fallback) if !fallback.is_error => {
+                                                fallback.meta["fallback_from"] = json!("zhipu");
+                                                fallback
+                                            }
+                                            Some(_) => zhipu_out,
+                                            None => return Ok("cancelled"),
+                                        }
+                                    } else {
+                                        zhipu_out
+                                    }
+                                }
                             }
                         }
-                    },
+                    }
+                    "generate_image"
+                        if self.painter_config().is_none()
+                            && self
+                                .host_bridge
+                                .lock_unpoisoned()
+                                .as_ref()
+                                .and_then(|hb| hb.painter_id())
+                                .is_some() =>
+                    {
+                        let hb = self.host_bridge.lock_unpoisoned().clone().unwrap();
+                        let ctx = self.tool_context(cancel);
+                        match tools::generate_image_via_bridge(&input, &ctx, hb.as_ref()).await {
+                            Ok(out) | Err(out) => out,
+                        }
+                    }
+                    "save_memory"
+                        if self.memory_root().is_none()
+                            && self
+                                .host_bridge
+                                .lock_unpoisoned()
+                                .as_ref()
+                                .is_some_and(|hb| hb.memory_enabled()) =>
+                    {
+                        let hb = self.host_bridge.lock_unpoisoned().clone().unwrap();
+                        let scope = input["scope"].as_str().unwrap_or_default();
+                        let content = input["content"].as_str().unwrap_or_default();
+                        let ws = self.granted_in.to_string_lossy().into_owned();
+                        match hb.save_memory(scope, &ws, content).await {
+                            Ok((out, prompt)) => {
+                                *self.cached_memory_prompt.lock_unpoisoned() = prompt;
+                                out
+                            }
+                            Err(err) => err,
+                        }
+                    }
+                    "delete_memory"
+                        if self.memory_root().is_none()
+                            && self
+                                .host_bridge
+                                .lock_unpoisoned()
+                                .as_ref()
+                                .is_some_and(|hb| hb.memory_enabled()) =>
+                    {
+                        let hb = self.host_bridge.lock_unpoisoned().clone().unwrap();
+                        let scope = input["scope"].as_str().unwrap_or_default();
+                        let query = input["query"].as_str().unwrap_or_default();
+                        let ws = self.granted_in.to_string_lossy().into_owned();
+                        match hb.delete_memory(scope, &ws, query).await {
+                            Ok((out, prompt)) => {
+                                *self.cached_memory_prompt.lock_unpoisoned() = prompt;
+                                out
+                            }
+                            Err(err) => err,
+                        }
+                    }
+                    other if crate::mcp::split_name(other).is_some() => {
+                        let hb_opt = self.host_bridge.lock_unpoisoned().clone();
+                        let maybe_host_out = if let Some(hb) = hb_opt {
+                            hb.call_host_mcp(other, &input, cancel).await
+                        } else {
+                            None
+                        };
+                        match maybe_host_out {
+                            Some(out) => out,
+                            None => tools::execute(&name, &input, &self.tool_context(cancel)).await,
+                        }
+                    }
                     _ => {
                         let out = tools::execute(&name, &input, &self.tool_context(cancel)).await;
                         if matches!(name.as_str(), "save_memory" | "delete_memory") && !out.is_error {

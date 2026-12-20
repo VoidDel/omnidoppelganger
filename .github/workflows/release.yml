@@ -100,8 +100,8 @@ jobs:
               target/cli-dist/*
           - platform: ubuntu-22.04
             tauri_args: "--target x86_64-unknown-linux-gnu"
-            rust_targets: "x86_64-unknown-linux-gnu"
-            cli_targets: "x86_64-unknown-linux-gnu"
+            rust_targets: "x86_64-unknown-linux-gnu,x86_64-unknown-linux-musl"
+            cli_targets: "x86_64-unknown-linux-gnu x86_64-unknown-linux-musl"
             bundle_globs: |
               target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb
               target/x86_64-unknown-linux-gnu/release/bundle/rpm/*.rpm
@@ -135,7 +135,9 @@ jobs:
             patchelf \
             libssl-dev \
             file \
-            libfuse2
+            libfuse2 \
+            musl-tools \
+            cmake
       - name: Configure macOS code signing keychain
         if: matrix.platform == 'macos-latest'
         shell: bash
@@ -358,9 +360,49 @@ jobs:
             !target/arch/*-debug-*.pkg.tar.*
           if-no-files-found: error
 
+  cli-linux-arm64:
+    name: Build standalone Linux ARM64 musl odg-cli
+    needs: [verify]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          shared-key: release-cli-linux-arm64
+      - name: Install musl toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools cmake pkg-config
+      - name: Build and package aarch64-unknown-linux-musl odg-cli
+        run: |
+          set -euo pipefail
+          VERSION="$(node --input-type=module -e 'import fs from "node:fs"; process.stdout.write(JSON.parse(fs.readFileSync("package.json", "utf8")).version);')"
+          TARGET="aarch64-unknown-linux-musl"
+          cargo build --release --locked -p odg-cli --target "$TARGET"
+          mkdir -p target/cli-dist
+          STAGE="$(mktemp -d)"
+          cp "target/${TARGET}/release/odg" "$STAGE/odg"
+          chmod 0755 "$STAGE/odg"
+          cp LICENSE README.md "$STAGE/"
+          tar -C "$STAGE" -czf "target/cli-dist/odg-cli-v${VERSION}-${TARGET}.tar.gz" odg LICENSE README.md
+          rm -rf "$STAGE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundles-linux-arm64-cli
+          path: target/cli-dist/*
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub Release
-    needs: [verify, desktop, arch]
+    needs: [verify, desktop, arch, cli-linux-arm64]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -404,6 +446,8 @@ jobs:
           require_non_empty "macOS ARM64 odg-cli archive (.tar.gz)" "odg-cli-v*-aarch64-apple-darwin.tar.gz"
           require_non_empty "macOS x86_64 odg-cli archive (.tar.gz)" "odg-cli-v*-x86_64-apple-darwin.tar.gz"
           require_non_empty "Linux x86_64 odg-cli archive (.tar.gz)" "odg-cli-v*-x86_64-unknown-linux-gnu.tar.gz"
+          require_non_empty "Linux x86_64 musl odg-cli archive (.tar.gz)" "odg-cli-v*-x86_64-unknown-linux-musl.tar.gz"
+          require_non_empty "Linux ARM64 musl odg-cli archive (.tar.gz)" "odg-cli-v*-aarch64-unknown-linux-musl.tar.gz"
 
           mkdir -p release-assets
           while IFS= read -r -d '' file; do

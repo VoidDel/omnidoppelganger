@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::fsutil::{ensure_private_dir, write_private_atomically};
 use crate::sync_ext::MutexExt;
@@ -23,10 +23,13 @@ pub const PROJECT_TRUST_GRANT: &str = "project-trust";
 /// Grants by workspace path.
 pub type Grants = BTreeMap<String, BTreeSet<String>>;
 
+pub type GrantChangeListener = Arc<dyn Fn(&str, &str, bool) + Send + Sync>;
+
 pub struct GrantStore {
     path: PathBuf,
     /// Held across a read-change-write of the file.
     writing: Mutex<()>,
+    listener: Mutex<Option<GrantChangeListener>>,
 }
 
 impl GrantStore {
@@ -35,7 +38,21 @@ impl GrantStore {
         Self {
             path: path.into(),
             writing: Mutex::new(()),
+            listener: Mutex::new(None),
         }
+    }
+
+    pub fn set_change_listener(&self, listener: GrantChangeListener) {
+        *self.listener.lock_unpoisoned() = Some(listener);
+    }
+
+    pub fn replace_all(&self, mut next: Grants) -> io::Result<()> {
+        let _guard = self.writing.lock_unpoisoned();
+        next.retain(|_, kept| !kept.is_empty());
+        if let Some(directory) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            ensure_private_dir(directory)?;
+        }
+        write_private_atomically(&self.path, &serde_json::to_vec_pretty(&next).map_err(io::Error::other)?)
     }
 
     /// Whether an approval of this grant can be kept for good.
@@ -69,8 +86,12 @@ impl GrantStore {
     }
 
     pub fn allows(&self, workspace: &Path, grant: &str) -> bool {
+        self.allows_key(workspace.to_string_lossy().as_ref(), grant)
+    }
+
+    pub fn allows_key(&self, workspace_key: &str, grant: &str) -> bool {
         self.all()
-            .get(workspace.to_string_lossy().as_ref())
+            .get(workspace_key)
             .is_some_and(|grants| grants.contains(grant))
     }
 
@@ -90,27 +111,42 @@ impl GrantStore {
 
     /// Keep `grant` for `workspace`. A grant that cannot be kept is refused.
     pub fn add(&self, workspace: &Path, grant: &str) -> io::Result<()> {
+        self.add_key(&workspace.to_string_lossy(), grant)
+    }
+
+    /// Keep `grant` under an explicit workspace or namespaced remote URI key (`wsl://...`, `ssh://...`).
+    pub fn add_key(&self, ws_key: &str, grant: &str) -> io::Result<()> {
         if !Self::keeps(grant) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("`{grant}` cannot be allowed for good"),
             ));
         }
-        self.change(|grants| {
-            grants
-                .entry(workspace.to_string_lossy().into_owned())
-                .or_default()
-                .insert(grant.to_string());
-        })
+        let owned_key = ws_key.to_string();
+        let res = self.change(|grants| {
+            grants.entry(owned_key.clone()).or_default().insert(grant.to_string());
+        });
+        if res.is_ok()
+            && let Some(cb) = self.listener.lock_unpoisoned().clone()
+        {
+            cb(ws_key, grant, true);
+        }
+        res
     }
 
     /// Take back a kept grant. Taking back one that is not there succeeds.
     pub fn remove(&self, workspace: &str, grant: &str) -> io::Result<()> {
-        self.change(|grants| {
+        let res = self.change(|grants| {
             if let Some(kept) = grants.get_mut(workspace) {
                 kept.remove(grant);
             }
-        })
+        });
+        if res.is_ok()
+            && let Some(cb) = self.listener.lock_unpoisoned().clone()
+        {
+            cb(workspace, grant, false);
+        }
+        res
     }
 }
 

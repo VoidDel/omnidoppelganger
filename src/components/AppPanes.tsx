@@ -175,7 +175,8 @@ export interface AppLeftSidebarProps {
   onChat: () => void;
   onOpen: (id: string) => void;
   onNew: () => void;
-  onNewIn: (workspace: string, isolated?: boolean) => void;
+  onRemote?: () => void;
+  onNewIn: (workspace: string, isolated?: boolean, remote?: import("../lib/types").RemoteTarget | null) => void;
   onForkSession: (id: string) => void;
   onDeleteSession: (id: string) => void;
   onExportSession: (id: string, title: string) => void;
@@ -210,6 +211,7 @@ export function AppLeftSidebar(props: AppLeftSidebarProps) {
         onChat={props.onChat}
         onOpen={props.onOpen}
         onNew={props.onNew}
+        onRemote={props.onRemote}
         onNewIn={props.onNewIn}
         onSettings={props.onSettings}
         onSearch={api.searchSessions}

@@ -432,10 +432,25 @@ fn invoke_handler_registers_all_102_frontend_api_commands() {
 
     assert_eq!(
         frontend_cmds.len(),
-        136,
-        "expected 136 invoke commands in api.ts, got: {frontend_cmds:?}"
+        151,
+        "expected 151 invoke commands in api.ts, got: {frontend_cmds:?}"
     );
     assert!(frontend_cmds.contains("remove_queued"));
+    assert!(frontend_cmds.contains("list_wsl_distros"));
+    assert!(frontend_cmds.contains("list_ssh_hosts"));
+    assert!(frontend_cmds.contains("list_containers"));
+    assert!(frontend_cmds.contains("list_remote_profiles"));
+    assert!(frontend_cmds.contains("save_remote_profile"));
+    assert!(frontend_cmds.contains("remove_remote_profile"));
+    assert!(frontend_cmds.contains("list_remote_connections"));
+    assert!(frontend_cmds.contains("connect_remote"));
+    assert!(frontend_cmds.contains("disconnect_remote"));
+    assert!(frontend_cmds.contains("browse_remote_dir"));
+    assert!(frontend_cmds.contains("resolve_ssh_auth"));
+    assert!(frontend_cmds.contains("start_port_forward"));
+    assert!(frontend_cmds.contains("stop_port_forward"));
+    assert!(frontend_cmds.contains("list_port_forwards"));
+    assert!(frontend_cmds.contains("launch_devcontainer"));
     assert!(frontend_cmds.contains("list_plugins"));
     assert!(frontend_cmds.contains("switch_plugin"));
     assert!(frontend_cmds.contains("save_plugin_env"));
@@ -1770,4 +1785,144 @@ async fn delegated_worktree_is_independent_lands_and_is_cleaned_up_with_parent()
     core.delete_session_blocking(parent.id()).unwrap();
     assert!(!checkout.exists());
     assert!(ws.join("feature.txt").exists());
+}
+
+#[tokio::test]
+async fn app_core_remote_loopback_session_bridges_llm_mirrors_log_tunnels_ports_and_rehydrates() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (temp, _ws, llm, core, mut rx) = setup_core();
+    let remote_ws = temp.path().join("remote-ws");
+    let remote_home_1 = temp.path().join("remote-home-1");
+    let remote_home_2 = temp.path().join("remote-home-2");
+    std::fs::create_dir_all(&remote_ws).unwrap();
+    init_git_repo(&remote_ws);
+
+    let target_1 = odg_core::remote::RemoteTarget::Loopback {
+        label: "box-1".to_string(),
+        remote_home: Some(remote_home_1.display().to_string()),
+    };
+
+    // 1. Create remote session via `create_session_core`: mirrored locally with `remote` badge & git branch.
+    let created = crate::commands::sessions::create_session_core(
+        &core,
+        remote_ws.display().to_string(),
+        false,
+        Some(target_1.clone()),
+    )
+    .await
+    .unwrap();
+    let sid = created.item.summary.id.clone();
+    assert_eq!(created.item.summary.remote.as_ref(), Some(&target_1));
+    assert_eq!(created.item.branch.as_deref(), Some("main"));
+
+    // 2. Host-bridged LLM turn executes `write_file` on remote filesystem without API keys on remote disk,
+    //    while streaming envelopes back to Host mirror and recording usage in `core.model_usage`.
+    llm.push_tool(
+        "tu_remote_write",
+        "write_file",
+        json!({ "path": "hello_remote.txt", "content": "written inside remote daemon\n" }),
+    );
+    llm.push_text("Remote file created.");
+
+    assert!(
+        !send_message_core(
+            &core,
+            &sid,
+            "create hello_remote.txt".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .await
+        .unwrap()
+    );
+
+    // Wait for `Status::Idle` after turn completion on `rx`.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut saw_turn_end = false;
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(UiEvent::Log {
+            session_id,
+            envelope: Envelope {
+                event: Event::TurnEnd { .. },
+                ..
+            },
+        })) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
+            && session_id == sid
+        {
+            saw_turn_end = true;
+            break;
+        }
+    }
+    assert!(saw_turn_end, "expected remote TurnEnd event mirrored to Host UI stream");
+    assert_eq!(
+        std::fs::read_to_string(remote_ws.join("hello_remote.txt")).unwrap(),
+        "written inside remote daemon\n"
+    );
+
+    // Verify Host `SessionStore` mirrored all envelopes and `list_workspace_dir_core` reads remote tree.
+    let mirrored = core.store.read(&sid).unwrap();
+    assert!(
+        mirrored
+            .iter()
+            .any(|e| matches!(e.event, Event::AssistantMessage { .. }))
+    );
+    let tree = crate::commands::workbench::list_workspace_dir_core(&core, &sid, String::new(), true, true)
+        .await
+        .unwrap();
+    assert!(tree.iter().any(|entry| entry.name == "hello_remote.txt"));
+
+    // 3. TCP port forwarding over the same multiplexed RPC stream.
+    let echo_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let echo_port = echo_listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        if let Ok((mut sock, _)) = echo_listener.accept().await {
+            let mut buf = [0u8; 64];
+            if let Ok(n) = sock.read(&mut buf).await {
+                let _ = sock.write_all(&buf[..n]).await;
+            }
+        }
+    });
+    let conn = core.remote.ensure_connected(&core, &target_1).await.unwrap();
+    let fwd = core
+        .remote
+        .tunnels
+        .start_forward(
+            conn.peer.clone(),
+            conn.key.clone(),
+            target_1.badge_label(),
+            0,
+            "127.0.0.1".to_string(),
+            echo_port,
+        )
+        .await
+        .unwrap();
+    let mut client = tokio::net::TcpStream::connect(("127.0.0.1", fwd.local_port))
+        .await
+        .unwrap();
+    client.write_all(b"ping-over-odg-tunnel").await.unwrap();
+    let mut reply = [0u8; 20];
+    client.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply, b"ping-over-odg-tunnel");
+    assert!(core.remote.tunnels.stop_forward(&fwd.id));
+
+    // 4. Container rebuild / fresh daemon home hydration: point session at `remote_home_2` (empty store)
+    //    and verify `ensure_session_hydrated` replays Host's mirrored history back to the new daemon!
+    core.remote.disconnect(&target_1.connection_key());
+    let target_rebuilt = odg_core::remote::RemoteTarget::Loopback {
+        label: "box-1-rebuilt".to_string(),
+        remote_home: Some(remote_home_2.display().to_string()),
+    };
+    let conn2 = core.remote.ensure_connected(&core, &target_rebuilt).await.unwrap();
+    let hydrated_meta = core.remote.ensure_session_hydrated(&core, &conn2, &sid).await.unwrap();
+    assert_eq!(hydrated_meta.summary.id, sid);
+    assert!(
+        remote_home_2
+            .join("sessions")
+            .join(&sid)
+            .join("session.v1.jsonl")
+            .is_file()
+    );
+
+    core.remote.shutdown_all();
 }

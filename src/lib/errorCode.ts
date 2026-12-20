@@ -222,6 +222,22 @@ export function localizeBackendError(raw: unknown, locale: Locale = getCurrentLo
   if (parsed.code === "ERR_UPDATE_FAILED") {
     return formatMessage(locale, "err.updateFailed", { detail: parsed.params.detail || parsed.message });
   }
+  switch (parsed.code) {
+    case "ERR_REMOTE_UNREACHABLE":
+      return formatMessage(locale, "err.remoteUnreachable", { detail: parsed.params.detail || parsed.message });
+    case "ERR_REMOTE_DISCONNECTED":
+      return formatMessage(locale, "err.remoteDisconnected", { detail: parsed.params.detail || parsed.message });
+    case "ERR_REMOTE_AUTH_FAILED":
+      return formatMessage(locale, "err.remoteAuthFailed", { detail: parsed.params.detail || parsed.message });
+    case "ERR_REMOTE_BOOTSTRAP_FAILED":
+      return formatMessage(locale, "err.remoteBootstrapFailed", { detail: parsed.params.detail || parsed.message });
+    case "ERR_REMOTE_TIMEOUT":
+      return formatMessage(locale, "err.remoteTimeout", { detail: parsed.params.detail || parsed.message });
+    case "ERR_WSL_UNAVAILABLE":
+      return formatMessage(locale, "err.wslUnavailable", { detail: parsed.params.detail || parsed.message });
+    case "ERR_CONTAINER_UNAVAILABLE":
+      return formatMessage(locale, "err.containerUnavailable", { detail: parsed.params.detail || parsed.message });
+  }
   if (parsed.code.startsWith("ERR_PLUGIN_")) {
     return localizePluginError(raw, locale).text;
   }

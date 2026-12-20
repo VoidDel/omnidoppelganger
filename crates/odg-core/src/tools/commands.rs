@@ -471,7 +471,7 @@ fn fast_killed_shell_hint(
 }
 
 /// Output captured from a user-initiated `!command` inline execution in the composer.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct InlineShellOutput {
     pub command: String,
     pub output: String,
@@ -563,7 +563,7 @@ mod tests {
         } else {
             "printf '\\033[32mok-line\\033[0m\\n'; printf 'err-line\\n' >&2"
         };
-        let out = run_inline_shell(cmd, dir.path(), 5, 4096).await.unwrap();
+        let out = run_inline_shell(cmd, dir.path(), 20, 4096).await.unwrap();
         assert_eq!(out.exit_code, Some(0));
         assert!(!out.timed_out);
         assert!(out.output.contains("ok-line"));

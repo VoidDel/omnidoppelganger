@@ -253,7 +253,10 @@ impl<L: Llm> Inner<L> {
                 schedule: None,
                 aside: None,
             };
-            let log = self.store.create_with(new).map_err(|error| error.to_string())?;
+            let log = self
+                .store
+                .create_with_remote(new, self.remote.clone())
+                .map_err(|error| error.to_string())?;
             let root_user_messages: super::RootUserMessages = match &self.root_user_messages {
                 Some(existing) => existing.clone(),
                 None => {
@@ -285,9 +288,17 @@ impl<L: Llm> Inner<L> {
             .map_err(|error| error.to_string())?;
             if let Some(mem_src) = self.memory.lock_unpoisoned().clone() {
                 child.set_memory_source(mem_src);
+            } else if let Some(mem_override) = self.cached_memory_prompt.lock_unpoisoned().clone() {
+                child.set_memory_prompt_override(Some(mem_override));
             }
             if let Some(plugin_src) = self.plugins.lock_unpoisoned().clone() {
                 child.set_plugin_source(plugin_src);
+            }
+            if let Some(bridge) = self.host_bridge.lock_unpoisoned().clone() {
+                child.set_host_bridge(bridge);
+            }
+            if let Some(extra_skills) = self.extra_user_skills.lock_unpoisoned().clone() {
+                child.set_extra_user_skills(Some(extra_skills));
             }
             let (mode, grants) = {
                 let state = self.state.lock_unpoisoned();

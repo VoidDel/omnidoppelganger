@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
-import type { SessionItem } from "../lib/types";
+import { useI18n } from "../i18n";
+import { remoteBadgeLabel, remoteConnectionKey } from "../lib/remote";
+import type { RemoteConnectionStatus, SessionItem } from "../lib/types";
 import { ConfirmBubble } from "./ConfirmBubble";
 import { Icon } from "./Icon";
+import { PortForwardPopover } from "./PortForwardPopover";
 
 export interface SessionHeaderProps {
   session: SessionItem;
@@ -28,6 +31,9 @@ export interface SessionHeaderProps {
   onTogglePanel: () => void;
   /** Whether the panel toggle sits here; when the panel is on screen its own rail holds it instead. */
   showPanelToggle?: boolean;
+  remoteConnections?: RemoteConnectionStatus[];
+  onReconnectRemote?: () => void;
+  onError?: (err: unknown) => void;
   onRename: (title: string) => void;
   onDelete: () => void;
 }
@@ -49,9 +55,13 @@ export function SessionHeader({
   panelHidden,
   onTogglePanel,
   showPanelToggle = true,
+  remoteConnections,
+  onReconnectRemote,
+  onError,
   onRename,
   onDelete,
 }: SessionHeaderProps) {
+  const { t } = useI18n();
   const ownsCheckout = !session.parent || (parent && parent.worktree?.checkout !== session.worktree?.checkout);
   const [draft, setDraft] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -65,6 +75,10 @@ export function SessionHeader({
     setDraft(null);
   };
   const busy = session.status !== "idle";
+  const remoteStatus = session.remote
+    ? remoteConnections?.find((c) => c.key === remoteConnectionKey(session.remote!))
+    : undefined;
+  const remoteOffline = !!session.remote && (remoteStatus?.state === "error" || remoteStatus?.state === "disconnected");
   return (
     <header className="main-header" data-tauri-drag-region="deep">
       {sidebarHidden && onToggleSidebar && (
@@ -94,6 +108,24 @@ export function SessionHeader({
         )}
         {/* A session in a worktree shows the folder it stands for; where it really works is one hover away. */}
         <div className="where">
+          {session.remote && (
+            remoteOffline && onReconnectRemote ? (
+              <button
+                type="button"
+                className="header-remote-pill offline"
+                title={remoteStatus?.error || t("remote.reconnectBtn")}
+                onClick={onReconnectRemote}
+              >
+                <Icon name="plug" size={11} />
+                {remoteBadgeLabel(session.remote)} · {t("remote.reconnectBtn")}
+              </button>
+            ) : (
+              <span className="header-remote-pill" title={remoteConnectionKey(session.remote)}>
+                <Icon name="plug" size={11} />
+                {remoteBadgeLabel(session.remote)}
+              </span>
+            )
+          )}
           <span className="path" title={session.worktree ? `独立工作树在 ${session.workspace}` : session.workspace}>
             {session.worktree?.origin ?? session.workspace}
           </span>
@@ -120,6 +152,7 @@ export function SessionHeader({
       <span className="spacer" data-tauri-drag-region />
       {draft === null && (
         <>
+          {session.remote && onError && <PortForwardPopover target={session.remote} onError={onError} />}
           {/* Pictures to look at, words for a screen reader and for the pointer that rests on one. */}
           <button type="button" className="icon-button" title="改名" onClick={() => setDraft(session.title)}>
             <Icon name="pencil" size={15} />

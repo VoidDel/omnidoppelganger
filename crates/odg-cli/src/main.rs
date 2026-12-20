@@ -36,6 +36,7 @@ Usage:
   odg plugin <list|install|enable|disable|remove> [args]
   odg daemon <run|install|uninstall|status|jobs>
   odg daemon submit [-C <workspace>] [-w] <task>  (at most edit mode, deny prompts)
+  odg serve --stdio [--home <dir>] [--idle-grace <secs>]
 
 Options:
   -C, --workspace <dir>   The folder to work in. Default: the current folder.
@@ -1219,6 +1220,9 @@ async fn run_turn(options: Options, background: Option<(&Queue, &mut Job)>) -> R
 }
 
 fn main() -> ExitCode {
+    if let Some(code) = odg_core::remote::maybe_run_askpass_client_from_env() {
+        return ExitCode::from(code as u8);
+    }
     // Before the runtime, which starts threads of its own: the `PATH` this was started with may leave out where the
     // programs the agent starts live.
     odg_core::env::adopt_shell_path();
@@ -1917,9 +1921,57 @@ async fn run_plugin(args: &[String]) -> ExitCode {
     }
 }
 
+async fn run_serve(args: &[String]) -> ExitCode {
+    let mut stdio = false;
+    let mut home = settings::home();
+    let mut idle_grace: u64 = 300;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--stdio" => stdio = true,
+            "--home" => match iter.next() {
+                Some(dir) => home = PathBuf::from(dir),
+                None => {
+                    eprintln!("odg serve: --home needs a directory");
+                    return ExitCode::from(2);
+                }
+            },
+            "--idle-grace" => match iter.next().and_then(|v| v.parse::<u64>().ok()) {
+                Some(secs) => idle_grace = secs,
+                None => {
+                    eprintln!("odg serve: --idle-grace needs non-negative seconds");
+                    return ExitCode::from(2);
+                }
+            },
+            "-h" | "--help" => {
+                println!("Usage: odg serve --stdio [--home <dir>] [--idle-grace <secs>]");
+                return ExitCode::SUCCESS;
+            }
+            other => {
+                eprintln!("odg serve: unknown option `{other}`");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    if !stdio {
+        eprintln!("odg serve: pass --stdio to run the headless remote RPC daemon");
+        return ExitCode::from(2);
+    }
+    match odg_core::remote::serve_stdio(home, idle_grace).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("odg serve: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[tokio::main]
 async fn runtime_main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.first().map(String::as_str) == Some("serve") {
+        return run_serve(&raw_args[1..]).await;
+    }
     if raw_args.first().map(String::as_str) == Some("daemon") {
         let sub = raw_args.get(1).map(String::as_str).unwrap_or("status");
         return run_daemon(sub, raw_args.get(2..).unwrap_or_default()).await;

@@ -168,7 +168,7 @@ pub fn create(workspace: &Path, root: &Path) -> Result<(PathBuf, Worktree), Stri
 }
 
 /// What bringing a worktree's work back did.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Landed {
     /// How many commits were merged; none when the worktree held nothing new.
     pub commits: usize,

@@ -1,0 +1,330 @@
+/* ---------- Remote & Container Workspaces (WSL / SSH-Remote / Docker / Port Forwarding) ---------- */
+
+.remote-busy-banner {
+  margin: 0 0 var(--s-2);
+  padding: 6px 10px;
+  border: 1px solid var(--jade-line);
+  border-radius: var(--r-paper);
+  background: var(--jade-soft);
+  color: var(--jade-tint-ink);
+}
+
+.remote-lead {
+  grid-column: 1 / -1;
+  margin: 0 0 var(--s-2);
+  font-size: var(--t-small);
+  color: var(--ink-2);
+  line-height: 1.55;
+}
+
+.remote-inline-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+}
+
+.remote-inline-row > .input:not(.short) {
+  flex: 1 1 200px;
+  max-width: none;
+}
+
+.remote-mt-2 {
+  margin-top: var(--s-2);
+}
+
+.remote-mb-2 {
+  margin-bottom: var(--s-2);
+}
+
+.remote-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 132px;
+  overflow-y: auto;
+}
+
+.remote-target-chip {
+  padding: 5px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  background: var(--sheet);
+  color: var(--ink);
+  font-size: var(--t-micro);
+  cursor: pointer;
+  transition:
+    border-color var(--d-quick) var(--ease-out),
+    background-color var(--d-quick) var(--ease-out);
+}
+
+.remote-target-chip:hover {
+  background: var(--well);
+}
+
+.remote-target-chip.active {
+  border-color: var(--jade);
+  background: var(--jade-soft);
+  color: var(--jade-tint-ink);
+}
+
+.remote-saved-section {
+  grid-column: 1 / -1;
+}
+
+.remote-saved-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.remote-saved-card {
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  background: var(--sheet);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+}
+
+.remote-saved-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.remote-saved-title {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: var(--t-body);
+}
+
+.remote-saved-sub {
+  font-size: var(--t-micro);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-saved-acts {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.chip.remote-chip-ok,
+.chip.remote-badge {
+  border-color: var(--jade-line);
+  background: var(--jade-soft);
+  color: var(--jade-tint-ink);
+}
+
+.chip.remote-badge.offline {
+  border-color: var(--cinnabar-soft);
+  background: var(--cinnabar-tint);
+  color: var(--cinnabar-ink);
+}
+
+.remote-browser {
+  grid-column: 1 / -1;
+  margin-top: var(--s-2);
+  padding: var(--s-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  background: var(--well);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.remote-browser-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+  font-size: var(--t-small);
+}
+
+.remote-browser-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+}
+
+.remote-browser-check {
+  font-size: var(--t-micro);
+}
+
+.remote-dir-list {
+  max-height: 176px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-paper);
+  background: var(--sheet);
+  display: flex;
+  flex-direction: column;
+}
+
+.remote-dir-empty {
+  margin: 0;
+  padding: var(--s-3);
+  font-size: var(--t-small);
+}
+
+.remote-dir-item {
+  padding: 6px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: var(--t-small);
+  text-align: left;
+  cursor: pointer;
+}
+
+.remote-dir-item:last-child {
+  border-bottom: 0;
+}
+
+.remote-dir-item:hover {
+  background: var(--wash);
+  color: var(--jade);
+}
+
+.remote-browser-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--t-small);
+}
+
+/* SSH_ASKPASS modal */
+.ssh-auth-body {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.ssh-auth-body .input {
+  max-width: none;
+  width: 100%;
+}
+
+.ssh-auth-prompt {
+  margin: 0;
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-paper);
+  background: var(--well);
+  color: var(--ink);
+  font-size: var(--t-code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Port forwarding popover in SessionHeader */
+.icon-button.port-fwd-active {
+  color: var(--jade);
+}
+
+.port-fwd-count {
+  margin-left: 2px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.port-fwd-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 45;
+  width: min(360px, calc(100vw - 24px));
+  padding: var(--s-3);
+  border: 1px solid var(--ink);
+  border-radius: var(--r-paper);
+  background: var(--sheet);
+  color: var(--ink);
+  box-shadow: 4px 4px 0 var(--talisman-under);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.port-fwd-head {
+  font-size: var(--t-small);
+}
+
+.port-fwd-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.port-fwd-form .input.short {
+  flex: 1;
+  min-width: 0;
+}
+
+.port-fwd-empty {
+  margin: 0;
+  font-size: var(--t-micro);
+}
+
+.port-fwd-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.port-fwd-row {
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-paper);
+  background: var(--well);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  font-size: var(--t-micro);
+}
+
+.port-fwd-row-acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.header-remote-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border: 1px solid var(--jade-line);
+  border-radius: var(--r-paper);
+  background: var(--jade-soft);
+  color: var(--jade-tint-ink);
+  font-family: var(--text);
+  font-size: var(--t-micro);
+  line-height: 1.4;
+}
+
+button.header-remote-pill.offline {
+  border-color: var(--cinnabar-soft);
+  background: var(--cinnabar-tint);
+  color: var(--cinnabar-ink);
+  cursor: pointer;
+}

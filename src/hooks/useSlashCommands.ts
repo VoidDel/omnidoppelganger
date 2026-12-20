@@ -28,7 +28,8 @@ export interface UseSlashCommandsOptions {
   hasRows: boolean;
   hasStops: boolean;
   fsRefreshTick: number;
-  createIn: (workspace: string, isolated?: boolean) => void;
+  createIn: (workspace: string, isolated?: boolean, remote?: import("../lib/types").RemoteTarget | null) => void;
+  openRemote?: () => void;
   summonAside: () => void;
   summonTerminal: () => void;
   summonUsage?: () => void;
@@ -58,6 +59,7 @@ export function useSlashCommands({
   hasStops,
   fsRefreshTick,
   createIn,
+  openRemote,
   summonAside,
   summonTerminal,
   summonUsage,
@@ -103,6 +105,7 @@ export function useSlashCommands({
 
   const actionsRef = useRef({
     createIn,
+    openRemote,
     summonAside,
     summonTerminal,
     summonUsage,
@@ -123,6 +126,7 @@ export function useSlashCommands({
   });
   actionsRef.current = {
     createIn,
+    openRemote,
     summonAside,
     summonTerminal,
     summonUsage,
@@ -146,9 +150,12 @@ export function useSlashCommands({
   const activeTitle = active?.title ?? "";
   const activeWorkspace = active?.workspace ?? "";
   const activeOrigin = active?.worktree?.origin ?? activeWorkspace;
+  const activeRemote = active?.remote ?? null;
   const activeParent = active?.parent ?? null;
   const projectTrusted = Boolean(active?.project_trusted);
   const busy = status !== "idle";
+
+  const hasOpenRemote = Boolean(openRemote);
 
   return useMemo<SlashCommand[]>(() => {
     if (!activeId) return [];
@@ -161,8 +168,19 @@ export function useSlashCommands({
         label: tr("slash.new.label"),
         aliases: ["新分身", "化出", "新建会话"],
         hint: tr("slash.new.hint"),
-        run: () => actionsRef.current.createIn(activeOrigin, false),
+        run: () => actionsRef.current.createIn(activeOrigin, false, activeRemote),
       },
+      ...(actionsRef.current.openRemote
+        ? [
+            {
+              name: "remote",
+              label: tr("slash.remote.label"),
+              aliases: ["外境", "远程", "wsl", "ssh", "docker"],
+              hint: tr("slash.remote.hint"),
+              run: () => actionsRef.current.openRemote?.(),
+            },
+          ]
+        : []),
       {
         name: "aside",
         label: tr("slash.aside.label"),
@@ -344,12 +362,14 @@ export function useSlashCommands({
     activeId,
     activeTitle,
     activeOrigin,
+    activeRemote,
     activeParent,
     projectTrusted,
     isChatSession,
     busy,
     hasRows,
     hasStops,
+    hasOpenRemote,
     promptTemplates,
     listedSkills,
     settingsSkills,

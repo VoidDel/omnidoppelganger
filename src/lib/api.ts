@@ -5,6 +5,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AntigravityQuota,
+  ContainerInfo,
+  ContainerRuntime,
   DaemonStatus,
   Decision,
   DiffStage,
@@ -34,6 +36,7 @@ import type {
   Picked,
   PluginInstallPreview,
   PluginsView,
+  PortForwardInfo,
   PriceCatalogView,
   PriceRate,
   PromptTemplateInfo,
@@ -41,6 +44,13 @@ import type {
   PtyInfo,
   PtyOutputPayload,
   RawListedModel,
+  RemoteBrowseView,
+  RemoteConnectionStatus,
+  RemoteTarget,
+  SavedRemoteProfile,
+  SshAuthPrompt,
+  SshAuthResponse,
+  SshHostEntry,
   UsageLedgerSummary,
   Reply,
   RestoredArtifact,
@@ -55,6 +65,7 @@ import type {
   TreeEntry,
   UiEvent,
   UpdateStatus,
+  WslDistroInfo,
 } from "./types";
 
 export const api = {
@@ -66,8 +77,9 @@ export const api = {
   startAside: (id: string) => invoke<SessionView>("start_aside", { id }),
   /** Take away a session's side conversation, to start it over. Rejects while it is answering. */
   resetAside: (id: string) => invoke<void>("reset_aside", { id }),
-  /** Start a session in a folder; with `isolated`, in a Git worktree made for it, apart from the folder's own files. */
-  createSession: (workspace: string, isolated = false) => invoke<SessionView>("create_session", { workspace, isolated }),
+  /** Start a session in a folder; with `isolated`, in a Git worktree made for it; with `remote`, inside WSL / SSH / Container. */
+  createSession: (workspace: string, isolated = false, remote?: RemoteTarget | null) =>
+    invoke<SessionView>("create_session", remote ? { workspace, isolated, remote } : { workspace, isolated }),
   /** Commit what a worktree session's checkout holds and merge it into the folder's branch. Rejects on a conflict, changing nothing. */
   landSession: (id: string) => invoke<{ commits: number; into: string }>("land_session", { id }),
   /**
@@ -347,6 +359,39 @@ export const api = {
   installRuntime: () => invoke<RuntimeView>("install_runtime"),
   removeRuntime: () => invoke<RuntimeView>("remove_runtime"),
   onRuntimeProgress: (handler: (step: RuntimeProgress) => void) => listen<RuntimeProgress>("runtime-progress", (event) => handler(event.payload)),
+  /** Remote execution (WSL, SSH-Remote, Docker/Podman containers, and TCP port forwarding). */
+  listWslDistros: () => invoke<WslDistroInfo[]>("list_wsl_distros"),
+  listSshHosts: () => invoke<SshHostEntry[]>("list_ssh_hosts"),
+  listContainers: (runtime?: ContainerRuntime | null, viaWsl?: string | null, viaSsh?: string | null) =>
+    invoke<ContainerInfo[]>("list_containers", {
+      runtime: runtime ?? null,
+      viaWsl: viaWsl ?? null,
+      viaSsh: viaSsh ?? null,
+    }),
+  listRemoteProfiles: () => invoke<SavedRemoteProfile[]>("list_remote_profiles"),
+  saveRemoteProfile: (profile: SavedRemoteProfile) => invoke<SavedRemoteProfile[]>("save_remote_profile", { profile }),
+  removeRemoteProfile: (id: string) => invoke<SavedRemoteProfile[]>("remove_remote_profile", { id }),
+  listRemoteConnections: () => invoke<RemoteConnectionStatus[]>("list_remote_connections"),
+  connectRemote: (target: RemoteTarget) => invoke<RemoteConnectionStatus>("connect_remote", { target }),
+  disconnectRemote: (key: string) => invoke<void>("disconnect_remote", { key }),
+  browseRemoteDir: (target: RemoteTarget, path?: string | null, showHidden = false) =>
+    invoke<RemoteBrowseView>("browse_remote_dir", { target, path: path ?? null, showHidden }),
+  resolveSshAuth: (promptId: string, response: SshAuthResponse) =>
+    invoke<boolean>("resolve_ssh_auth", { promptId, response }),
+  startPortForward: (target: RemoteTarget, localPort: number, remotePort: number, remoteHost?: string | null) =>
+    invoke<PortForwardInfo>("start_port_forward", {
+      target,
+      localPort,
+      remotePort,
+      remoteHost: remoteHost ?? null,
+    }),
+  stopPortForward: (forwardId: string) => invoke<boolean>("stop_port_forward", { forwardId }),
+  listPortForwards: () => invoke<PortForwardInfo[]>("list_port_forwards"),
+  launchDevcontainer: (localWorkspace: string, runtime?: ContainerRuntime | null) =>
+    invoke<SessionView>("launch_devcontainer", { localWorkspace, runtime: runtime ?? null }),
+  onSshAuthPrompt: (handler: (prompt: SshAuthPrompt) => void) =>
+    listen<SshAuthPrompt>("ssh-auth-prompt", (event) => handler(event.payload)),
+  onRemoteStatusChanged: (handler: () => void) => listen("remote-status-changed", () => handler()),
 };
 
 export interface BackgroundJob {

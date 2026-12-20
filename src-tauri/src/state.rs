@@ -66,6 +66,7 @@ pub struct AppCore<L: Llm + 'static = Router> {
     pub lsp: Arc<odg_core::lsp::LspHub>,
     pub pty: Arc<pty::PtyHub>,
     pub watcher: Arc<watcher::WorkspaceWatcher>,
+    pub remote: Arc<crate::remote_hub::RemoteHub<L>>,
     pub model_usage: UsageStoreRef,
     pub llm: Arc<L>,
     pub events: UnboundedSender<UiEvent>,
@@ -207,6 +208,7 @@ impl AppCore<Router> {
         events: UnboundedSender<UiEvent>,
         runtime: tokio::runtime::Handle,
     ) -> Self {
+        let remote = crate::remote_hub::RemoteHub::new(&home);
         Self {
             store: SessionStore::new(home.join("sessions")),
             home,
@@ -217,6 +219,7 @@ impl AppCore<Router> {
             lsp,
             pty,
             watcher,
+            remote,
             model_usage: UsageStoreRef::Global(ModelUsageStore::global()),
             llm,
             events,
@@ -244,6 +247,7 @@ impl<L: Llm + 'static> AppCore<L> {
         let lsp = Arc::new(odg_core::lsp::LspHub::new(home.join("lsp")));
         let pty = Arc::new(pty::PtyHub::new());
         let watcher = Arc::new(watcher::WorkspaceWatcher::new());
+        let remote = crate::remote_hub::RemoteHub::new(&home);
         let model_usage = UsageStoreRef::Local(ModelUsageStore::at(home.join("model-usage.json")));
         let core = Arc::new(Self {
             store: SessionStore::new(home.join("sessions")),
@@ -255,6 +259,7 @@ impl<L: Llm + 'static> AppCore<L> {
             lsp,
             pty,
             watcher,
+            remote,
             model_usage,
             llm,
             events,
@@ -297,6 +302,9 @@ impl<L: Llm + 'static> AppCore<L> {
         }
         let mut out: Vec<PathBuf> = Vec::new();
         for summary in summaries {
+            if summary.remote.is_some() {
+                continue;
+            }
             let ws_path = PathBuf::from(&summary.workspace);
             if ws_path == chat_dir || !ws_path.is_dir() {
                 continue;
@@ -542,6 +550,12 @@ impl<L: Llm + 'static> AppCore<L> {
         let result = cell
             .get_or_try_init(|| async move {
                 tokio::task::spawn_blocking(move || {
+                    if core.session_remote_target(&id_owned).is_some() {
+                        return Err(crate::error::coded(
+                            crate::error::ERR_REMOTE_UNREACHABLE,
+                            "远程会话必须经由外境连接池访问。",
+                        ));
+                    }
                     let log = core.store.open(&id_owned).map_err(|error| error.to_string())?;
                     core.wrap(log)
                 })
@@ -679,6 +693,61 @@ impl<L: Llm + 'static> AppCore<L> {
         }
     }
 
+    pub fn session_remote_target(&self, id: &str) -> Option<odg_core::remote::RemoteTarget> {
+        self.remote
+            .cached_session_meta(id)
+            .and_then(|m| m.summary.remote)
+            .or_else(|| self.store.peek_idle(id).ok().and_then(|s| s.remote))
+    }
+
+    pub fn remote_item(&self, meta: odg_core::remote::RemoteSessionMeta) -> SessionItem {
+        let settings = self.settings.load();
+        let window = self
+            .settings
+            .context_window(&settings, &meta.summary.provider, &meta.summary.model)
+            .tokens;
+        let context_limit = settings.context_limit_within(window);
+        let context_ceiling = window / 5 * 4;
+        let vision = vision(&meta.summary.provider, &meta.summary.model);
+        SessionItem {
+            summary: meta.summary,
+            status: meta.status,
+            context_limit,
+            context_ceiling,
+            branch: meta.branch,
+            vision,
+            project_trusted: meta.project_trusted,
+            untrusted_resources: meta.untrusted_resources,
+        }
+    }
+
+    pub fn remote_view(&self, snap: odg_core::remote::RemoteSessionSnapshot) -> SessionView {
+        SessionView {
+            item: self.remote_item(snap.meta),
+            events: snap.events,
+            abandoned_brief: snap.abandoned_brief,
+        }
+    }
+
+    pub fn ingest_remote_snapshot(&self, snap: odg_core::remote::RemoteSessionSnapshot) -> Result<SessionView, String> {
+        let sid = snap.meta.summary.id.clone();
+        self.store
+            .sync_envelopes(&sid, &snap.events)
+            .map_err(|e| e.to_string())?;
+        self.remote.cache_session_meta(snap.meta.clone());
+        Ok(self.remote_view(snap))
+    }
+
+    pub fn offline_remote_view(&self, id: &str) -> Result<SessionView, String> {
+        let events = self.store.read(id).map_err(|e| e.to_string())?;
+        let summary = odg_core::session::summarize(&events);
+        Ok(SessionView {
+            item: self.item(summary, Status::Idle),
+            events,
+            abandoned_brief: None,
+        })
+    }
+
     fn item_with_context(
         &self,
         summary: SessionSummary,
@@ -692,9 +761,39 @@ impl<L: Llm + 'static> AppCore<L> {
             .context_window(settings, &summary.provider, &summary.model)
             .tokens;
         let context_limit = settings.context_limit_within(window);
-        let branch = ws_cache.branch(&summary.workspace);
         let vision = vision(&summary.provider, &summary.model);
         let context_ceiling = window / 5 * 4;
+
+        if let Some(target) = &summary.remote {
+            let cached = self.remote.cached_session_meta(&summary.id);
+            let effective_status = cached.as_ref().map_or(status, |c| c.status);
+            let branch = cached.as_ref().and_then(|c| c.branch.clone());
+            let grant_ws = summary
+                .worktree
+                .as_ref()
+                .map_or(summary.workspace.as_str(), |wt| wt.origin.as_str());
+            let grant_key = target.grant_key(grant_ws);
+            let project_trusted = grants
+                .get(&grant_key)
+                .is_some_and(|kept| kept.contains(PROJECT_TRUST_GRANT));
+            let untrusted_resources = if project_trusted {
+                Vec::new()
+            } else {
+                cached.map(|c| c.untrusted_resources).unwrap_or_default()
+            };
+            return SessionItem {
+                summary,
+                status: effective_status,
+                context_limit,
+                context_ceiling,
+                branch,
+                vision,
+                project_trusted,
+                untrusted_resources,
+            };
+        }
+
+        let branch = ws_cache.branch(&summary.workspace);
         let ws_path = Path::new(&summary.workspace);
         let grant_root = summary
             .worktree
@@ -764,6 +863,9 @@ impl<L: Llm + 'static> AppCore<L> {
     }
 
     pub fn get_session_item_blocking(&self, id: &str) -> Result<SessionItem, String> {
+        if let Some(meta) = self.remote.cached_session_meta(id) {
+            return Ok(self.remote_item(meta));
+        }
         let live = self.all_live();
         match live.get(id) {
             Some(session) => Ok(self.item(session.summary(), session.status())),
@@ -934,7 +1036,7 @@ impl<L: Llm + 'static> AppCore<L> {
             if live.get(sid).is_some_and(|session| !session.is_idle_tree()) {
                 return Err("the agent of this session, one of its subagents, or its side conversation is working; stop it before deleting the session".to_string());
             }
-            if let Some(wt) = summary_of(sid).and_then(|s| s.worktree)
+            if let Some(wt) = summary_of(sid).filter(|s| s.remote.is_none()).and_then(|s| s.worktree)
                 && !checkouts.contains(&wt)
                 && !all_ids
                     .iter()
@@ -967,6 +1069,7 @@ impl<L: Llm + 'static> AppCore<L> {
         let versions_root = self.versions_dir();
         for sid in std::iter::once(id).chain(subagents.iter().map(String::as_str)) {
             self.pty.close_session(sid);
+            self.remote.remove_cached_session(sid);
             if let Some(slot) = sessions.remove(sid)
                 && let Some(session) = slot.cell.get()
             {
@@ -999,6 +1102,50 @@ impl<L: Llm + 'static> AppCore<L> {
             })?;
         }
         Ok(())
+    }
+
+    pub async fn start_remote(
+        self: &Arc<Self>,
+        target: odg_core::remote::RemoteTarget,
+        workspace: String,
+        isolated: bool,
+        schedule: Option<&str>,
+    ) -> Result<SessionView, String> {
+        let settings = self.settings.load();
+        if settings.model.is_empty() {
+            let name = settings
+                .instances()
+                .into_iter()
+                .find(|known| known.id == settings.provider)
+                .map_or_else(|| settings.provider.clone(), |known| known.name);
+            return Err(format!("{name} has no model chosen: enter a model id in settings"));
+        }
+        let conn = self.remote.ensure_connected(self, &target).await?;
+        let mem_prompt = self.remote.memory_prompt_for(self, &target, &workspace);
+        let snap: odg_core::remote::RemoteSessionSnapshot = conn
+            .peer
+            .call_typed(
+                "session/create",
+                serde_json::json!({
+                    "workspace": workspace,
+                    "isolated": isolated,
+                    "provider": settings.provider,
+                    "model": settings.model,
+                    "mode": settings.mode,
+                    "schedule": schedule,
+                    "target": target,
+                    "memory_prompt": mem_prompt,
+                }),
+            )
+            .await?;
+        let sid = snap.meta.summary.id.clone();
+        self.store
+            .sync_envelopes(&sid, &snap.events)
+            .map_err(|e| e.to_string())?;
+        conn.mark_session_hydrated(&sid);
+        self.remote.cache_session_meta(snap.meta.clone());
+        self.set_active_session(Some(&sid));
+        Ok(self.remote_view(snap))
     }
 
     pub fn fire(&self, schedule: &Schedule) -> Run {
@@ -1045,6 +1192,9 @@ impl<L: Llm + 'static> AppCore<L> {
             .get(id)
             .map(Session::summary)
             .or_else(|| self.store.peek_idle(id).ok())?;
+        if summary.remote.is_some() {
+            return None;
+        }
         let ws_path = PathBuf::from(&summary.workspace);
         if ws_path == self.chat_folder() {
             return None;
@@ -1090,6 +1240,14 @@ impl<L: Llm + 'static> AppCore<L> {
     }
 
     pub async fn session_workspace(self: &Arc<Self>, id: &str) -> Result<PathBuf, String> {
+        if let Some(meta) = self.remote.cached_session_meta(id) {
+            return Ok(PathBuf::from(meta.summary.workspace));
+        }
+        if let Ok(idle) = self.store.peek_idle(id)
+            && idle.remote.is_some()
+        {
+            return Ok(PathBuf::from(idle.workspace));
+        }
         Ok(PathBuf::from(self.live(id).await?.summary().workspace))
     }
 

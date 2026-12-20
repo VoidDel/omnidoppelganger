@@ -4,13 +4,13 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
 /// One model request. `messages` comes from [`crate::session::derive_messages`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LlmRequest {
     /// Id of the provider the session was created with; see [`crate::providers`].
     pub provider: String,
@@ -27,7 +27,7 @@ pub struct LlmRequest {
 
 /// Live fragments of the message being generated. They are for display only:
 /// the durable record is the [`AssistantTurn`] returned at the end.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamDelta {
     TextDelta {
@@ -73,7 +73,7 @@ pub struct Tokens {
 }
 
 /// A complete assistant message.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct AssistantTurn {
     /// Content blocks exactly as the API sent them.
     pub content: Vec<Value>,
@@ -84,7 +84,7 @@ pub struct AssistantTurn {
     pub invalid_tool_inputs: HashMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, thiserror::Error)]
 pub enum LlmError {
     #[error("no API key is configured")]
     MissingKey,

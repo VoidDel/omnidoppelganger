@@ -4,18 +4,22 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use odg_core::events::{Decision, FILES_PER_MESSAGE, Image, Reply, attach, check_images};
+use odg_core::agent::Status;
+use odg_core::events::{Attached, Decision, FILES_PER_MESSAGE, Image, Reply, attach, check_images};
+use odg_core::grants::PROJECT_TRUST_GRANT;
 use odg_core::llm::Llm;
 use odg_core::policy::Mode;
 use odg_core::providers::vision;
+use odg_core::remote::{RemoteSessionMeta, RemoteSessionSnapshot, RemoteTarget, encode_base64, parse_wsl_unc_path};
 use odg_core::worktree::{self, Landed};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tauri::{Manager, State};
 
 use crate::state::{App, AppCore, SessionItem, SessionView};
 
 /// What an undo did, for the window to report.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Undone {
     pub restored: Vec<String>,
     pub skipped: Vec<String>,
@@ -85,6 +89,8 @@ pub fn export_session_markdown_with_title<L: Llm + 'static>(
     Ok((odg_core::export::to_markdown(&events, None), fallback_title))
 }
 
+const MAX_STAGED_UPLOAD_BYTES: u64 = 32 * 1024 * 1024;
+
 pub async fn send_message_core<L: Llm + 'static>(
     core: &Arc<AppCore<L>>,
     id: &str,
@@ -103,6 +109,85 @@ pub async fn send_message_core<L: Llm + 'static>(
             files.len()
         ));
     }
+
+    if let Some(target) = core.session_remote_target(id) {
+        let conn = core.remote.ensure_connected(core, &target).await?;
+        let meta = core.remote.ensure_session_hydrated(core, &conn, id).await?;
+        if !images.is_empty() && vision(&meta.summary.provider, &meta.summary.model) == Some(false) {
+            return Err(format!(
+                "{} takes text only: remove the images, or start a session on a model that takes them",
+                meta.summary.model
+            ));
+        }
+        let mut staged: Vec<Attached> = Vec::with_capacity(files.len());
+        for raw_path in files {
+            let host_exists = std::path::Path::new(&raw_path).exists();
+            if host_exists {
+                let p_clone = raw_path.clone();
+                let (att, upload) =
+                    tokio::task::spawn_blocking(move || -> Result<(Attached, Option<(String, String)>), String> {
+                        let p = std::path::Path::new(&p_clone);
+                        let att = attach(p)
+                            .map_err(|why| format!("{p_clone} cannot be attached: {}", why.replace('_', " ")))?;
+                        if !att.is_dir && att.content.is_none() && att.bytes <= MAX_STAGED_UPLOAD_BYTES {
+                            let bytes = std::fs::read(p).map_err(|e| format!("{p_clone} cannot be attached: {e}"))?;
+                            let name = p
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "attachment.bin".to_string());
+                            return Ok((att, Some((name, encode_base64(&bytes)))));
+                        }
+                        Ok((att, None))
+                    })
+                    .await
+                    .map_err(|e| e.to_string())??;
+
+                if let Some((name, b64)) = upload {
+                    let uploaded: Attached = conn
+                        .peer
+                        .call_typed(
+                            "fs/stage_upload",
+                            json!({
+                                "session_id": id,
+                                "name": name,
+                                "data_base64": b64,
+                            }),
+                        )
+                        .await?;
+                    staged.push(uploaded);
+                } else {
+                    staged.push(att);
+                }
+            } else if raw_path.starts_with('/') {
+                staged.push(Attached {
+                    path: raw_path,
+                    bytes: 0,
+                    content: None,
+                    document: None,
+                    parts: None,
+                    is_dir: false,
+                });
+            } else {
+                return Err(format!("{raw_path} cannot be attached: missing"));
+            }
+        }
+        let mem_prompt = core.remote.memory_prompt_for(core, &target, &meta.summary.workspace);
+        let resp = conn
+            .peer
+            .call(
+                "session/send",
+                json!({
+                    "id": id,
+                    "text": text,
+                    "images": images,
+                    "files": staged,
+                    "memory_prompt": mem_prompt,
+                }),
+            )
+            .await?;
+        return Ok(resp["started"].as_bool().unwrap_or(false));
+    }
+
     let files = tokio::task::spawn_blocking(move || {
         files
             .iter()
@@ -123,6 +208,116 @@ pub async fn send_message_core<L: Llm + 'static>(
         ));
     }
     Ok(session.send_with(text, images, files))
+}
+
+pub async fn create_session_core<L: Llm + 'static>(
+    core: &Arc<AppCore<L>>,
+    workspace: String,
+    isolated: bool,
+    remote: Option<RemoteTarget>,
+) -> Result<SessionView, String> {
+    let (effective_remote, effective_ws) = match remote {
+        Some(target) => (Some(target), workspace),
+        None => {
+            if cfg!(windows)
+                && let Some((wsl_target, posix_path)) = parse_wsl_unc_path(&workspace)
+            {
+                (Some(wsl_target), posix_path)
+            } else {
+                (None, workspace)
+            }
+        }
+    };
+
+    if let Some(target) = effective_remote {
+        return core.start_remote(target, effective_ws, isolated, None).await;
+    }
+
+    let core_local = core.clone();
+    tokio::task::spawn_blocking(move || {
+        let session = core_local.start(PathBuf::from(effective_ws), isolated, None)?;
+        core_local.set_active_session(Some(session.id()));
+        Ok(core_local.view(&session))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+async fn open_session_view_core<L: Llm + 'static>(
+    core: &Arc<AppCore<L>>,
+    id: &str,
+    activate: bool,
+) -> Result<SessionView, String> {
+    if activate {
+        core.set_active_session(Some(id));
+    }
+    if let Some(target) = core.session_remote_target(id) {
+        let online = async {
+            let conn = core.remote.ensure_connected(core, &target).await?;
+            core.remote.ensure_session_hydrated(core, &conn, id).await
+        }
+        .await;
+        match online {
+            Ok(meta) => {
+                let id_owned = id.to_string();
+                let core_read = core.clone();
+                let events = tokio::task::spawn_blocking(move || core_read.store.read(&id_owned).unwrap_or_default())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                return Ok(SessionView {
+                    item: core.remote_item(meta),
+                    events,
+                    abandoned_brief: None,
+                });
+            }
+            Err(conn_err) => {
+                let id_owned = id.to_string();
+                let core_off = core.clone();
+                let offline = tokio::task::spawn_blocking(move || {
+                    let events = core_off.store.read(&id_owned).ok()?;
+                    if events.is_empty() {
+                        return None;
+                    }
+                    let summary = odg_core::session::summarize(&events);
+                    Some(SessionView {
+                        item: core_off.item(summary, Status::Idle),
+                        events,
+                        abandoned_brief: None,
+                    })
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+                return offline.ok_or(conn_err);
+            }
+        }
+    }
+
+    let session = core.live(id).await?;
+    let core_view = core.clone();
+    tokio::task::spawn_blocking(move || {
+        core_view.ensure_valid_model(&session);
+        core_view.evict_idle_lru();
+        core_view.view(&session)
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+pub async fn open_session_core<L: Llm + 'static>(core: &Arc<AppCore<L>>, id: &str) -> Result<SessionView, String> {
+    open_session_view_core(core, id, true).await
+}
+
+pub async fn delete_session_core<L: Llm + 'static>(core: &Arc<AppCore<L>>, id: &str) -> Result<(), String> {
+    if let Some(target) = core.session_remote_target(id)
+        && let Some(conn) = core.remote.connected_peer(&target)
+    {
+        let _ = conn.peer.call("session/delete", json!({ "id": id })).await;
+    }
+    let core_del = core.clone();
+    let id_owned = id.to_string();
+    tokio::task::spawn_blocking(move || core_del.delete_session_blocking(&id_owned))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -151,10 +346,7 @@ pub async fn aside_session(app: State<'_, App>, id: String) -> Result<Option<Ses
         .await
         .map_err(|error| error.to_string())?;
     match found {
-        Some(aside) => {
-            let session = core.live(&aside).await?;
-            Ok(Some(core.view(&session)))
-        }
+        Some(aside) => Ok(Some(open_session_view_core(&core, &aside, false).await?)),
         None => Ok(None),
     }
 }
@@ -169,9 +361,21 @@ pub async fn start_aside(app: State<'_, App>, id: String) -> Result<SessionView,
         .await
         .map_err(|error| error.to_string())?
     {
-        let session = core.live(&aside).await?;
-        return Ok(core.view(&session));
+        return open_session_view_core(&core, &aside, false).await;
     }
+
+    if let Some(target) = core.session_remote_target(&id) {
+        let (conn, snap): (_, RemoteSessionSnapshot) = core
+            .remote
+            .call_session(&core, &target, &id, "session/aside_start", json!({ "id": id }))
+            .await?;
+        let aside_id = snap.meta.summary.id.clone();
+        let _ = core.store.sync_envelopes(&aside_id, &snap.events);
+        conn.mark_session_hydrated(&aside_id);
+        core.remote.cache_session_meta(snap.meta.clone());
+        return Ok(core.remote_view(snap));
+    }
+
     let main = core.live(&id).await?;
     let core_make = core.clone();
     tokio::task::spawn_blocking(move || {
@@ -186,6 +390,19 @@ pub async fn start_aside(app: State<'_, App>, id: String) -> Result<SessionView,
 #[tauri::command]
 pub async fn reset_aside(app: State<'_, App>, id: String) -> Result<(), String> {
     let core = app.0.clone();
+    let id_lookup = id.clone();
+    let core_lookup = core.clone();
+    if let Some(aside) = tokio::task::spawn_blocking(move || core_lookup.find_aside(&id_lookup))
+        .await
+        .map_err(|e| e.to_string())?
+        && let Some(target) = core.session_remote_target(&aside)
+    {
+        if let Some(conn) = core.remote.connected_peer(&target) {
+            let _ = conn.peer.call("session/delete", json!({ "id": aside })).await;
+        }
+        core.remote.remove_cached_session(&aside);
+    }
+
     tokio::task::spawn_blocking(move || core.reset_aside_blocking(&id))
         .await
         .map_err(|error| error.to_string())?
@@ -197,15 +414,9 @@ pub async fn create_session(
     app: State<'_, App>,
     workspace: String,
     isolated: Option<bool>,
+    remote: Option<RemoteTarget>,
 ) -> Result<SessionView, String> {
-    let core = app.0.clone();
-    tokio::task::spawn_blocking(move || {
-        let session = core.start(PathBuf::from(workspace), isolated == Some(true), None)?;
-        core.set_active_session(Some(session.id()));
-        Ok(core.view(&session))
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    create_session_core(&app.0, workspace, isolated == Some(true), remote).await
 }
 
 /// Start a conversation (闲谈): a session in the folder kept for them, made the first time it is wanted.
@@ -227,6 +438,25 @@ pub async fn start_chat(app: State<'_, App>) -> Result<SessionView, String> {
 #[tauri::command]
 pub async fn fork_session(app: State<'_, App>, id: String, before: Option<u64>) -> Result<SessionView, String> {
     let core = app.0.clone();
+    if let Some(target) = core.session_remote_target(&id) {
+        let (conn, snap): (_, RemoteSessionSnapshot) = core
+            .remote
+            .call_session(
+                &core,
+                &target,
+                &id,
+                "session/fork",
+                json!({ "id": id, "before_turn": before }),
+            )
+            .await?;
+        let forked_id = snap.meta.summary.id.clone();
+        let _ = core.store.sync_envelopes(&forked_id, &snap.events);
+        conn.mark_session_hydrated(&forked_id);
+        core.remote.cache_session_meta(snap.meta.clone());
+        core.set_active_session(Some(&forked_id));
+        return Ok(core.remote_view(snap));
+    }
+
     let source = core.live(&id).await?;
     tokio::task::spawn_blocking(move || core.fork_from(&source, before))
         .await
@@ -291,16 +521,7 @@ pub fn preset_workspace() -> Option<String> {
 
 #[tauri::command]
 pub async fn open_session(app: State<'_, App>, id: String) -> Result<SessionView, String> {
-    let core = app.0.clone();
-    core.set_active_session(Some(&id));
-    let session = core.live(&id).await?;
-    tokio::task::spawn_blocking(move || {
-        core.ensure_valid_model(&session);
-        core.evict_idle_lru();
-        core.view(&session)
-    })
-    .await
-    .map_err(|error| error.to_string())
+    open_session_core(&app.0, &id).await
 }
 
 #[tauri::command]
@@ -321,6 +542,19 @@ pub async fn resolve_approval(
     tool_use_id: String,
     decision: Decision,
 ) -> Result<bool, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let (_, resp): (_, serde_json::Value) = app
+            .remote
+            .call_session(
+                &app.0,
+                &target,
+                &id,
+                "session/resolve_approval",
+                json!({ "id": id, "tool_use_id": tool_use_id, "decision": decision }),
+            )
+            .await?;
+        return Ok(resp["ok"].as_bool().unwrap_or(false));
+    }
     Ok(app.0.live(&id).await?.resolve_approval(&tool_use_id, decision))
 }
 
@@ -331,12 +565,39 @@ pub async fn answer_questions(
     tool_use_id: String,
     answers: Option<Vec<Reply>>,
 ) -> Result<bool, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let (_, resp): (_, serde_json::Value) = app
+            .remote
+            .call_session(
+                &app.0,
+                &target,
+                &id,
+                "session/answer_questions",
+                json!({ "id": id, "tool_use_id": tool_use_id, "answers": answers }),
+            )
+            .await?;
+        return Ok(resp["ok"].as_bool().unwrap_or(false));
+    }
     Ok(app.0.live(&id).await?.answer_questions(&tool_use_id, answers))
 }
 
 #[tauri::command]
 pub async fn rename_session(app: State<'_, App>, id: String, title: String) -> Result<SessionItem, String> {
     let core = app.0.clone();
+    if let Some(target) = core.session_remote_target(&id) {
+        let (_, meta): (_, RemoteSessionMeta) = core
+            .remote
+            .call_session(
+                &core,
+                &target,
+                &id,
+                "session/rename",
+                json!({ "id": id, "title": title }),
+            )
+            .await?;
+        core.remote.cache_session_meta(meta.clone());
+        return Ok(core.remote_item(meta));
+    }
     let session = core.live(&id).await?;
     tokio::task::spawn_blocking(move || {
         session.rename(&title)?;
@@ -347,6 +608,14 @@ pub async fn rename_session(app: State<'_, App>, id: String, title: String) -> R
 }
 
 pub async fn land_session_core<L: Llm + 'static>(core: &Arc<AppCore<L>>, id: &str) -> Result<Landed, String> {
+    if let Some(target) = core.session_remote_target(id) {
+        let (_, landed): (_, Landed) = core
+            .remote
+            .call_session(core, &target, id, "session/land", json!({ "id": id }))
+            .await?;
+        return Ok(landed);
+    }
+
     let session = core.live(id).await?;
     let made = session
         .worktree()
@@ -392,10 +661,7 @@ pub async fn land_session(app: State<'_, App>, id: String) -> Result<Landed, Str
 
 #[tauri::command]
 pub async fn delete_session(app: State<'_, App>, id: String) -> Result<(), String> {
-    let core = app.0.clone();
-    tokio::task::spawn_blocking(move || core.delete_session_blocking(&id))
-        .await
-        .map_err(|error| error.to_string())?
+    delete_session_core(&app.0, &id).await
 }
 
 #[tauri::command]
@@ -414,6 +680,20 @@ pub async fn set_model(
     model: String,
 ) -> Result<SessionItem, String> {
     let core = app.0.clone();
+    if let Some(target) = core.session_remote_target(&id) {
+        let (_, meta): (_, RemoteSessionMeta) = core
+            .remote
+            .call_session(
+                &core,
+                &target,
+                &id,
+                "session/set_model",
+                json!({ "id": id, "provider": provider, "model": model }),
+            )
+            .await?;
+        core.remote.cache_session_meta(meta.clone());
+        return Ok(core.remote_item(meta));
+    }
     let session = core.live(&id).await?;
     tokio::task::spawn_blocking(move || {
         session.set_model(&provider, &model)?;
@@ -426,6 +706,20 @@ pub async fn set_model(
 #[tauri::command]
 pub async fn set_effort(app: State<'_, App>, id: String, effort: String) -> Result<SessionItem, String> {
     let core = app.0.clone();
+    if let Some(target) = core.session_remote_target(&id) {
+        let (_, meta): (_, RemoteSessionMeta) = core
+            .remote
+            .call_session(
+                &core,
+                &target,
+                &id,
+                "session/set_effort",
+                json!({ "id": id, "effort": effort }),
+            )
+            .await?;
+        core.remote.cache_session_meta(meta.clone());
+        return Ok(core.remote_item(meta));
+    }
     let session = core.live(&id).await?;
     tokio::task::spawn_blocking(move || {
         session.set_effort(&effort)?;
@@ -438,6 +732,20 @@ pub async fn set_effort(app: State<'_, App>, id: String, effort: String) -> Resu
 #[tauri::command]
 pub async fn set_mode(app: State<'_, App>, id: String, mode: Mode) -> Result<SessionItem, String> {
     let core = app.0.clone();
+    if let Some(target) = core.session_remote_target(&id) {
+        let (_, meta): (_, RemoteSessionMeta) = core
+            .remote
+            .call_session(
+                &core,
+                &target,
+                &id,
+                "session/set_mode",
+                json!({ "id": id, "mode": mode }),
+            )
+            .await?;
+        core.remote.cache_session_meta(meta.clone());
+        return Ok(core.remote_item(meta));
+    }
     let session = core.live(&id).await?;
     session.set_mode(mode)?;
     tokio::task::spawn_blocking(move || core.item(session.summary(), session.status()))
@@ -447,6 +755,13 @@ pub async fn set_mode(app: State<'_, App>, id: String, mode: Mode) -> Result<Ses
 
 #[tauri::command]
 pub async fn undo_turn(app: State<'_, App>, id: String, turn: u64) -> Result<Undone, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let (_, undone): (_, Undone) = app
+            .remote
+            .call_session(&app.0, &target, &id, "session/undo", json!({ "id": id, "turn": turn }))
+            .await?;
+        return Ok(undone);
+    }
     let session = app.0.live(&id).await?;
     tokio::task::spawn_blocking(move || {
         let outcome = session.undo(turn)?;
@@ -462,6 +777,32 @@ pub async fn undo_turn(app: State<'_, App>, id: String, turn: u64) -> Result<Und
 #[tauri::command]
 pub async fn set_workspace_trust(app: State<'_, App>, id: String, trusted: bool) -> Result<SessionItem, String> {
     let core = app.0.clone();
+    if let Some(target) = core.session_remote_target(&id) {
+        let (_, meta): (_, RemoteSessionMeta) = core
+            .remote
+            .call_session(
+                &core,
+                &target,
+                &id,
+                "session/set_trust",
+                json!({ "id": id, "trusted": trusted }),
+            )
+            .await?;
+        let grant_ws = meta
+            .summary
+            .worktree
+            .as_ref()
+            .map_or(meta.summary.workspace.as_str(), |wt| wt.origin.as_str());
+        let ns_key = target.grant_key(grant_ws);
+        if trusted {
+            let _ = core.grants.add_key(&ns_key, PROJECT_TRUST_GRANT);
+        } else {
+            let _ = core.grants.remove(&ns_key, PROJECT_TRUST_GRANT);
+        }
+        core.remote.cache_session_meta(meta.clone());
+        return Ok(core.remote_item(meta));
+    }
+
     let session = core.live(&id).await?;
     tokio::task::spawn_blocking(move || {
         session.set_project_trust(trusted)?;
@@ -474,29 +815,71 @@ pub async fn set_workspace_trust(app: State<'_, App>, id: String, trusted: bool)
 
 #[tauri::command]
 pub async fn compact_session(app: State<'_, App>, id: String, focus: Option<String>) -> Result<u64, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let (_, resp): (_, serde_json::Value) = app
+            .remote
+            .call_session(
+                &app.0,
+                &target,
+                &id,
+                "session/compact",
+                json!({ "id": id, "focus": focus }),
+            )
+            .await?;
+        return Ok(resp["tokens_before"].as_u64().unwrap_or(0));
+    }
     let session = app.0.live(&id).await?;
     session.compact_now_with(focus).await
 }
 
 #[tauri::command]
 pub async fn cancel_turn(app: State<'_, App>, id: String) -> Result<(), String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        if let Ok(conn) = app.remote.ensure_connected(&app.0, &target).await {
+            let _ = conn.peer.call("session/cancel", json!({ "id": id })).await;
+        }
+        return Ok(());
+    }
     app.0.live(&id).await?.cancel();
     Ok(())
 }
 
 #[tauri::command]
 pub async fn deliver_queued(app: State<'_, App>, id: String) -> Result<bool, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let (_, resp): (_, serde_json::Value) = app
+            .remote
+            .call_session(&app.0, &target, &id, "session/deliver_queued", json!({ "id": id }))
+            .await?;
+        return Ok(resp["ok"].as_bool().unwrap_or(false));
+    }
     Ok(app.0.live(&id).await?.deliver_queued())
 }
 
 #[tauri::command]
 pub async fn remove_queued(app: State<'_, App>, id: String, index: usize) -> Result<bool, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let (_, resp): (_, serde_json::Value) = app
+            .remote
+            .call_session(
+                &app.0,
+                &target,
+                &id,
+                "session/remove_queued",
+                json!({ "id": id, "index": index }),
+            )
+            .await?;
+        return Ok(resp["ok"].as_bool().unwrap_or(false));
+    }
     Ok(app.0.live(&id).await?.remove_queued(index))
 }
 
 /// Snapshot a split pane without changing the foreground session or its model.
 #[tauri::command]
 pub async fn peek_session(app: State<'_, App>, id: String) -> Result<SessionView, String> {
+    if app.0.session_remote_target(&id).is_some() {
+        return open_session_view_core(&app.0, &id, false).await;
+    }
     let core = app.0.clone();
     let session = core.live(&id).await?;
     tokio::task::spawn_blocking(move || core.view(&session))

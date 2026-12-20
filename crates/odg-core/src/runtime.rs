@@ -107,7 +107,7 @@ pub fn libraries() -> String {
 }
 
 /// How the runtime stands.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Status {
     /// No Python, or another version than this build's: the whole runtime is to be set up. `outdated` when one was there.
@@ -126,7 +126,7 @@ pub enum Status {
 }
 
 /// A step of an install, for whoever watches it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case")]
 pub enum Progress {
     Downloading { done: u64, total: Option<u64> },

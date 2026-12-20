@@ -47,6 +47,102 @@ export type ContentBlock =
   | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> }
   | { type: "fallback"; from: { model: string }; to: { model: string } };
 
+export type ContainerRuntime = "docker" | "podman";
+
+export type RemoteTarget =
+  | { kind: "wsl"; distro: string; user?: string | null }
+  | { kind: "ssh"; destination: string; port?: number | null }
+  | {
+      kind: "container";
+      container: string;
+      runtime?: ContainerRuntime;
+      user?: string | null;
+      image?: string | null;
+      via_wsl?: string | null;
+      via_ssh?: string | null;
+    }
+  | { kind: "loopback"; label: string; remote_home?: string | null };
+
+export interface WslDistroInfo {
+  name: string;
+  state: string;
+  version: number;
+  is_default: boolean;
+}
+
+export interface SshHostEntry {
+  alias: string;
+  hostname?: string | null;
+  user?: string | null;
+  port?: number | null;
+  proxy_jump?: string | null;
+}
+
+export interface ContainerInfo {
+  id: string;
+  name: string;
+  image: string;
+  status: string;
+  state: string;
+  runtime: ContainerRuntime;
+}
+
+export interface SavedRemoteProfile {
+  id: string;
+  name: string;
+  target: RemoteTarget;
+  default_workspace?: string | null;
+  inject_cli_keys?: boolean;
+  direct_providers?: string[];
+}
+
+export interface RemoteDirEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+}
+
+export interface RemoteBrowseView {
+  path: string;
+  parent?: string | null;
+  home: string;
+  entries: RemoteDirEntry[];
+  has_devcontainer: boolean;
+}
+
+export interface PortForwardInfo {
+  id: string;
+  connection_key: string;
+  target_label: string;
+  local_port: number;
+  remote_host: string;
+  remote_port: number;
+}
+
+export interface RemoteConnectionStatus {
+  key: string;
+  target: RemoteTarget;
+  state: "connecting" | "connected" | "disconnected" | "error" | (string & {});
+  remote_os?: string | null;
+  remote_arch?: string | null;
+  server_version?: string | null;
+  sandbox_support?: { Ok?: string; Err?: string } | null;
+  error?: string | null;
+  active_sessions: number;
+}
+
+export interface SshAuthPrompt {
+  id: string;
+  destination: string;
+  prompt: string;
+  echo: boolean;
+}
+
+export interface SshAuthResponse {
+  approved: boolean;
+  value: string;
+}
+
 export type SessionEvent =
   | {
       type: "session/created";
@@ -61,6 +157,7 @@ export type SessionEvent =
         fork?: { session: string; turn: number };
         worktree?: Worktree;
         aside?: string;
+        remote?: RemoteTarget | null;
       };
     }
   | { type: "subagent/started"; data: { tool_use_id: string; session: string; name: string; agent?: string } }
@@ -492,6 +589,8 @@ export interface SessionItem {
   fork: { session: string; turn: number } | null;
   /** Set for a side conversation (旁聊): the session it is beside. Such a session is not in the list. */
   aside: string | null;
+  /** Remote execution target (WSL, SSH-Remote, Docker/Podman container) when the session runs off-host. */
+  remote?: RemoteTarget | null;
   workspace: string;
   /** Id of the model provider the session runs on now, and the model. */
   provider: string;

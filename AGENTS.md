@@ -71,7 +71,7 @@ pnpm run eval                                          # 确定性 Agent 场景�
 ## 4. 核心架构铁律与编码约定
 
 1. **追加式事件日志是唯一事实来源**：
-   - 每个会话只追加写入 `session.v1.jsonl`（历史绝不原地修改）。当前 `FORMAT_VERSION = 21`（`crates/odg-core/src/session.rs`）。
+   - 每个会话只追加写入 `session.v1.jsonl`（历史绝不原地修改）。当前 `FORMAT_VERSION = 22`（`crates/odg-core/src/session.rs`）。
    - 发给模型的上下文（`session.rs::derive_messages`）和前端界面（`src/lib/fold.ts`）必须纯粹从事件序列推导。任何模型可见的新输入都要先定义对应的 `Event`。
    - 对日志格式做不向后兼容的新增/调整时，必须递增 `FORMAT_VERSION` 并更新头部注释；旧版本构建会拒绝读取更高版本日志（`FutureFormat`）。
 2. **绝不留下悬空的 `tool_use`**：

@@ -2,7 +2,8 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import pkg from "../../package.json";
 import { useI18n } from "../i18n";
 import { useMenuFocus } from "../lib/menuFocus";
-import type { SessionItem } from "../lib/types";
+import { remoteConnectionKey, remoteShortTag } from "../lib/remote";
+import type { RemoteTarget, SessionItem } from "../lib/types";
 import { ago } from "../lib/when";
 import { Logo } from "./Backdrop";
 import { Icon } from "./Icon";
@@ -38,8 +39,9 @@ export interface SidebarProps {
   onChat: () => void;
   onOpen: (id: string) => void;
   onNew: () => void;
+  onRemote?: () => void;
   /** Start another session in a workspace that already has some, without asking for the folder again; `isolated` gives it a worktree of its own. */
-  onNewIn: (workspace: string, isolated: boolean) => void;
+  onNewIn: (workspace: string, isolated: boolean, remote?: RemoteTarget | null) => void;
   onSettings: () => void;
   /** Ids of the sessions that hold the text, in their title, folder, or conversation. */
   onSearch: (query: string) => Promise<string[]>;
@@ -106,6 +108,7 @@ export function Sidebar({
   onChat,
   onOpen,
   onNew,
+  onRemote,
   onNewIn,
   onSettings,
   onSearch,
@@ -184,11 +187,14 @@ export function Sidebar({
   const descendants = (id: string) => family(id).flatMap((child) => [child, ...family(child.id)]);
   const open = (parent: string) => !!found || parent === activeId || descendants(parent).some((child) => child.id === activeId || child.status !== "idle");
   const groups = new Map<string, SessionItem[]>();
-  // A session in a worktree of its own is listed with the folder it stands for.
+  // A session in a worktree of its own is listed with the folder it stands for; remote sessions group per connection.
   const homeOf = (session: SessionItem) => session.worktree?.origin ?? session.workspace;
+  const groupKeyOf = (session: SessionItem) =>
+    session.remote ? `${remoteConnectionKey(session.remote)}::${homeOf(session)}` : homeOf(session);
   for (const session of shown.filter((session) => !childOf(session))) {
+    const key = groupKeyOf(session);
     const rows = [session, ...(open(session.id) ? descendants(session.id) : [])];
-    groups.set(homeOf(session), [...(groups.get(homeOf(session)) ?? []), ...rows]);
+    groups.set(key, [...(groups.get(key) ?? []), ...rows]);
   }
   const titleOf = (session: SessionItem) =>
     session.title || (session.parent ? t("nav.childDefault") : t("nav.sessionDefault"));
@@ -281,6 +287,17 @@ export function Sidebar({
           <Icon name="plus-lg" size={14} />
           {t("nav.newWorkspace")}
         </button>
+        {onRemote && (
+          <button
+            type="button"
+            className="button outline"
+            title={t("nav.remoteTitle")}
+            aria-label={t("nav.remote")}
+            onClick={onRemote}
+          >
+            <Icon name="plug" size={14} />
+          </button>
+        )}
         <button type="button" className="button outline" title={t("nav.chatTitle")} onClick={onChat}>
           {CHAT_ICON}
           {t("nav.chat")}
@@ -310,17 +327,22 @@ export function Sidebar({
       )}
       <div className="sidebar-scroll">
         {found && shown.length === 0 && <p className="muted">没有哪个分身提过这个。</p>}
-        {[...groups].map(([workspace, items]) => {
+        {[...groups].map(([groupKey, items]) => {
+          const workspace = homeOf(items[0]);
+          const groupRemote = items[0]?.remote ?? null;
           // A search opens every 洞府 it found something in.
-          const closed = !found && folded.includes(workspace);
+          const closed = !found && folded.includes(groupKey);
           const asking = items.filter((session) => session.status === "waiting_approval").length;
           const working = items.filter((session) => session.status === "running").length;
+          const displayLabel = groupRemote
+            ? `[${remoteShortTag(groupRemote)}] ${baseName(workspace)}`
+            : baseName(workspace);
           return (
-            <div className={`group ${closed ? "closed" : ""}`} key={workspace}>
+            <div className={`group ${closed ? "closed" : ""}`} key={groupKey}>
               <div className="group-head">
-                <button type="button" className="group-name" title={`${workspace}\n点一下${closed ? "展开" : "收起"}这处洞府的分身`} aria-expanded={!closed} disabled={!!found} onClick={() => toggleFolded(workspace)}>
+                <button type="button" className="group-name" title={`${groupRemote ? `${remoteShortTag(groupRemote)} · ` : ""}${workspace}\n点一下${closed ? "展开" : "收起"}这处洞府的分身`} aria-expanded={!closed} disabled={!!found} onClick={() => toggleFolded(groupKey)}>
                   <Icon name="chevron-right" size={12} className="group-caret" />
-                  <span className="group-label">{baseName(workspace)}</span>
+                  <span className="group-label">{displayLabel}</span>
                   {/* Put away, the 洞府 still says how many are in it, and whether any is at work or waiting. */}
                   {closed && (
                     <span className="group-count">
@@ -337,12 +359,12 @@ export function Sidebar({
                     className="group-add apart"
                     title={`在 ${baseName(workspace)} 再化一个分身，给它一份独立的工作树（Git worktree）：它改它的，不碰这里的文件，干完再并回`}
                     aria-label={`在 ${baseName(workspace)} 化一个用独立工作树的分身`}
-                    onClick={() => (closed && toggleFolded(workspace), onNewIn(workspace, true))}
+                    onClick={() => (closed && toggleFolded(groupKey), onNewIn(workspace, true, groupRemote))}
                   >
                     <Icon name="diagram-2" size={14} />
                   </button>
                 )}
-                <button type="button" className="group-add" title={`在 ${baseName(workspace)} 这处洞府里再化一个分身`} aria-label={`在 ${baseName(workspace)} 这处洞府里再化一个分身`} onClick={() => (closed && toggleFolded(workspace), onNewIn(workspace, false))}>
+                <button type="button" className="group-add" title={`在 ${baseName(workspace)} 这处洞府里再化一个分身`} aria-label={`在 ${baseName(workspace)} 这处洞府里再化一个分身`} onClick={() => (closed && toggleFolded(groupKey), onNewIn(workspace, false, groupRemote))}>
                   <Icon name="plus-lg" size={13} />
                 </button>
               </div>
@@ -403,6 +425,11 @@ export function Sidebar({
                               <span className="row-when" title={new Date(session.updated_at).toLocaleString()}>
                                 {state === "await" ? t("nav.awaiting") : state === "busy" ? t("nav.running") : ago(session.updated_at, now, locale)}
                               </span>
+                              {session.remote && (
+                                <span className="chip remote-badge" title={remoteShortTag(session.remote)}>
+                                  {remoteShortTag(session.remote)}
+                                </span>
+                              )}
                               {session.fork && <span className="chip kin" title="分叉：它的前情抄自另一个分身">分叉</span>}
                               {session.schedule && <span className="chip kin" title={`功课「${session.schedule}」到时辰化出的分身`}>功课</span>}
                               {session.worktree && <span className="chip kin" title={`用独立的工作树，分支 ${session.worktree.branch}`}>独立</span>}

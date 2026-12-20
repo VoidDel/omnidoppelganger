@@ -3323,9 +3323,11 @@ name = "odg-cli"
 version = "0.8.17"
 dependencies = [
  "odg-core",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -3341,7 +3343,9 @@ dependencies = [
  "ignore",
  "keyring",
  "libc",
+ "notify",
  "pdf-extract",
+ "portable-pty",
  "quick-xml",
  "regex",
  "reqwest",

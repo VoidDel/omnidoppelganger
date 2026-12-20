@@ -20,6 +20,7 @@ use crate::jobs::Jobs;
 
 pub use commands::{InlineShellOutput, SENSITIVE_ENV_VARS, run_inline_shell, shell};
 pub(crate) use commands::{kill_tree, strip_ansi};
+pub(crate) use extras::generate_image_via_bridge;
 pub use extras::{
     ASK_USER, DelegateTask, OPTIONS, PRESENT_PLAN, QUESTIONS, SUBAGENTS, TODO_STATES, answered, delegate_tasks,
     questions, todo_items,

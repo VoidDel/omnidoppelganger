@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use ignore::WalkBuilder;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::documents;
 use crate::events::base64;
@@ -34,7 +34,7 @@ const PICTURES: &[(&str, &str)] = &[
     ("ico", "image/x-icon"),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EntryKind {
     Dir,
@@ -43,7 +43,7 @@ pub enum EntryKind {
 }
 
 /// One row in a workspace directory listing.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TreeEntry {
     pub name: String,
     /// Slash-separated path relative to the workspace root.
@@ -57,7 +57,7 @@ pub struct TreeEntry {
 }
 
 /// One matching file returned by fuzzy workspace file search.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FoundFile {
     pub name: String,
     pub path: String,
@@ -104,6 +104,133 @@ pub enum FileView {
         modified_ms: Option<u64>,
         reason: &'static str,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum WireFileView {
+    Text {
+        path: String,
+        name: String,
+        language: Option<String>,
+        content: String,
+        lines: usize,
+        size: u64,
+        modified_ms: Option<u64>,
+        eol: String,
+        svg_data: Option<String>,
+    },
+    Image {
+        path: String,
+        name: String,
+        media_type: String,
+        data: String,
+        size: u64,
+        modified_ms: Option<u64>,
+    },
+    Document {
+        path: String,
+        name: String,
+        doc_kind: documents::Kind,
+        parts: Option<usize>,
+        content: String,
+        size: u64,
+        modified_ms: Option<u64>,
+    },
+    Binary {
+        path: String,
+        name: String,
+        size: u64,
+        modified_ms: Option<u64>,
+        reason: String,
+    },
+}
+
+impl From<WireFileView> for FileView {
+    fn from(w: WireFileView) -> Self {
+        match w {
+            WireFileView::Text {
+                path,
+                name,
+                language,
+                content,
+                lines,
+                size,
+                modified_ms,
+                eol,
+                svg_data,
+            } => Self::Text {
+                path,
+                name,
+                language,
+                content,
+                lines,
+                size,
+                modified_ms,
+                eol: if eol == "crlf" { "crlf" } else { "lf" },
+                svg_data,
+            },
+            WireFileView::Image {
+                path,
+                name,
+                media_type,
+                data,
+                size,
+                modified_ms,
+            } => Self::Image {
+                path,
+                name,
+                media_type,
+                data,
+                size,
+                modified_ms,
+            },
+            WireFileView::Document {
+                path,
+                name,
+                doc_kind,
+                parts,
+                content,
+                size,
+                modified_ms,
+            } => Self::Document {
+                path,
+                name,
+                doc_kind,
+                parts,
+                content,
+                size,
+                modified_ms,
+            },
+            WireFileView::Binary {
+                path,
+                name,
+                size,
+                modified_ms,
+                reason,
+            } => Self::Binary {
+                path,
+                name,
+                size,
+                modified_ms,
+                reason: match reason.as_str() {
+                    "too_large" => "too_large",
+                    "unreadable" => "unreadable",
+                    "locked" => "locked",
+                    "no_text" => "no_text",
+                    "old_format" => "old_format",
+                    "directory" => "directory",
+                    _ => "binary",
+                },
+            },
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FileView {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        WireFileView::deserialize(d).map(Self::from)
+    }
 }
 
 fn modified_millis(metadata: &fs::Metadata) -> Option<u64> {

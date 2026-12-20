@@ -26,11 +26,19 @@ const ActiveSessionStage = lazyWithRetry(() =>
 const AppRightPanel = lazyWithRetry(() =>
   import("./components/ActiveSessionStage").then((m) => ({ default: m.AppRightPanel })),
 );
+const RemoteModal = lazyWithRetry(() =>
+  import("./components/RemoteModal").then((m) => ({ default: m.RemoteModal })),
+);
+const SshAuthModal = lazyWithRetry(() =>
+  import("./components/SshAuthModal").then((m) => ({ default: m.SshAuthModal })),
+);
 
 export default function App() {
   const ctl = useSessionController();
   const { state, dispatch, fail, refresh, refreshSettings, saved, scheduled, active, activeId, replay, setReplay } = ctl;
   const [jumping, setJumping] = useState<"all" | "files" | null>(null);
+  const [remoteModalOpen, setRemoteModalOpen] = useState(false);
+  const openRemoteModal = useCallback(() => setRemoteModalOpen(true), []);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("model");
   const locale = resolveLocale(state.settings?.settings.locale);
   useTheme(
@@ -241,6 +249,7 @@ export default function App() {
     hasStops: ctl.stops.length > 0,
     fsRefreshTick: git.fsRefreshTick,
     createIn: ctl.createIn,
+    openRemote: openRemoteModal,
     summonAside,
     summonTerminal,
     forkFrom: ctl.forkFrom,
@@ -332,6 +341,7 @@ export default function App() {
             onChat={ctl.chat}
             onOpen={ctl.open}
             onNew={ctl.create}
+            onRemote={openRemoteModal}
             onNewIn={ctl.createIn}
             onForkSession={ctl.forkSessionById}
             onDeleteSession={(id) => api.deleteSession(id).then(() => ctl.dispatchDeleted(id), fail)}
@@ -394,6 +404,20 @@ export default function App() {
                 panelHidden={panelHidden}
                 onTogglePanel={togglePanel}
                 panelToggleInHeader={compactLayout}
+                remoteConnections={ctl.remoteConnections}
+                onReconnectRemote={
+                  active.remote
+                    ? () => {
+                        api
+                          .connectRemote(active.remote!)
+                          .then(() => {
+                            ctl.refreshRemoteConnections();
+                            ctl.open(active.id);
+                          })
+                          .catch(fail);
+                      }
+                    : undefined
+                }
                 banners={banners}
                 drafts={ctl.draftsRef.current}
                 seed={ctl.seed}
@@ -435,6 +459,7 @@ export default function App() {
               sessions={state.sessions}
               schedules={state.schedules}
               onCreate={ctl.create}
+              onRemote={openRemoteModal}
               onChat={ctl.chat}
               onOpenSettings={() => dispatch({ type: "page", page: "settings" })}
               onOpenSession={ctl.open}
@@ -447,13 +472,39 @@ export default function App() {
             <Jump
               mode={jumping}
               sessions={state.sessions}
-              acts={buildJumpActs({ isProjectSession, active, goHome: ctl.goHome, create: ctl.create, chat: ctl.chat, openLeftTab: showSidebarTab, summonAside, summonTerminal, toPlugins, toSkills, toMcp, toSchedules, toSettings }, locale)}
+              acts={buildJumpActs({ isProjectSession, active, goHome: ctl.goHome, create: ctl.create, openRemote: openRemoteModal, chat: ctl.chat, openLeftTab: showSidebarTab, summonAside, summonTerminal, toPlugins, toSkills, toMcp, toSchedules, toSettings }, locale)}
               onOpen={ctl.open}
               onSearch={api.searchSessions}
               onSearchFiles={isProjectSession && activeId ? (q) => api.searchWorkspaceFiles(activeId, q, 60) : undefined}
               onOpenFile={isProjectSession ? (relPath, line) => (dispatch({ type: "page", page: "chat" }), wb.openWorkbenchFile(relPath, false, line)) : undefined}
               onClose={() => setJumping(null)}
             />
+          </Guard>
+        )}
+        {remoteModalOpen && (
+          <Guard name={formatMessage(locale, "guard.remote")} resetKey="remote-modal" onDismiss={() => setRemoteModalOpen(false)}>
+            <Suspense fallback={null}>
+              <RemoteModal
+                connections={ctl.remoteConnections}
+                onRefreshConnections={ctl.refreshRemoteConnections}
+                onOpenedSession={(sid) => {
+                  refresh();
+                  ctl.open(sid);
+                }}
+                onClose={() => setRemoteModalOpen(false)}
+              />
+            </Suspense>
+          </Guard>
+        )}
+        {ctl.sshPrompts.length > 0 && (
+          <Guard name={formatMessage(locale, "guard.remote")} resetKey={ctl.sshPrompts[0].id} onDismiss={() => ctl.dismissSshPrompt(ctl.sshPrompts[0].id)}>
+            <Suspense fallback={null}>
+              <SshAuthModal
+                key={ctl.sshPrompts[0].id}
+                prompt={ctl.sshPrompts[0]}
+                onResolved={ctl.dismissSshPrompt}
+              />
+            </Suspense>
           </Guard>
         )}
         {showPanel && (

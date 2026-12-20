@@ -172,6 +172,7 @@ export interface HomeEmptyStageProps {
   sessions: SessionItem[];
   schedules: Schedule[];
   onCreate: () => void;
+  onRemote?: () => void;
   onChat: () => void;
   onOpenSettings: () => void;
   onOpenSession: (id: string) => void;
@@ -184,6 +185,7 @@ export function HomeEmptyStage({
   sessions,
   schedules,
   onCreate,
+  onRemote,
   onChat,
   onOpenSettings,
   onOpenSession,
@@ -202,6 +204,11 @@ export function HomeEmptyStage({
           <button type="button" className="button primary" onClick={onCreate}>
             {t("home.pickWorkspace")}
           </button>
+          {onRemote && (
+            <button type="button" className="button outline" onClick={onRemote}>
+              {t("home.connectRemote")}
+            </button>
+          )}
           <button type="button" className="button outline" onClick={onChat}>
             {CHAT_ICON}
             {t("home.startChat")}
@@ -264,6 +271,7 @@ export interface JumpActsOptions {
   active: SessionItem | undefined;
   goHome: () => void;
   create: () => Promise<void>;
+  openRemote?: () => void;
   chat: () => void;
   openLeftTab: (tab: SidebarTab) => void;
   summonAside: () => void;
@@ -281,6 +289,7 @@ export function buildJumpActs(
     active,
     goHome,
     create,
+    openRemote,
     chat,
     openLeftTab,
     summonAside,
@@ -298,6 +307,9 @@ export function buildJumpActs(
   return [
     { id: "home", name: tr("jump.actHome"), hint: tr("jump.actHomeHint"), seal: enMode ? "HM" : "山", run: goHome },
     { id: "new", name: tr("jump.actNew"), hint: tr("jump.actNewHint"), seal: enMode ? "WS" : "辟", run: () => void create() },
+    ...(openRemote
+      ? [{ id: "remote", name: tr("jump.actRemote"), hint: tr("jump.actRemoteHint"), seal: enMode ? "RM" : "远", run: openRemote }]
+      : []),
     { id: "chat", name: tr("jump.actChat"), hint: tr("jump.actChatHint"), seal: enMode ? "CH" : "谈", run: chat },
     ...(isProjectSession
       ? [

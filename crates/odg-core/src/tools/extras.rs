@@ -28,13 +28,14 @@ pub const ASK_USER: &str = "ask_user";
 pub const QUESTIONS: usize = 4;
 pub const OPTIONS: usize = 6;
 
-/// Paint a picture with the painter set up, and save it at a path in the workspace that holds nothing yet.
-pub(super) async fn generate_image(input: &Value, context: &ToolContext) -> Result<ToolOutput, ToolOutput> {
-    let Some(config) = &context.painter else {
-        return Err(ToolOutput::error(
-            "Painting is not set up: it needs an OpenAI or GLM (Zhipu) API key saved in the settings.",
-        ));
-    };
+struct ImageAsk<'a> {
+    prompt: &'a str,
+    shape: &'a str,
+    high: bool,
+    asked: std::path::PathBuf,
+}
+
+fn parse_image_ask<'a>(input: &'a Value, context: &ToolContext) -> Result<ImageAsk<'a>, ToolOutput> {
     let prompt = string_arg(input, "prompt")?.trim();
     if prompt.is_empty() {
         return Err(ToolOutput::error("`prompt` is empty: describe the picture."));
@@ -75,9 +76,21 @@ pub(super) async fn generate_image(input: &Value, context: &ToolContext) -> Resu
             display(&context.workspace, &asked)
         )));
     }
-    let painted = crate::imagegen::paint(config, prompt, shape, high, &context.cancel)
-        .await
-        .map_err(ToolOutput::error)?;
+    Ok(ImageAsk {
+        prompt,
+        shape,
+        high,
+        asked,
+    })
+}
+
+fn save_painted(
+    painted: crate::imagegen::Painted,
+    painter: &'static crate::imagegen::Painter,
+    prompt: &str,
+    asked: &Path,
+    context: &ToolContext,
+) -> Result<ToolOutput, ToolOutput> {
     // Saved as the kind it is; and, paid for, it is kept under another name rather than lost to one taken since.
     let mut path = asked.with_extension(painted.extension);
     let stem = path
@@ -111,19 +124,55 @@ pub(super) async fn generate_image(input: &Value, context: &ToolContext) -> Resu
         "Painted {shown} ({}, {} KB) with {}. The user sees it under this step. You cannot see it: do not describe it beyond what you asked for; ask the user whether it is what they wanted, and if not, paint again under a new name.",
         painted.size,
         painted.bytes.len().div_ceil(1024),
-        config.painter.name
+        painter.name
     );
     if path != asked {
         content.push_str(&format!(
             " It was saved as {shown}, not {}, since that is the kind of picture that came back or the name was taken.",
-            display(&context.workspace, &asked)
+            display(&context.workspace, asked)
         ));
     }
-    let mut meta = json!({ "file": path.to_string_lossy(), "path": shown, "painter": config.painter.name, "model": config.painter.model, "size": painted.size, "prompt": prompt, "bytes": painted.bytes.len() });
+    let mut meta = json!({ "file": path.to_string_lossy(), "path": shown, "painter": painter.name, "model": painter.model, "size": painted.size, "prompt": prompt, "bytes": painted.bytes.len() });
     if let Some(snapshot) = snapshot {
         meta["snapshot"] = json!(snapshot);
     }
     Ok(ToolOutput::ok(content, meta))
+}
+
+/// Paint a picture with the painter set up, and save it at a path in the workspace that holds nothing yet.
+pub(super) async fn generate_image(input: &Value, context: &ToolContext) -> Result<ToolOutput, ToolOutput> {
+    let Some(config) = &context.painter else {
+        return Err(ToolOutput::error(
+            "Painting is not set up: it needs an OpenAI or GLM (Zhipu) API key saved in the settings.",
+        ));
+    };
+    let ask = parse_image_ask(input, context)?;
+    let painted = crate::imagegen::paint(config, ask.prompt, ask.shape, ask.high, &context.cancel)
+        .await
+        .map_err(ToolOutput::error)?;
+    save_painted(painted, config.painter, ask.prompt, &ask.asked, context)
+}
+
+/// Paint a picture via a [`crate::remote::HostToolBridge`] and save the returned bytes in the remote workspace.
+pub(crate) async fn generate_image_via_bridge(
+    input: &Value,
+    context: &ToolContext,
+    bridge: &dyn crate::remote::HostToolBridge,
+) -> Result<ToolOutput, ToolOutput> {
+    let Some(painter_id) = bridge.painter_id() else {
+        return Err(ToolOutput::error(
+            "Painting is not set up: it needs an OpenAI or GLM (Zhipu) API key saved in the settings.",
+        ));
+    };
+    let Some(painter) = crate::imagegen::painter(&painter_id) else {
+        return Err(ToolOutput::error(format!("Unknown painter `{painter_id}`.")));
+    };
+    let ask = parse_image_ask(input, context)?;
+    let painted = bridge
+        .paint_image(ask.prompt, ask.shape, ask.high, &context.cancel)
+        .await
+        .map_err(ToolOutput::error)?;
+    save_painted(painted, painter, ask.prompt, &ask.asked, context)
 }
 
 /// One task handed to `delegate`.

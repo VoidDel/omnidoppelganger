@@ -302,6 +302,7 @@ mod tests {
                     schedule: None,
                     fork: None,
                     aside: None,
+                    remote: None,
                 },
             ),
             env(2, Event::TurnStart { turn: 1 }),

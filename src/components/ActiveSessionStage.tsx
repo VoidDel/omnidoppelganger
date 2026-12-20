@@ -15,7 +15,7 @@ import { api } from "../lib/api";
 import type { Row, Usage } from "../lib/fold";
 import { turnAt } from "../lib/replay";
 import type { SlashCommand } from "../lib/slash";
-import type { Envelope, Mode, Provider, QueuedMessage, SessionItem, SettingsView, Status } from "../lib/types";
+import type { Envelope, Mode, Provider, QueuedMessage, RemoteConnectionStatus, SessionItem, SettingsView, Status } from "../lib/types";
 import { AgentJobsPane } from "./AgentJobsPane";
 import { joinWs } from "./AppPanes";
 import { AsidePane } from "./AsidePane";
@@ -60,6 +60,8 @@ export interface ActiveSessionStageProps {
   onTogglePanel: () => void;
   /** Keep the panel toggle in the session header (compact drawer layout); otherwise it lives on the panel's rail. */
   panelToggleInHeader: boolean;
+  remoteConnections?: RemoteConnectionStatus[];
+  onReconnectRemote?: () => void;
   banners: ReactNode;
   drafts: ComponentProps<typeof Composer>["drafts"];
   seed: ComposerSeed | null;
@@ -155,6 +157,9 @@ export function ActiveSessionStage(props: ActiveSessionStageProps) {
           panelHidden={props.panelHidden}
           onTogglePanel={props.onTogglePanel}
           showPanelToggle={props.panelToggleInHeader}
+          remoteConnections={props.remoteConnections}
+          onReconnectRemote={props.onReconnectRemote}
+          onError={props.onError}
           onRename={(title) => api.renameSession(active.id, title).then(props.onSessionUpdated, props.onError)}
           onDelete={() => api.deleteSession(active.id).then(() => props.onDeleteSession(active.id), props.onError)}
         />

@@ -467,6 +467,10 @@ pub enum Event {
         /// to while that one's agent works, told how it is getting on. Since format 20.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         aside: Option<String>,
+        /// Remote execution environment (`WSL`, `SSH`, or `Container`) when `workspace` lives outside
+        /// the local desktop filesystem. Since format 22.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote: Option<Box<crate::remote::RemoteTarget>>,
     },
     /// The project's own instructions for agents, read from a file at the
     /// top of the workspace when a turn started and found new or changed.

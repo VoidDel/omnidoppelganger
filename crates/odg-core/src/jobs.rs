@@ -53,7 +53,7 @@ struct Job {
 }
 
 /// Serializable status snapshot of one background command for the desktop UI.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct JobSnapshot {
     pub id: String,
     pub command: String,

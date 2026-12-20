@@ -252,6 +252,7 @@ mod tests {
             schedule: None,
             fork: None,
             aside: None,
+            remote: None,
         }
     }
 

@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use serde_json::json;
 use tauri::{Emitter, State};
 
 use crate::pty;
@@ -32,7 +33,7 @@ const INLINE_SENSITIVE_ENV_VARS: &[&str] = &[
     "SILICONFLOW_API_KEY",
 ];
 
-#[derive(Serialize)]
+#[derive(Serialize, serde::Deserialize)]
 pub struct JobLogView {
     pub job: odg_core::jobs::JobSnapshot,
     pub output: String,
@@ -157,6 +158,12 @@ pub async fn remove_language_server(app: State<'_, App>, key: String) -> Result<
 
 #[tauri::command]
 pub async fn list_jobs(app: State<'_, App>, id: String) -> Result<Vec<odg_core::jobs::JobSnapshot>, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let Some(conn) = app.0.remote.connected_peer(&target) else {
+            return Ok(Vec::new());
+        };
+        return conn.peer.call_typed("jobs/list", json!({ "id": id })).await;
+    }
     let session = app.get_loaded(&id);
     Ok(session.map(|s| s.jobs().list()).unwrap_or_default())
 }
@@ -168,8 +175,22 @@ pub async fn read_job_output(
     job_id: String,
     tail_bytes: Option<usize>,
 ) -> Result<JobLogView, String> {
-    let session = app.get_loaded(&id).ok_or_else(|| "会话尚未加载。".to_string())?;
     let cap = tail_bytes.unwrap_or(64_000).clamp(1_024, 400_000);
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let (_, view) = app
+            .0
+            .remote
+            .call_session(
+                &app.0,
+                &target,
+                &id,
+                "jobs/read_output",
+                json!({ "id": id, "job_id": job_id, "tail_bytes": cap }),
+            )
+            .await?;
+        return Ok(view);
+    }
+    let session = app.get_loaded(&id).ok_or_else(|| "会话尚未加载。".to_string())?;
     let (job, output) = session
         .jobs()
         .peek_output(&job_id, cap)
@@ -179,6 +200,14 @@ pub async fn read_job_output(
 
 #[tauri::command]
 pub async fn stop_job(app: State<'_, App>, id: String, job_id: String) -> Result<odg_core::jobs::JobSnapshot, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let (_, snap) = app
+            .0
+            .remote
+            .call_session(&app.0, &target, &id, "jobs/stop", json!({ "id": id, "job_id": job_id }))
+            .await?;
+        return Ok(snap);
+    }
     let session = app.get_loaded(&id).ok_or_else(|| "会话尚未加载。".to_string())?;
     session
         .jobs()
@@ -189,6 +218,20 @@ pub async fn stop_job(app: State<'_, App>, id: String, job_id: String) -> Result
 
 #[tauri::command]
 pub async fn write_job_input(app: State<'_, App>, id: String, job_id: String, text: String) -> Result<(), String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let (_, _): (_, serde_json::Value) = app
+            .0
+            .remote
+            .call_session(
+                &app.0,
+                &target,
+                &id,
+                "jobs/write_input",
+                json!({ "id": id, "job_id": job_id, "text": text }),
+            )
+            .await?;
+        return Ok(());
+    }
     let session = app.get_loaded(&id).ok_or_else(|| "会话尚未加载。".to_string())?;
     let cancel = tokio_util::sync::CancellationToken::new();
     session.jobs().write(&job_id, &text, false, &cancel).await
@@ -196,6 +239,15 @@ pub async fn write_job_input(app: State<'_, App>, id: String, job_id: String, te
 
 #[tauri::command]
 pub async fn dismiss_job(app: State<'_, App>, id: String, job_id: String) -> Result<bool, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let Some(conn) = app.0.remote.connected_peer(&target) else {
+            return Ok(false);
+        };
+        return conn
+            .peer
+            .call_typed("jobs/dismiss", json!({ "id": id, "job_id": job_id }))
+            .await;
+    }
     let session = app.get_loaded(&id);
     Ok(session.is_some_and(|s| s.jobs().remove_ended(&job_id)))
 }
@@ -208,6 +260,20 @@ pub async fn pty_spawn(
     cols: u16,
     rows: u16,
 ) -> Result<pty::PtyInfo, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let (conn, raw_info): (_, pty::PtyInfo) = app
+            .0
+            .remote
+            .call_session(
+                &app.0,
+                &target,
+                &id,
+                "pty/spawn",
+                json!({ "id": id, "cols": cols, "rows": rows }),
+            )
+            .await?;
+        return Ok(app.0.remote.register_remote_pty(&conn, raw_info));
+    }
     let workspace = app.0.session_workspace(&id).await?;
     let hub = app.pty.clone();
     let out_handle = handle.clone();
@@ -231,27 +297,49 @@ pub async fn pty_spawn(
 }
 
 #[tauri::command]
-pub fn pty_list(app: State<'_, App>, id: String) -> Vec<pty::PtyInfo> {
-    app.pty.list(&id)
+pub async fn pty_list(app: State<'_, App>, id: String) -> Result<Vec<pty::PtyInfo>, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let Some(conn) = app.0.remote.connected_peer(&target) else {
+            return Ok(Vec::new());
+        };
+        let raw_list: Vec<pty::PtyInfo> = conn.peer.call_typed("pty/list", json!({ "id": id })).await?;
+        return Ok(raw_list
+            .into_iter()
+            .map(|info| app.0.remote.register_remote_pty(&conn, info))
+            .collect());
+    }
+    Ok(app.pty.list(&id))
 }
 
 #[tauri::command]
 pub fn pty_write(app: State<'_, App>, pty_id: String, data: String) -> Result<(), String> {
+    if let Some(res) = app.0.remote.pty_write(&pty_id, &data) {
+        return res;
+    }
     app.pty.write(&pty_id, &data)
 }
 
 #[tauri::command]
 pub fn pty_resize(app: State<'_, App>, pty_id: String, cols: u16, rows: u16) -> Result<(), String> {
+    if let Some(res) = app.0.remote.pty_resize(&pty_id, cols, rows) {
+        return res;
+    }
     app.pty.resize(&pty_id, cols, rows)
 }
 
 #[tauri::command]
 pub fn pty_clear(app: State<'_, App>, pty_id: String) {
+    if app.0.remote.pty_clear(&pty_id) {
+        return;
+    }
     app.pty.clear_backlog(&pty_id);
 }
 
 #[tauri::command]
 pub fn pty_close(app: State<'_, App>, pty_id: String) {
+    if app.0.remote.pty_close(&pty_id) {
+        return;
+    }
     app.pty.close(&pty_id);
 }
 
@@ -540,6 +628,25 @@ pub async fn run_inline_command(
     id: String,
     command: String,
 ) -> Result<odg_core::tools::InlineShellOutput, String> {
+    if let Some(target) = app.0.session_remote_target(&id) {
+        let (_, out) = app
+            .0
+            .remote
+            .call_session(
+                &app.0,
+                &target,
+                &id,
+                "shell/inline",
+                json!({
+                    "id": id,
+                    "command": command,
+                    "timeout_secs": INLINE_COMMAND_TIMEOUT_SECS,
+                }),
+            )
+            .await?;
+        return Ok(out);
+    }
+
     let core = app.0.clone();
     let id_lookup = id.clone();
     let (workspace, sandbox_extra) = tokio::task::spawn_blocking(move || {

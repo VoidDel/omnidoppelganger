@@ -42,6 +42,9 @@ describe("useSessionController orchestration & incremental log caches", () => {
     mockApiMethod("onSchedulesChanged", async () => () => undefined);
     mockApiMethod("onOpenSchedules", async () => () => undefined);
     mockApiMethod("onNotificationActivated", async () => () => undefined);
+    mockApiMethod("listRemoteConnections", async () => []);
+    mockApiMethod("onRemoteStatusChanged", async () => () => undefined);
+    mockApiMethod("onSshAuthPrompt", async () => () => undefined);
     mockApiMethod("getSessionItem", async (id) => makeMockSessionItem({ id, title: "Demo Agent" }));
   });
 

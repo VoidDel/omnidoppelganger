@@ -2875,7 +2875,6 @@ mod tests {
     async fn rejects_traversal_subpaths_unsafe_urls_invalid_shas_and_symlinks() {
         let cancel = CancellationToken::new();
         let tmp = tempfile::tempdir().unwrap();
-        let into = tmp.path().join("installed");
 
         // 1. Path traversal / absolute / backslash / NUL subpaths.
         for bad_sub in [
@@ -2940,6 +2939,8 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::{PermissionsExt, symlink};
+
+            let into = tmp.path().join("installed");
 
             let outside = tmp.path().join("outside_secret.txt");
             std::fs::write(&outside, "secret-data").unwrap();

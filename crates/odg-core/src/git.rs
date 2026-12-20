@@ -32,7 +32,7 @@ fn degraded_untracked_repos() -> &'static Mutex<HashSet<PathBuf>> {
     DEGRADED_UNTRACKED_REPOS.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitFile {
     /// Workspace-relative slash-separated path.
     pub path: String,
@@ -44,7 +44,7 @@ pub struct GitFile {
     pub unrepresentable_path: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitRepoInfo {
     /// Workspace-relative slash-separated path to this sub-repository (e.g. `"backend"`, or `""` for root repo).
     pub path: String,
@@ -55,7 +55,7 @@ pub struct GitRepoInfo {
     pub dirty: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitStatus {
     pub is_repo: bool,
     /// When the workspace itself is a container folder with multiple sub-repositories (or a submodule is selected),
@@ -109,6 +109,37 @@ pub enum DiffStage {
     Commit,
 }
 
+#[derive(Deserialize)]
+struct WireRichDiffLine {
+    kind: String,
+    old_line: Option<usize>,
+    new_line: Option<usize>,
+    text: String,
+}
+
+impl From<WireRichDiffLine> for RichDiffLine {
+    fn from(w: WireRichDiffLine) -> Self {
+        let kind = match w.kind.as_str() {
+            "+" => "+",
+            "-" => "-",
+            "\\" => "\\",
+            _ => " ",
+        };
+        Self {
+            kind,
+            old_line: w.old_line,
+            new_line: w.new_line,
+            text: w.text,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RichDiffLine {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        WireRichDiffLine::deserialize(deserializer).map(Self::from)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RichDiffLine {
     pub kind: &'static str,
@@ -117,7 +148,7 @@ pub struct RichDiffLine {
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RichDiffHunk {
     pub header: String,
     pub old_start: usize,
@@ -127,7 +158,7 @@ pub struct RichDiffHunk {
     pub lines: Vec<RichDiffLine>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitDiffView {
     pub path: String,
     pub name: String,
@@ -140,7 +171,7 @@ pub struct GitDiffView {
     pub hunks: Vec<RichDiffHunk>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitBranch {
     pub name: String,
     pub current: bool,
@@ -150,7 +181,7 @@ pub struct GitBranch {
     pub locked_elsewhere: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitCommitItem {
     pub hash: String,
     pub short_hash: String,
@@ -161,7 +192,7 @@ pub struct GitCommitItem {
     pub subject: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitCommitResult {
     pub hash: String,
     pub branch: Option<String>,
@@ -1745,7 +1776,7 @@ pub async fn sync_with_trust(workspace: &Path, action: &str, trusted: bool) -> R
 }
 
 /// Auto-populated Pull Request draft defaults derived from the current branch and its commits.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrDefaults {
     pub branch: String,
     pub base: String,
@@ -1755,7 +1786,7 @@ pub struct PrDefaults {
 }
 
 /// Outcome of creating a Pull Request via `gh pr create`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PullRequestResult {
     pub url: String,
     pub branch: String,
