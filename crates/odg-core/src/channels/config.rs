@@ -158,7 +158,10 @@ fn is_pid_running(pid: u32) -> bool {
     }
     #[cfg(unix)]
     {
-        std::path::Path::new(&format!("/proc/{pid}")).exists()
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .output()
+            .is_ok_and(|o| o.status.success())
     }
     #[cfg(windows)]
     {
@@ -169,5 +172,9 @@ fn is_pid_running(pid: u32) -> bool {
             .output()
             .ok()
             .is_some_and(|out| String::from_utf8_lossy(&out.stdout).contains(&pid.to_string()))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
     }
 }
