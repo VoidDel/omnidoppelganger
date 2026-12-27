@@ -912,3 +912,16 @@ pub async fn watch_workspace(handle: tauri::AppHandle, app: State<'_, App>, id: 
         let _ = handle.emit(watcher::WORKSPACE_CHANGED_EVENT, workspace);
     })
 }
+
+#[tauri::command]
+pub async fn start_preview_proxy(
+    app: State<'_, App>,
+    target_url: String,
+) -> Result<odg_core::preview_proxy::PreviewProxySession, String> {
+    app.0.preview_proxy.start(&target_url).await
+}
+
+#[tauri::command]
+pub async fn stop_preview_proxy(app: State<'_, App>, id: String) -> Result<bool, String> {
+    Ok(app.0.preview_proxy.stop(&id))
+}

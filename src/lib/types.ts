@@ -184,6 +184,10 @@ export type SessionEvent =
       type: "artifact/restored";
       data: { file: string; path: string; version: number; snapshot: string; bytes: number; previous?: string; previous_bytes?: number };
     }
+  | { type: "session/handoff"; data: { from_session_id: string; from_title: string; target_role?: string; summary: string; included_files?: string[]; diff_stat?: string } }
+  | { type: "workflow/started"; data: { workflow_id: string; name: string; inputs?: Record<string, string>; stages: { id: string; title: string }[] } }
+  | { type: "workflow/stage_updated"; data: { stage_id: string; status: WorkflowStageStatus; session_id?: string | null; summary?: string | null; error?: string | null } }
+  | { type: "workflow/finished"; data: { outcome: WorkflowOutcome } }
   | { type: "turn/end"; data: { turn: number; reason: string; error: string | null } };
 
 export type Envelope = { seq: number; ts: string } & SessionEvent;
@@ -834,6 +838,70 @@ export interface HandoffOptions {
   include_git_diff?: boolean;
   note?: string | null;
   title?: string | null;
+}
+
+export interface PreviewProxySession {
+  id: string;
+  proxy_url: string;
+  target_url: string;
+  nonce: string;
+}
+
+export type WorkflowStageStatus = "pending" | "running" | "waiting_gate" | "passed" | "failed" | "skipped";
+export type WorkflowOutcome = "completed" | "aborted";
+
+export interface WorkflowInput {
+  key: string;
+  label: string;
+  required: boolean;
+  default?: string | null;
+}
+
+export interface WorkflowStage {
+  id: string;
+  title: string;
+  mode: Mode;
+  read_only: boolean;
+  fresh_session: boolean;
+  role?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  prompt: string;
+  gate: "auto" | "human_approval";
+}
+
+export interface WorkflowDef {
+  schema_version: number;
+  id: string;
+  name: string;
+  description: string;
+  inputs: WorkflowInput[];
+  use_worktree: boolean;
+  stages: WorkflowStage[];
+  source?: "builtin" | "global" | "project" | { plugin: string } | null;
+}
+
+export interface WorkflowStageState {
+  id: string;
+  title: string;
+  status: WorkflowStageStatus;
+  session_id?: string | null;
+  summary?: string | null;
+  error?: string | null;
+}
+
+export interface WorkflowState {
+  workflow_id: string;
+  name: string;
+  inputs: Record<string, string>;
+  stages: WorkflowStageState[];
+  current_stage_index: number;
+  outcome?: WorkflowOutcome | null;
+}
+
+export interface WorkflowAdvanceResult {
+  state: WorkflowState;
+  spawned_session_id?: string | null;
 }
 
 export interface SettingsView {

@@ -6,89 +6,16 @@ import { canAddExtraPane, type ExtraStudioPane, loadExtraPanes, saveExtraPanes }
 import type { Envelope, JobSnapshot, SessionItem, Status } from "../lib/types";
 import type { QuotePayload } from "./Composer";
 import { lazyWithRetry } from "./Guard";
+import { PreviewPane, previewUrl, readLayout, saveLayout } from "./PreviewPane";
 import { SessionBoard } from "./SessionBoard";
 import { Transcript } from "./Transcript";
 import "../styles/studio.css";
 
+export { previewUrl, readLayout, saveLayout };
+
 const Terminal = lazyWithRetry(() => import("./TerminalPane"));
 export type StudioMode = "split" | "preview" | "runtime" | "board";
 const drafts = new Map<string, string>();
-
-export function readLayout(key: string) {
-  try {
-    return localStorage.getItem(key) ?? "";
-  } catch {
-    return "";
-  }
-}
-export function saveLayout(key: string, value: string) {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    /* Private browsing */
-  }
-}
-
-export function previewUrl(raw: string) {
-  try {
-    const url = new URL(raw.trim());
-    if (url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname) || url.username || url.password)
-      return null;
-    return url.href;
-  } catch {
-    return null;
-  }
-}
-
-function Preview({ workspace }: { workspace: string }) {
-  const { t } = useI18n();
-  const key = "odg.preview." + workspace;
-  const [address, setAddress] = useState(() => readLayout(key) || "http://localhost:5173/");
-  const [page, setPage] = useState<{ url: string; revision: number }>();
-  const [invalid, setInvalid] = useState(false);
-  return (
-    <>
-      <form
-        className="studio-line"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const url = previewUrl(address);
-          setInvalid(!url);
-          if (!url) return;
-          saveLayout(key, new URL(url).origin + "/");
-          setPage((prev) => ({ url, revision: (prev?.revision ?? 0) + 1 }));
-        }}
-      >
-        <input aria-label={t("studio.previewUrlLabel")} value={address} onChange={(e) => setAddress(e.target.value)} />
-        <button className="button small primary">
-          {page?.url === address ? t("studio.previewRefresh") : t("studio.previewOpen")}
-        </button>
-      </form>
-      {invalid && <p role="alert">{t("studio.previewInvalid")}</p>}
-      {!page ? (
-        <p>{t("studio.previewHint")}</p>
-      ) : (
-        <>
-          <iframe
-            title={t("studio.previewFrameTitle")}
-            key={page.revision}
-            src={page.url}
-            sandbox="allow-scripts allow-forms"
-            referrerPolicy="no-referrer"
-          />
-          <div className="studio-line">
-            <button className="button small outline" onClick={() => void api.openExternal(page.url)}>
-              {t("studio.previewOpenBrowser")}
-            </button>
-            <button className="button small outline" onClick={() => setPage(undefined)}>
-              {t("studio.previewClose")}
-            </button>
-          </div>
-        </>
-      )}
-    </>
-  );
-}
 
 interface Props {
   active: SessionItem;
@@ -410,7 +337,7 @@ export function Studio({ active, sessions, requestedMode, onOpen, onLand, onErro
           ) : mode === "split" ? (
             <Peer key={target.id} peer={target} sessions={sessions} onOpen={onOpen} onError={onError} />
           ) : mode === "preview" ? (
-            <Preview key={target.workspace} workspace={target.workspace} />
+            <PreviewPane key={target.workspace} workspace={target.workspace} onQuote={onQuote} onError={onError} />
           ) : (
             <Runtime key={target.id} active={target} onQuote={onQuote} onError={onError} />
           )}
@@ -484,7 +411,7 @@ export function Studio({ active, sessions, requestedMode, onOpen, onLand, onErro
                       <Peer key={paneTarget.id} peer={paneTarget} sessions={sessions} onOpen={onOpen} onError={onError} />
                     )}
                     {paneTarget && pane.mode === "preview" && (
-                      <Preview key={paneTarget.workspace} workspace={paneTarget.workspace} />
+                      <PreviewPane key={paneTarget.workspace} workspace={paneTarget.workspace} onQuote={onQuote} onError={onError} />
                     )}
                     {paneTarget && pane.mode === "runtime" && (
                       <Runtime key={paneTarget.id} active={paneTarget} onQuote={onQuote} onError={onError} />

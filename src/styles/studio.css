@@ -348,3 +348,131 @@
   font-size: 11px;
   color: var(--jade);
 }
+
+/* Visual Artifact Annotator & Workflow Timeline (WS-4 / WS-5) */
+.visual-annotator {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.visual-annotator-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.visual-annotator-stage {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+}
+.visual-annotator-stage.picking {
+  cursor: crosshair;
+  outline: 2px dashed var(--cinnabar);
+  outline-offset: 2px;
+}
+.visual-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--cinnabar);
+  color: white;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--ink) 35%, transparent);
+  pointer-events: none;
+}
+.visual-hint {
+  margin: 0;
+  font-size: 12px;
+}
+.visual-pin-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--cinnabar);
+  border-radius: 6px;
+  background: var(--panel);
+}
+.visual-pin-composer textarea {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--sheet);
+  color: var(--ink);
+  padding: 6px 8px;
+  font: inherit;
+}
+.workflow-banner {
+  margin: 6px 16px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--jade);
+  border-radius: 8px;
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--t-small);
+}
+.workflow-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.workflow-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.workflow-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--sheet);
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.workflow-step.current,
+.workflow-step.running {
+  border-color: var(--jade);
+  color: var(--ink);
+  font-weight: 600;
+}
+.workflow-step.passed {
+  background: var(--jade-tint);
+  border-color: var(--jade);
+  color: var(--jade);
+}
+.workflow-step.failed {
+  background: var(--cinnabar-tint);
+  border-color: var(--cinnabar);
+  color: var(--cinnabar-ink);
+}
+.workflow-step-index {
+  font-weight: 700;
+}
+.workflow-gate {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.workflow-gate-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

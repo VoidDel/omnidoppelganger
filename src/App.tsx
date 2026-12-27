@@ -36,6 +36,9 @@ const SshAuthModal = lazyWithRetry(() =>
 const HandoffModal = lazyWithRetry(() =>
   import("./components/HandoffModal").then((m) => ({ default: m.HandoffModal })),
 );
+const WorkflowLauncher = lazyWithRetry(() =>
+  import("./components/WorkflowLauncher").then((m) => ({ default: m.WorkflowLauncher })),
+);
 
 export default function App() {
   const ctl = useSessionController();
@@ -45,6 +48,8 @@ export default function App() {
   const openRemoteModal = useCallback(() => setRemoteModalOpen(true), []);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const openHandoffModal = useCallback(() => setHandoffOpen(true), []);
+  const [workflowOpen, setWorkflowOpen] = useState(false);
+  const openWorkflowModal = useCallback(() => setWorkflowOpen(true), []);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("model");
   const locale = resolveLocale(state.settings?.settings.locale);
   useTheme(
@@ -267,6 +272,7 @@ export default function App() {
     summonTerminal,
     summonBoard,
     openHandoff: openHandoffModal,
+    openWorkflow: openWorkflowModal,
     forkFrom: ctl.forkFrom,
     exportSession: ctl.exportSession,
     send: ctl.send,
@@ -528,6 +534,20 @@ export default function App() {
                   dispatch({ type: "note", note: formatMessage(locale, "handoff.doneNote") });
                 }}
                 onClose={() => setHandoffOpen(false)}
+                onError={fail}
+              />
+            </Suspense>
+          </Guard>
+        )}
+        {workflowOpen && active && (
+          <Guard name={formatMessage(locale, "workflow.title")} resetKey={active.id} onDismiss={() => setWorkflowOpen(false)}>
+            <Suspense fallback={null}>
+              <WorkflowLauncher
+                sessionId={active.id}
+                onStarted={() => {
+                  if (wb.showWorkbench) wb.setInWorkbench(false);
+                }}
+                onClose={() => setWorkflowOpen(false)}
                 onError={fail}
               />
             </Suspense>

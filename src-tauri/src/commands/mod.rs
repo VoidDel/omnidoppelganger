@@ -6,6 +6,7 @@ pub mod runtime_lsp;
 pub mod sessions;
 pub mod settings_ext;
 pub mod workbench;
+pub mod workflows;
 
 #[cfg(test)]
 mod tests;
@@ -59,6 +60,12 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         workbench::delete_workspace_entry,
         workbench::open_workspace_entry,
         workbench::watch_workspace,
+        workbench::start_preview_proxy,
+        workbench::stop_preview_proxy,
+        // Declarative multi-stage workflows (WS-5)
+        workflows::list_workflows,
+        workflows::start_workflow,
+        workflows::advance_workflow_gate,
         // Git workbench
         git::git_status,
         git::git_diff,

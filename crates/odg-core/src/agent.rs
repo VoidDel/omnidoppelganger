@@ -698,6 +698,11 @@ impl<L: Llm> Session<L> {
         self.inner.state.lock_unpoisoned().approvals.keys().cloned().collect()
     }
 
+    /// Append a workflow lifecycle event directly to this session's durable log and UI stream.
+    pub fn record_event(&self, event: Event) -> Result<(), String> {
+        self.inner.append(event)
+    }
+
     /// Answer the questions an `ask_user` call is waiting on: a reply to each, in their order, or `None` to
     /// leave it to the agent. Returns false when nothing was waiting for it.
     pub fn answer_questions(&self, tool_use_id: &str, answers: Option<Vec<Reply>>) -> bool {

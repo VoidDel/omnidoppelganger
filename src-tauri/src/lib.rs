@@ -350,6 +350,7 @@ pub fn run() {
                 odg_core::daemon::clear_desktop_pid(&app.home);
                 app.kill_all_jobs();
                 app.remote.shutdown_all();
+                app.preview_proxy.shutdown_all();
                 app.model_usage.flush_sync();
                 app.mcp.shutdown();
                 app.lsp.shutdown();

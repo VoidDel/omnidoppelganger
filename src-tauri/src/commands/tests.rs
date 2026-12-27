@@ -432,8 +432,8 @@ fn invoke_handler_registers_all_102_frontend_api_commands() {
 
     assert_eq!(
         frontend_cmds.len(),
-        160,
-        "expected 160 invoke commands in api.ts, got: {frontend_cmds:?}"
+        165,
+        "expected 165 invoke commands in api.ts, got: {frontend_cmds:?}"
     );
     assert!(frontend_cmds.contains("git_stage_hunk"));
     assert!(frontend_cmds.contains("git_unstage_hunk"));
@@ -444,6 +444,11 @@ fn invoke_handler_registers_all_102_frontend_api_commands() {
     assert!(frontend_cmds.contains("save_acp_agent"));
     assert!(frontend_cmds.contains("remove_acp_agent"));
     assert!(frontend_cmds.contains("test_acp_agent"));
+    assert!(frontend_cmds.contains("start_preview_proxy"));
+    assert!(frontend_cmds.contains("stop_preview_proxy"));
+    assert!(frontend_cmds.contains("list_workflows"));
+    assert!(frontend_cmds.contains("start_workflow"));
+    assert!(frontend_cmds.contains("advance_workflow_gate"));
     assert!(frontend_cmds.contains("remove_queued"));
     assert!(frontend_cmds.contains("list_wsl_distros"));
     assert!(frontend_cmds.contains("list_ssh_hosts"));
@@ -2083,5 +2088,62 @@ async fn handoff_session_core_creates_readonly_review_session_and_acp_registry_e
         sv.providers
             .iter()
             .any(|p| p.id == "acp:custom-acp" && p.protocol == odg_core::providers::Protocol::Acp)
+    );
+}
+
+#[tokio::test]
+async fn workflow_core_runs_multi_stage_pipeline_with_gate_and_fresh_review_session() {
+    let (_tmp, ws, llm, core, _rx) = setup_core();
+    init_git_repo(&ws);
+
+    // Queue responses for: stage 1 (plan), stage 2 (implement), stage 3 (fresh read-only review).
+    llm.push_text("Stage 1 plan complete.");
+    llm.push_text("Stage 2 implementation complete.");
+    llm.push_text("Stage 3 review complete.");
+
+    let session = core.start(ws.clone(), false, None).unwrap();
+    let inputs = std::collections::BTreeMap::from([("goal".to_string(), "add telemetry guard".to_string())]);
+    let started = crate::commands::workflows::start_workflow_core(&core, session.id(), "feature-dev-review", inputs)
+        .await
+        .unwrap();
+    assert_eq!(started.current_stage_index, 0);
+    tokio::time::timeout(Duration::from_secs(10), session.wait_idle())
+        .await
+        .unwrap();
+
+    // Advance from stage 0 (plan) -> stage 1 (implement) on the same session.
+    let step2 = crate::commands::workflows::advance_workflow_gate_core(&core, session.id(), "approve", None)
+        .await
+        .unwrap();
+    assert_eq!(step2.state.current_stage_index, 1);
+    assert!(step2.spawned_session_id.is_none());
+    tokio::time::timeout(Duration::from_secs(10), session.wait_idle())
+        .await
+        .unwrap();
+
+    // Advance from stage 1 -> stage 2 (independent review with fresh_session: true).
+    let step3 = crate::commands::workflows::advance_workflow_gate_core(
+        &core,
+        session.id(),
+        "approve",
+        Some("Check error codes".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(step3.state.current_stage_index, 2);
+    let review_sid = step3.spawned_session_id.expect("expected fresh review session");
+    let review_session = core.live(&review_sid).await.unwrap();
+    assert_eq!(review_session.summary().mode, Mode::Plan);
+    tokio::time::timeout(Duration::from_secs(10), review_session.wait_idle())
+        .await
+        .unwrap();
+
+    // Approve final stage -> workflow completes cleanly.
+    let finished = crate::commands::workflows::advance_workflow_gate_core(&core, session.id(), "approve", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        finished.state.outcome,
+        Some(odg_core::events::WorkflowOutcome::Completed)
     );
 }

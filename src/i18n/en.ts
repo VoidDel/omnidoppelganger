@@ -962,4 +962,31 @@ export const en: Messages = {
   "handoff.doneNote": "Handed off current progress to a new session.",
   "slash.handoff.label": "Handoff",
   "slash.handoff.hint": "Hand off current progress and diff summary to a specialized session (e.g. @reviewer)",
+
+  // Visual Artifact & Preview Annotation (WS-4)
+  "visual.annotateToggle": "Pick & annotate",
+  "visual.annotateActive": "Picking (click an element)",
+  "visual.annotatePlaceholder": "Describe the visual or layout change needed here…",
+  "visual.annotateSave": "Add pin",
+  "visual.annotateSend": "Send {count} visual annotations",
+  "visual.annotateClear": "Clear pins",
+  "visual.annotateHint": "Click or drag on the image/SVG to place a numbered annotation pin.",
+  "visual.annotateNoVision": "Current model is text-only; sending selectors and normalized coordinates without images.",
+  "visual.promptHeader": "Please apply the following {count} visual annotations:",
+  "visual.quoteLabel": "Visual annotations ({count})",
+
+  // Declarative Multi-Stage Workflows (WS-5)
+  "workflow.title": "Multi-Stage Workflows",
+  "workflow.launchBtn": "Start workflow",
+  "workflow.cancelBtn": "Cancel",
+  "workflow.approveNext": "Approve & next stage",
+  "workflow.retryStage": "Retry stage with note",
+  "workflow.skipStage": "Skip stage",
+  "workflow.abort": "Abort",
+  "workflow.feedbackPlaceholder": "Optional: feedback for retrying or advancing…",
+  "workflow.completed": "Workflow completed",
+  "workflow.aborted": "Workflow aborted",
+  "workflow.empty": "No workflow templates available.",
+  "slash.workflow.label": "Workflow",
+  "slash.workflow.hint": "Run a declarative multi-stage workflow (plan -> implement -> review)",
 };

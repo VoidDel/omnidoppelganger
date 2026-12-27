@@ -7,6 +7,7 @@ import { findInLines, highlightLines } from "../lib/highlight";
 import { useMenuFocus } from "../lib/menuFocus";
 import { sameFileView } from "../lib/refresh";
 import type { FileView } from "../lib/types";
+import { ArtifactAnnotator } from "./ArtifactAnnotator";
 import type { QuotePayload, StructuredQuote } from "./Composer";
 import { Icon } from "./Icon";
 import { MarkdownContent } from "./Markdown";
@@ -636,14 +637,16 @@ export function CodeViewer({
         ) : loadError ? (
           <div className="viewer-placeholder failed">{loadError}</div>
         ) : !view ? null : view.kind === "image" ? (
-          <div className={`viewer-image-stage ${zoomed ? "zoomed" : ""}`}>
-            <img
-              src={`data:${view.media_type};base64,${view.data}`}
-              alt={view.name}
-              onClick={() => setZoomed((v) => !v)}
-              title={zoomed ? "点击适应窗口" : "点击查看原始尺寸"}
-            />
-          </div>
+          <ArtifactAnnotator kind="image" path={path} onQuote={onQuoteToMain}>
+            <div className={`viewer-image-stage ${zoomed ? "zoomed" : ""}`}>
+              <img
+                src={`data:${view.media_type};base64,${view.data}`}
+                alt={view.name}
+                onClick={() => setZoomed((v) => !v)}
+                title={zoomed ? "点击适应窗口" : "点击查看原始尺寸"}
+              />
+            </div>
+          </ArtifactAnnotator>
         ) : view.kind === "document" ? (
           <div className="viewer-doc">
             <div className="viewer-doc-note">
@@ -687,13 +690,15 @@ export function CodeViewer({
             <MarkdownContent text={view.content} />
           </div>
         ) : mode === "preview" && isSvg ? (
-          <div className={`viewer-image-stage ${zoomed ? "zoomed" : ""}`}>
-            <img
-              src={`data:image/svg+xml;base64,${view.svg_data}`}
-              alt={view.name}
-              onClick={() => setZoomed((v) => !v)}
-            />
-          </div>
+          <ArtifactAnnotator kind="svg" path={path} onQuote={onQuoteToMain}>
+            <div className={`viewer-image-stage ${zoomed ? "zoomed" : ""}`}>
+              <img
+                src={`data:image/svg+xml;base64,${view.svg_data}`}
+                alt={view.name}
+                onClick={() => setZoomed((v) => !v)}
+              />
+            </div>
+          </ArtifactAnnotator>
         ) : view.content.length === 0 ? (
           <div className="viewer-placeholder muted">（空文件）</div>
         ) : (

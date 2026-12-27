@@ -961,6 +961,33 @@ export const zhCN = {
   "handoff.doneNote": "已将当前进展交接给新分身。",
   "slash.handoff.label": "交接",
   "slash.handoff.hint": "将当前分身的进展与改动摘要交接给新的专门分身（如只读审查分身）",
+
+  // Visual Artifact & Preview Annotation (WS-4)
+  "visual.annotateToggle": "点选批注",
+  "visual.annotateActive": "批注中（点击画面元素）",
+  "visual.annotatePlaceholder": "描述此处需要修改的视觉或交互问题…",
+  "visual.annotateSave": "添加标注",
+  "visual.annotateSend": "发送 {count} 条视觉批注给分身",
+  "visual.annotateClear": "清空标注",
+  "visual.annotateHint": "在图像或 SVG 上点击/拖拽框选位置即可添加编号批注。",
+  "visual.annotateNoVision": "当前心法不支持识图，将仅发送元素选择器与归一化坐标说明。",
+  "visual.promptHeader": "请按以下 {count} 条可视化界面/产物批注进行定位并修改：",
+  "visual.quoteLabel": "视觉批注（{count} 处）",
+
+  // Declarative Multi-Stage Workflows (WS-5)
+  "workflow.title": "多阶段流程（Workflow）",
+  "workflow.launchBtn": "启动流程",
+  "workflow.cancelBtn": "取消",
+  "workflow.approveNext": "通过并进入下一阶段",
+  "workflow.retryStage": "带意见重跑本阶段",
+  "workflow.skipStage": "跳过本阶段",
+  "workflow.abort": "中止流程",
+  "workflow.feedbackPlaceholder": "可选：补充给本阶段或下一阶段的修正意见…",
+  "workflow.completed": "流程已完成",
+  "workflow.aborted": "流程已中止",
+  "workflow.empty": "暂无可用工作流模板。",
+  "slash.workflow.label": "流程",
+  "slash.workflow.hint": "按声明式多阶段工作流模板运行（规划 → 编码 → 独立审查）",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

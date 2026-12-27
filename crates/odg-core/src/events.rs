@@ -434,6 +434,33 @@ impl Reply {
     }
 }
 
+/// Minimal stage descriptor persisted inside [`Event::WorkflowStarted`]. Since format 24.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowStageSpec {
+    pub id: String,
+    pub title: String,
+}
+
+/// Lifecycle state of one stage in a declarative multi-stage workflow. Since format 24.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowStageStatus {
+    Pending,
+    Running,
+    WaitingGate,
+    Passed,
+    Failed,
+    Skipped,
+}
+
+/// Terminal outcome of a declarative multi-stage workflow. Since format 24.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowOutcome {
+    Completed,
+    Aborted,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum Event {
@@ -532,6 +559,30 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         diff_stat: Option<String>,
     },
+    /// A declarative multi-stage workflow started on this session (`WS-5`). Since format 24.
+    #[serde(rename = "workflow/started")]
+    WorkflowStarted {
+        workflow_id: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        inputs: std::collections::BTreeMap<String, String>,
+        stages: Vec<WorkflowStageSpec>,
+    },
+    /// Stage transition recorded during a declarative multi-stage workflow. Since format 24.
+    #[serde(rename = "workflow/stage_updated")]
+    WorkflowStageUpdated {
+        stage_id: String,
+        status: WorkflowStageStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Terminal completion or cancellation of a declarative multi-stage workflow. Since format 24.
+    #[serde(rename = "workflow/finished")]
+    WorkflowFinished { outcome: WorkflowOutcome },
     #[serde(rename = "user/message")]
     UserMessage {
         text: String,

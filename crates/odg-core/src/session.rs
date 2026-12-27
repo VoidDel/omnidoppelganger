@@ -40,9 +40,11 @@ use crate::sync_ext::MutexExt;
 /// CLI agent backends (such as Antigravity `agy`). Format 22 adds `remote` on
 /// `session/created` for WSL, SSH-Remote, and container workspaces. Format 23
 /// adds `session/handoff` for explicit cross-session handoffs and optional
-/// `source` audit metadata on `approval/resolved`. A build from before a
-/// format refuses its sessions rather than misread them.
-pub const FORMAT_VERSION: u32 = 23;
+/// `source` audit metadata on `approval/resolved`. Format 24 adds
+/// `workflow/started`, `workflow/stage_updated`, and `workflow/finished` for
+/// declarative multi-stage workflows. A build from before a format refuses its
+/// sessions rather than misread them.
+pub const FORMAT_VERSION: u32 = 24;
 const FILE_NAME: &str = "session.v1.jsonl";
 
 #[derive(Debug, thiserror::Error)]

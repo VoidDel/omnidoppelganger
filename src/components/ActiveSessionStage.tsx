@@ -14,6 +14,7 @@ import { useI18n } from "../i18n";
 import { api } from "../lib/api";
 import type { Row, Usage } from "../lib/fold";
 import { turnAt } from "../lib/replay";
+import { foldWorkflow } from "../lib/workflowView";
 import type { SlashCommand } from "../lib/slash";
 import type { Envelope, GitStatus, Mode, Provider, QueuedMessage, RemoteConnectionStatus, SessionItem, SettingsView, Status } from "../lib/types";
 import { AgentJobsPane } from "./AgentJobsPane";
@@ -28,6 +29,7 @@ import { type PanelTab, SidePanel } from "./SidePanel";
 import { Studio, type StudioMode } from "./Studio";
 import { Transcript } from "./Transcript";
 import { Workbench, WorkbenchTabsBar } from "./Workbench";
+import { WorkflowTimeline } from "./WorkflowTimeline";
 
 const TerminalPane = lazyWithRetry(() => import("./TerminalPane"));
 const DiffViewer = lazyWithRetry(() => import("./DiffViewer").then((m) => ({ default: m.DiffViewer })));
@@ -170,6 +172,18 @@ export function ActiveSessionStage(props: ActiveSessionStageProps) {
         />
       </Guard>
       {props.banners}
+      {(() => {
+        const workflow = foldWorkflow(props.events);
+        return workflow && !replay ? (
+          <WorkflowTimeline
+            sessionId={active.id}
+            workflow={workflow}
+            status={props.status}
+            onOpenSession={props.onOpenSession}
+            onError={props.onError}
+          />
+        ) : null;
+      })()}
       {isProjectSession && wb.wbTabs.length > 0 && !replay && (
         <Guard name={t("guard.tabsBar")} resetKey={active.id}>
           <WorkbenchTabsBar

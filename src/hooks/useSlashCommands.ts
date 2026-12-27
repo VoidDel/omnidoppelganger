@@ -34,6 +34,7 @@ export interface UseSlashCommandsOptions {
   summonTerminal: () => void;
   summonBoard?: () => void;
   openHandoff?: () => void;
+  openWorkflow?: () => void;
   summonUsage?: () => void;
   forkFrom: (turn?: number, text?: string) => void;
   exportSession: (id: string, title: string) => void;
@@ -66,6 +67,7 @@ export function useSlashCommands({
   summonTerminal,
   summonBoard,
   openHandoff,
+  openWorkflow,
   summonUsage,
   forkFrom,
   exportSession,
@@ -114,6 +116,7 @@ export function useSlashCommands({
     summonTerminal,
     summonBoard,
     openHandoff,
+    openWorkflow,
     summonUsage,
     forkFrom,
     exportSession,
@@ -137,6 +140,7 @@ export function useSlashCommands({
     summonTerminal,
     summonBoard,
     openHandoff,
+    openWorkflow,
     summonUsage,
     forkFrom,
     exportSession,
@@ -214,6 +218,18 @@ export function useSlashCommands({
               hint: tr("slash.handoff.hint"),
               unavailable: activeParent || activeRemote ? tr("slash.fork.unavail") : undefined,
               run: () => actionsRef.current.openHandoff?.(),
+            },
+          ]
+        : []),
+      ...(actionsRef.current.openWorkflow
+        ? [
+            {
+              name: "workflow",
+              label: tr("slash.workflow.label"),
+              aliases: ["流程", "工作流"],
+              hint: tr("slash.workflow.hint"),
+              unavailable: working || activeParent ? working ?? tr("slash.fork.unavail") : undefined,
+              run: () => actionsRef.current.openWorkflow?.(),
             },
           ]
         : []),

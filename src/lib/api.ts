@@ -44,6 +44,7 @@ import type {
   PortForwardInfo,
   PriceCatalogView,
   PriceRate,
+  PreviewProxySession,
   PromptTemplateInfo,
   PtyExitPayload,
   PtyInfo,
@@ -71,6 +72,9 @@ import type {
   TreeEntry,
   UiEvent,
   UpdateStatus,
+  WorkflowAdvanceResult,
+  WorkflowDef,
+  WorkflowState,
   WslDistroInfo,
 } from "./types";
 
@@ -297,6 +301,13 @@ export const api = {
   onPtyExit: (handler: (payload: PtyExitPayload) => void) =>
     listen<PtyExitPayload>("pty-exit", (event) => handler(event.payload)),
   watchWorkspace: (id: string | null) => invoke<void>("watch_workspace", { id }),
+  startPreviewProxy: (targetUrl: string) => invoke<PreviewProxySession>("start_preview_proxy", { targetUrl }),
+  stopPreviewProxy: (id: string) => invoke<boolean>("stop_preview_proxy", { id }),
+  listWorkflows: (sessionId?: string | null) => invoke<WorkflowDef[]>("list_workflows", { sessionId: sessionId ?? null }),
+  startWorkflow: (sessionId: string, workflowId: string, inputs: Record<string, string>) =>
+    invoke<WorkflowState>("start_workflow", { sessionId, workflowId, inputs }),
+  advanceWorkflowGate: (sessionId: string, action: "approve" | "retry" | "skip" | "abort", feedback?: string | null) =>
+    invoke<WorkflowAdvanceResult>("advance_workflow_gate", { sessionId, action, feedback: feedback ?? null }),
   onWorkspaceChanged: (handler: (payload: { workspace: string; git: boolean }) => void) =>
     listen<{ workspace: string; git: boolean } | string>("workspace-changed", (event) => {
       const p = event.payload;

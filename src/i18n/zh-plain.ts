@@ -574,4 +574,11 @@ export const zhPlain: Messages = {
   "handoff.notePlaceholder": "说明希望新会话重点核查或推进的任务…",
   "handoff.doneNote": "已将当前进展交接给新会话。",
   "slash.handoff.hint": "将当前会话的进展与改动摘要交接给新的专门会话（如只读审查）",
+
+  // Visual Artifact & Preview Annotation (WS-4)
+  "visual.annotateSend": "发送 {count} 条视觉批注给助手",
+  "visual.annotateNoVision": "当前模型不支持图像输入，将仅发送元素选择器与归一化坐标说明。",
+
+  // Declarative Multi-Stage Workflows (WS-5)
+  "workflow.title": "多阶段工作流（Workflow）",
 };

@@ -138,6 +138,8 @@ pub struct PluginInstallPreview {
     pub rules: Vec<String>,
     pub agents: Vec<String>,
     pub prompts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workflows: Vec<String>,
     pub has_hooks: bool,
     pub diff: Option<PluginUpdateDiff>,
 }
@@ -2196,6 +2198,7 @@ pub async fn preview_install(
             rules,
             agents,
             prompts,
+            workflows: crate::workflows::preview_plugin_workflows(&from),
             has_hooks,
             diff,
         })
