@@ -575,6 +575,174 @@ pub async fn start_chat(app: State<'_, App>) -> Result<SessionView, String> {
     .map_err(|error| error.to_string())?
 }
 
+/// Options for explicitly handing off a session's progress to a fresh session (`WS-3b`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HandoffOptions {
+    #[serde(default)]
+    pub target_provider: Option<String>,
+    #[serde(default)]
+    pub target_model: Option<String>,
+    #[serde(default)]
+    pub target_mode: Option<Mode>,
+    #[serde(default)]
+    pub target_role: Option<String>,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub new_worktree: bool,
+    #[serde(default)]
+    pub include_git_diff: bool,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+pub async fn handoff_session_core<L: Llm + 'static>(
+    core: &Arc<AppCore<L>>,
+    source_id: &str,
+    options: HandoffOptions,
+) -> Result<SessionView, String> {
+    let core_owned = core.clone();
+    let src_id = source_id.to_string();
+    tokio::task::spawn_blocking(move || {
+        let (source_summary, source_events) = match core_owned.all_live().get(&src_id) {
+            Some(live) => (live.summary(), live.snapshot()),
+            None => {
+                let events = core_owned.store.read(&src_id).map_err(|e| e.to_string())?;
+                (odg_core::session::summarize(&events), events)
+            }
+        };
+        if source_summary.aside.is_some() {
+            return Err("side conversations cannot be handed off directly".to_string());
+        }
+        if source_summary.remote.is_some() {
+            return Err("remote sessions do not yet support cross-session handoff".to_string());
+        }
+
+        let (summary, included_files) =
+            odg_core::session::build_handoff_summary(&source_events, options.note.as_deref());
+        let src_ws = PathBuf::from(&source_summary.workspace);
+        let diff_stat = if options.include_git_diff && src_ws.is_dir() {
+            odg_core::git::status_for_with_trust(&src_ws, None, false)
+                .ok()
+                .filter(|st| st.is_repo)
+                .map(|st| {
+                    let mut lines = Vec::new();
+                    for f in st.staged.iter().take(20) {
+                        lines.push(format!("staged   [{}] {}", f.status, f.path));
+                    }
+                    for f in st.unstaged.iter().take(20) {
+                        lines.push(format!("unstaged [{}] {}", f.status, f.path));
+                    }
+                    for f in st.untracked.iter().take(10) {
+                        lines.push(format!("new      [?] {}", f.path));
+                    }
+                    lines.join("\n")
+                })
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+
+        let settings = core_owned.settings.load();
+        let provider = options
+            .target_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(source_summary.provider.as_str())
+            .to_string();
+        let model = options
+            .target_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(source_summary.model.as_str())
+            .to_string();
+
+        let (target_ws, made_wt) = if options.new_worktree {
+            let origin = source_summary
+                .worktree
+                .as_ref()
+                .map_or(src_ws.clone(), |wt| PathBuf::from(&wt.origin));
+            let (checkout, wt) = worktree::create(&origin, &core_owned.home.join("worktrees"))?;
+            (checkout, Some(wt))
+        } else {
+            (src_ws, source_summary.worktree.clone())
+        };
+
+        let new = odg_core::session::NewSession {
+            workspace: &target_ws,
+            provider: &provider,
+            model: &model,
+            parent: None,
+            worktree: made_wt.clone(),
+            schedule: None,
+            aside: None,
+        };
+        let mut log = core_owned.store.create_with(new).map_err(|err| {
+            if options.new_worktree
+                && let Some(wt) = &made_wt
+            {
+                let _ = worktree::remove(wt);
+            }
+            err.to_string()
+        })?;
+        let from_title = if source_summary.title.trim().is_empty() {
+            source_summary.model.clone()
+        } else {
+            source_summary.title.clone()
+        };
+        log.append(odg_core::events::Event::SessionHandoff {
+            from_session_id: source_summary.id.clone(),
+            from_title: from_title.clone(),
+            target_role: options
+                .target_role
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            summary,
+            included_files,
+            diff_stat,
+        })
+        .map_err(|e| e.to_string())?;
+
+        let session = core_owned.wrap(log)?;
+        let desired_mode = if options.read_only {
+            Mode::Plan
+        } else {
+            options.target_mode.unwrap_or(settings.mode)
+        };
+        let _ = session.set_mode(desired_mode);
+        let default_title = if let Some(role) = options.target_role.as_deref().filter(|r| !r.trim().is_empty()) {
+            format!("[{role}] {from_title}")
+        } else {
+            format!("[Handoff] {from_title}")
+        };
+        let final_title = options
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&default_title);
+        let _ = session.rename(final_title);
+
+        core_owned.insert_loaded(session.clone());
+        core_owned.set_active_session(Some(session.id()));
+        Ok(core_owned.view(&session))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Explicitly hand off a session's progress and diff summary to a fresh session (`WS-3b`).
+#[tauri::command]
+pub async fn handoff_session(app: State<'_, App>, id: String, options: HandoffOptions) -> Result<SessionView, String> {
+    handoff_session_core(&app.0, &id, options).await
+}
+
 /// Start a session that goes on from a point in another's conversation.
 #[tauri::command]
 pub async fn fork_session(app: State<'_, App>, id: String, before: Option<u64>) -> Result<SessionView, String> {

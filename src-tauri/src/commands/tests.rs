@@ -432,13 +432,18 @@ fn invoke_handler_registers_all_102_frontend_api_commands() {
 
     assert_eq!(
         frontend_cmds.len(),
-        155,
-        "expected 155 invoke commands in api.ts, got: {frontend_cmds:?}"
+        160,
+        "expected 160 invoke commands in api.ts, got: {frontend_cmds:?}"
     );
     assert!(frontend_cmds.contains("git_stage_hunk"));
     assert!(frontend_cmds.contains("git_unstage_hunk"));
     assert!(frontend_cmds.contains("git_discard_hunk"));
     assert!(frontend_cmds.contains("list_session_board"));
+    assert!(frontend_cmds.contains("handoff_session"));
+    assert!(frontend_cmds.contains("list_acp_agents"));
+    assert!(frontend_cmds.contains("save_acp_agent"));
+    assert!(frontend_cmds.contains("remove_acp_agent"));
+    assert!(frontend_cmds.contains("test_acp_agent"));
     assert!(frontend_cmds.contains("remove_queued"));
     assert!(frontend_cmds.contains("list_wsl_distros"));
     assert!(frontend_cmds.contains("list_ssh_hosts"));
@@ -2015,4 +2020,68 @@ async fn git_hunk_op_core_stages_unstages_and_board_lists_worktree_sessions() {
     assert_eq!(board.len(), 2, "aside session must be excluded from session board");
     let wt_card = board.iter().find(|c| c.item.summary.id == wt_session.id()).unwrap();
     assert_eq!(wt_card.worktree_dirty, Some(1));
+}
+
+#[tokio::test]
+async fn handoff_session_core_creates_readonly_review_session_and_acp_registry_exposes_provider() {
+    let (_tmp, ws, llm, core, _rx) = setup_core();
+    init_git_repo(&ws);
+    std::fs::write(ws.join("draft.rs"), "pub fn hi() {}\n").unwrap();
+
+    // 1. Run a turn in source session so handoff has concrete history to summarize.
+    llm.push_text("Implemented hi() in draft.rs.");
+    let src = core.start(ws.clone(), false, None).unwrap();
+    src.send("Implement hi()".into());
+    tokio::time::timeout(Duration::from_secs(10), src.wait_idle())
+        .await
+        .unwrap();
+
+    // 2. Hand off to a read-only @reviewer session with git diff summary.
+    let handed = crate::commands::sessions::handoff_session_core(
+        &core,
+        src.id(),
+        crate::commands::sessions::HandoffOptions {
+            target_role: Some("@reviewer".into()),
+            read_only: true,
+            include_git_diff: true,
+            note: Some("Verify error handling".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(handed.item.summary.handoff_from.as_deref(), Some(src.id()));
+    assert_eq!(handed.item.summary.mode, Mode::Plan);
+    assert!(handed.events.iter().any(|e| matches!(
+        &e.event,
+        Event::SessionHandoff {
+            from_session_id,
+            target_role: Some(role),
+            diff_stat: Some(stat),
+            ..
+        } if from_session_id == src.id() && role == "@reviewer" && stat.contains("draft.rs")
+    )));
+    let derived = odg_core::session::derive_messages(&handed.events);
+    assert!(!derived.is_empty());
+
+    // 3. Save an enabled ACP agent and verify `settings_view()` exposes it as a selectable provider.
+    odg_core::acp::save_agent(
+        &core.home,
+        odg_core::acp::AcpAgentConfig {
+            id: "custom-acp".into(),
+            name: "Custom ACP".into(),
+            command: "custom-acp-bin".into(),
+            args: vec!["--stdio".into()],
+            env: Default::default(),
+            enabled: true,
+            description: "Test ACP".into(),
+        },
+    )
+    .unwrap();
+    let sv = core.settings_view();
+    assert!(
+        sv.providers
+            .iter()
+            .any(|p| p.id == "acp:custom-acp" && p.protocol == odg_core::providers::Protocol::Acp)
+    );
 }

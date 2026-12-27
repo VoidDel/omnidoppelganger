@@ -2,6 +2,7 @@ import { Suspense, useEffect, useMemo, useState } from "react";
 import { useI18n } from "../i18n";
 import { api } from "../lib/api";
 import { fold } from "../lib/fold";
+import { canAddExtraPane, type ExtraStudioPane, loadExtraPanes, saveExtraPanes } from "../lib/studioLayout";
 import type { Envelope, JobSnapshot, SessionItem, Status } from "../lib/types";
 import type { QuotePayload } from "./Composer";
 import { lazyWithRetry } from "./Guard";
@@ -291,6 +292,19 @@ export function Studio({ active, sessions, requestedMode, onOpen, onLand, onErro
   });
   const [peerId, setPeerId] = useState(() => readLayout(key + ".peer"));
   const [targetId, setTargetId] = useState(() => readLayout(key + ".target"));
+  const [extraPanes, setExtraPanes] = useState<ExtraStudioPane[]>(() => loadExtraPanes(active.workspace));
+
+  useEffect(() => {
+    setExtraPanes(loadExtraPanes(active.workspace));
+  }, [active.workspace]);
+
+  const updateExtraPanes = (updater: (prev: ExtraStudioPane[]) => ExtraStudioPane[]) => {
+    setExtraPanes((prev) => {
+      const next = updater(prev);
+      saveExtraPanes(active.workspace, next);
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!requestedMode) return;
@@ -341,6 +355,22 @@ export function Studio({ active, sessions, requestedMode, onOpen, onLand, onErro
             {modes[m]}
           </button>
         ))}
+        {canAddExtraPane(extraPanes) && (
+          <button
+            type="button"
+            className="studio-add-pane"
+            title={t("studio.addPane")}
+            aria-label={t("studio.addPane")}
+            onClick={() =>
+              updateExtraPanes((prev) => [
+                ...prev,
+                { id: `pane-${Date.now().toString(36)}`, mode: "split", targetId: peers[0]?.id ?? active.id },
+              ])
+            }
+          >
+            +
+          </button>
+        )}
       </div>
       {mode === "board" ? (
         <SessionBoard
@@ -385,6 +415,86 @@ export function Studio({ active, sessions, requestedMode, onOpen, onLand, onErro
             <Runtime key={target.id} active={target} onQuote={onQuote} onError={onError} />
           )}
         </>
+      )}
+      {extraPanes.length > 0 && (
+        <div className="studio-extra-grid">
+          {extraPanes.map((pane) => {
+            const paneRuntime = pane.mode === "preview" || pane.mode === "runtime";
+            const paneOpts = paneRuntime ? [active, ...peers.filter((s) => related.has(s.workspace))] : peers;
+            const paneTarget = paneOpts.find((s) => s.id === pane.targetId) ?? (paneRuntime ? active : undefined);
+            return (
+              <div key={pane.id} className="studio-extra-slot">
+                <div className="studio-line">
+                  <select
+                    aria-label={paneRuntime ? t("studio.selectRuntime") : t("studio.selectPeer")}
+                    value={pane.mode}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as StudioMode;
+                      updateExtraPanes((prev) => prev.map((p) => (p.id === pane.id ? { ...p, mode: nextMode } : p)));
+                    }}
+                  >
+                    {(Object.keys(modes) as StudioMode[]).map((m) => (
+                      <option key={m} value={m}>
+                        {modes[m]}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="button tiny outline"
+                    aria-label={t("studio.removePane")}
+                    onClick={() => updateExtraPanes((prev) => prev.filter((p) => p.id !== pane.id))}
+                  >
+                    ×
+                  </button>
+                </div>
+                {pane.mode === "board" ? (
+                  <SessionBoard
+                    activeId={active.id}
+                    sessions={sessions}
+                    onOpen={onOpen}
+                    onOpenSplit={(id) =>
+                      updateExtraPanes((prev) =>
+                        prev.map((p) => (p.id === pane.id ? { ...p, mode: "split", targetId: id } : p)),
+                      )
+                    }
+                    onLand={onLand}
+                    onError={onError}
+                  />
+                ) : (
+                  <>
+                    <select
+                      aria-label={paneRuntime ? t("studio.selectRuntime") : t("studio.selectPeer")}
+                      value={paneTarget?.id ?? ""}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        updateExtraPanes((prev) =>
+                          prev.map((p) => (p.id === pane.id ? { ...p, targetId: nextId } : p)),
+                        );
+                      }}
+                    >
+                      {!paneRuntime && <option value="">{t("studio.selectPeerPlaceholder")}</option>}
+                      {paneOpts.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.worktree?.branch ?? s.workspace.split(/[\\/]/).pop()} · {s.title || s.model} · {statusText(s.status)}
+                        </option>
+                      ))}
+                    </select>
+                    {paneTarget && pane.mode === "split" && (
+                      <Peer key={paneTarget.id} peer={paneTarget} sessions={sessions} onOpen={onOpen} onError={onError} />
+                    )}
+                    {paneTarget && pane.mode === "preview" && (
+                      <Preview key={paneTarget.workspace} workspace={paneTarget.workspace} />
+                    )}
+                    {paneTarget && pane.mode === "runtime" && (
+                      <Runtime key={paneTarget.id} active={paneTarget} onQuote={onQuote} onError={onError} />
+                    )}
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </div>
       )}
     </section>
   );

@@ -33,6 +33,7 @@ export interface UseSlashCommandsOptions {
   summonAside: () => void;
   summonTerminal: () => void;
   summonBoard?: () => void;
+  openHandoff?: () => void;
   summonUsage?: () => void;
   forkFrom: (turn?: number, text?: string) => void;
   exportSession: (id: string, title: string) => void;
@@ -64,6 +65,7 @@ export function useSlashCommands({
   summonAside,
   summonTerminal,
   summonBoard,
+  openHandoff,
   summonUsage,
   forkFrom,
   exportSession,
@@ -111,6 +113,7 @@ export function useSlashCommands({
     summonAside,
     summonTerminal,
     summonBoard,
+    openHandoff,
     summonUsage,
     forkFrom,
     exportSession,
@@ -133,6 +136,7 @@ export function useSlashCommands({
     summonAside,
     summonTerminal,
     summonBoard,
+    openHandoff,
     summonUsage,
     forkFrom,
     exportSession,
@@ -201,6 +205,18 @@ export function useSlashCommands({
         unavailable: activeParent ? tr("slash.fork.unavail") : undefined,
         run: () => actionsRef.current.forkFrom(),
       },
+      ...(actionsRef.current.openHandoff
+        ? [
+            {
+              name: "handoff",
+              label: tr("slash.handoff.label"),
+              aliases: ["交接", "移交"],
+              hint: tr("slash.handoff.hint"),
+              unavailable: activeParent || activeRemote ? tr("slash.fork.unavail") : undefined,
+              run: () => actionsRef.current.openHandoff?.(),
+            },
+          ]
+        : []),
       {
         name: "export",
         label: tr("slash.export.label"),

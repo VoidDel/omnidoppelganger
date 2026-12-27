@@ -22,6 +22,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         sessions::create_session,
         sessions::start_chat,
         sessions::fork_session,
+        sessions::handoff_session,
         sessions::export_session_markdown,
         sessions::preset_workspace,
         sessions::open_session,
@@ -156,6 +157,10 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         settings_ext::append_memory_entry,
         settings_ext::delete_project_memory,
         settings_ext::open_memory_file,
+        settings_ext::list_acp_agents,
+        settings_ext::save_acp_agent,
+        settings_ext::remove_acp_agent,
+        settings_ext::test_acp_agent,
         // Remote & container execution (WSL, SSH-Remote, Docker/Podman, Port Forwarding)
         remote::list_wsl_distros,
         remote::list_ssh_hosts,

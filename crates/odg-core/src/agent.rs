@@ -591,7 +591,7 @@ impl<L: Llm> Session<L> {
         if model.is_empty() {
             return Err("name a model".to_string());
         }
-        if providers::provider(provider).is_none() {
+        if providers::provider(provider).is_none() && !crate::acp::is_acp_provider(provider) {
             return Err(format!("there is no provider `{provider}`"));
         }
         // Held to the end: a turn cannot start between the check and the change.
@@ -691,6 +691,11 @@ impl<L: Llm> Session<L> {
     pub fn resolve_approval(&self, tool_use_id: &str, decision: Decision) -> bool {
         let sender = self.inner.state.lock_unpoisoned().approvals.remove(tool_use_id);
         sender.is_some_and(|sender| sender.send(decision).is_ok())
+    }
+
+    /// Return the currently pending approval tool_use_ids (used by external channels & session board).
+    pub fn pending_approval_ids(&self) -> Vec<String> {
+        self.inner.state.lock_unpoisoned().approvals.keys().cloned().collect()
     }
 
     /// Answer the questions an `ask_user` call is waiting on: a reply to each, in their order, or `None` to
@@ -949,6 +954,9 @@ impl<L: Llm> Session<L> {
     /// Like [`Session::compact_now`], with an optional `focus` instruction telling the model what
     /// details must be preserved in the summary.
     pub async fn compact_now_with(&self, focus: Option<String>) -> Result<u64, String> {
+        if crate::acp::is_acp_provider(&self.inner.provider()) {
+            return Err("ACP 外部代理自行管理会话上下文，无需手动凝练。".to_string());
+        }
         if let Some(providers::Protocol::Cli(kind)) =
             providers::provider(&self.inner.provider()).map(|known| known.protocol)
         {
@@ -1713,6 +1721,60 @@ impl<L: Llm> Inner<L> {
         }
     }
 
+    async fn ask_external_approval(
+        self: &Arc<Self>,
+        tool_use_id: String,
+        tool: String,
+        reason: String,
+        detail: String,
+        cancel: &CancellationToken,
+    ) -> Option<(Decision, bool)> {
+        let tuning = self.tuning();
+        let auto = self.mode() == Mode::Auto;
+        let wait = tuning.approval_wait.filter(|_| auto);
+        let expires_at = wait.map(|w| (chrono::Utc::now() + w).to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        let (sender, receiver) = oneshot::channel();
+        self.state
+            .lock_unpoisoned()
+            .approvals
+            .insert(tool_use_id.clone(), sender);
+        let _ = self.append(Event::ApprovalRequested {
+            tool_use_id: tool_use_id.clone(),
+            tool,
+            reason,
+            detail,
+            grant: None,
+            expires_at,
+        });
+        self.set_status(Status::WaitingApproval);
+        let outcome = tokio::select! {
+            res = receiver => Some((res.unwrap_or(Decision::Deny), false)),
+            () = cancel.cancelled() => {
+                self.state.lock_unpoisoned().approvals.remove(&tool_use_id);
+                None
+            }
+            () = async {
+                match wait {
+                    Some(w) => tokio::time::sleep(w).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                self.state.lock_unpoisoned().approvals.remove(&tool_use_id);
+                Some((Decision::Deny, true))
+            }
+        };
+        self.set_status(Status::Running);
+        if let Some((decision, timed_out)) = outcome {
+            let _ = self.append(Event::ApprovalResolved {
+                tool_use_id,
+                decision,
+                timed_out,
+                source: Some(if timed_out { "timeout" } else { "acp" }.to_string()),
+            });
+        }
+        outcome
+    }
+
     async fn run_turn(self: &Arc<Self>, (text, images, files): Said, cancel: &CancellationToken) {
         let turn = 1 + self
             .log
@@ -1722,13 +1784,21 @@ impl<L: Llm> Inner<L> {
             .filter(|envelope| matches!(envelope.event, Event::TurnStart { .. }))
             .count() as u64;
         let started = std::time::SystemTime::now();
-        let cli_kind = match providers::provider(&self.provider()).map(|known| known.protocol) {
-            Some(providers::Protocol::Cli(kind)) => Some(kind),
-            _ => None,
+        let provider_id = self.provider();
+        let acp_agent =
+            crate::acp::acp_agent_id(&provider_id).and_then(|id| crate::acp::find_agent(&crate::settings::home(), id));
+        let cli_kind = if acp_agent.is_some() {
+            None
+        } else {
+            match providers::provider(&provider_id).map(|known| known.protocol) {
+                Some(providers::Protocol::Cli(kind)) => Some(kind),
+                _ => None,
+            }
         };
-        let cli_text = cli_kind.is_some().then(|| text.clone());
-        let cli_images = if cli_kind.is_some() { images.clone() } else { Vec::new() };
-        let cli_files = if cli_kind.is_some() { files.clone() } else { Vec::new() };
+        let is_external = acp_agent.is_some() || cli_kind.is_some();
+        let cli_text = is_external.then(|| text.clone());
+        let cli_images = if is_external { images.clone() } else { Vec::new() };
+        let cli_files = if is_external { files.clone() } else { Vec::new() };
         self.refresh_plugins_prompt();
         let opened = self
             .append(Event::TurnStart { turn })
@@ -1745,8 +1815,71 @@ impl<L: Llm> Inner<L> {
             .and_then(|()| self.refresh_instructions())
             .and_then(|()| self.refresh_skills());
         let mut extra_artifacts: Vec<PathBuf> = Vec::new();
-        let (reason, error) = match (opened, cli_kind) {
-            (Ok(()), Some(kind)) => {
+        let (reason, error) = match (opened, acp_agent, cli_kind) {
+            (Ok(()), Some(agent), _) => {
+                let current_mode = self.mode();
+                let backend_key = format!("acp:{}", agent.id);
+                let (ext_id, briefing) = {
+                    let log = self.log.lock_unpoisoned();
+                    let conv = crate::session::external_session(log.events(), &backend_key).map(str::to_string);
+                    let handoff = if conv.is_none() {
+                        crate::cli_agents::build_handoff_brief(log.events(), turn)
+                    } else {
+                        None
+                    };
+                    (conv, handoff)
+                };
+                let prompt = crate::cli_agents::build_prompt(
+                    cli_text.as_deref().unwrap_or(""),
+                    &cli_files,
+                    &[],
+                    Some(&self.workspace),
+                    briefing.as_deref(),
+                );
+                struct LiveAcpSink<'a, L: Llm>(&'a Arc<Inner<L>>);
+                impl<L: Llm> crate::acp::AcpSink for LiveAcpSink<'_, L> {
+                    fn log(&self, event: Event) -> Result<(), String> {
+                        self.0.append(event)
+                    }
+                    fn stream(&self, delta: StreamDelta) {
+                        self.0.emit(UiEvent::Stream {
+                            session_id: self.0.id.clone(),
+                            delta,
+                        });
+                    }
+                    fn request_permission<'a>(
+                        &'a self,
+                        tool_use_id: String,
+                        tool: String,
+                        reason: String,
+                        detail: String,
+                        cancel: &'a CancellationToken,
+                    ) -> crate::acp::client::PermissionFuture<'a> {
+                        Box::pin(async move {
+                            self.0
+                                .ask_external_approval(tool_use_id, tool, reason, detail, cancel)
+                                .await
+                        })
+                    }
+                }
+                let sink = LiveAcpSink(self);
+                let params = crate::acp::AcpTurnParams {
+                    agent: &agent,
+                    workspace: &self.workspace,
+                    snapshots: Some(&self.snapshots),
+                    turn,
+                    prompt,
+                    external_session_id: ext_id,
+                    model: self.model(),
+                    mode: current_mode,
+                    read_only: self.read_only,
+                };
+                match crate::acp::run_turn(params, &sink, cancel).await {
+                    Ok(done_reason) => (done_reason, None),
+                    Err(err) => ("error", Some(err)),
+                }
+            }
+            (Ok(()), None, Some(kind)) => {
                 let current_mode = self.mode();
                 let (conversation_id, prior_session_tokens, briefing) = {
                     let log = self.log.lock_unpoisoned();
@@ -1862,11 +1995,11 @@ impl<L: Llm> Inner<L> {
                     }
                 }
             }
-            (Ok(()), None) => match self.run_steps(cancel).await {
+            (Ok(()), None, None) => match self.run_steps(cancel).await {
                 Ok(reason) => (reason, None),
                 Err(error) => ("error", Some(error)),
             },
-            (Err(error), _) => ("error", Some(error)),
+            (Err(error), _, _) => ("error", Some(error)),
         };
         // The API rejects a conversation in which a tool call has no result, whatever stopped the turn.
         let unanswered = unanswered_tool_uses(self.log.lock_unpoisoned().events());
@@ -2249,6 +2382,7 @@ impl<L: Llm> Inner<L> {
                             tool_use_id: id.clone(),
                             decision: Decision::Deny,
                             timed_out: true,
+                            source: Some("timeout".to_string()),
                         })?;
                         let content = format!(
                             "An earlier approval in this step already timed out after {seconds} seconds, so this was declined immediately. Do not try to get around it: carry on without it, and say in your reply what you need the user to approve."
@@ -2312,6 +2446,7 @@ impl<L: Llm> Inner<L> {
                         tool_use_id: id.clone(),
                         decision,
                         timed_out,
+                        source: Some(if timed_out { "timeout" } else { "desktop" }.to_string()),
                     })?;
                     match decision {
                         Decision::Deny if timed_out => {

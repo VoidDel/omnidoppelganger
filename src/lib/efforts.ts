@@ -47,7 +47,7 @@ export function effortNote(provider: Provider | undefined): string {
         return "这个 CLI 暂不单独传境界参数，按所选心法的默认思考深度运行。";
     }
   }
-  if (!("chat" in provider.protocol)) return "";
+  if (typeof provider.protocol !== "object" || !("chat" in provider.protocol)) return "";
   switch (provider.protocol.chat) {
     case "deep_seek":
       return "DeepSeek 只分低、高、极三档：筑基和元婴按金丹算。";

@@ -365,7 +365,7 @@ impl<L: Llm + 'static> AppCore<L> {
         }
     }
 
-    fn insert_loaded(&self, session: Session<L>) {
+    pub(crate) fn insert_loaded(&self, session: Session<L>) {
         let id = session.id().to_string();
         let trusted = session.is_project_trusted();
         let stamp = self.next_access();
@@ -1257,8 +1257,23 @@ impl<L: Llm + 'static> AppCore<L> {
             .settings
             .context_window(&settings, &settings.provider, &settings.model);
         let skills_dir = self.skills_dir();
+        let mut providers = settings.instances();
+        for status in odg_core::acp::list_agents_status(&self.home) {
+            if status.config.enabled {
+                providers.push(Instance {
+                    id: odg_core::acp::acp_provider_id(&status.config.id),
+                    kind: "acp",
+                    name: status.config.name,
+                    protocol: odg_core::providers::Protocol::Acp,
+                    base_url: "",
+                    other_urls: &[],
+                    key_env: None,
+                    models: &[("default", "ACP Agent Default")],
+                });
+            }
+        }
         SettingsView {
-            providers: settings.instances(),
+            providers,
             settings,
             keys: self.settings.key_statuses(),
             kinds: PROVIDERS,

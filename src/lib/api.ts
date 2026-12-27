@@ -4,6 +4,9 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
+  AcpAgentCapabilities,
+  AcpAgentConfig,
+  AcpAgentStatus,
   AntigravityQuota,
   ContainerInfo,
   ContainerRuntime,
@@ -20,6 +23,7 @@ import type {
   GitPrDefaults,
   GitPrResult,
   GitStatus,
+  HandoffOptions,
   HunkSelection,
   Image,
   InlineShellOutput,
@@ -90,6 +94,7 @@ export const api = {
    * where turn `before` starts, or of all of it without `before`. The files are not copied: it works on the same ones.
    */
   forkSession: (id: string, before?: number) => invoke<SessionView>("fork_session", { id, before: before ?? null }),
+  handoffSession: (id: string, options: HandoffOptions) => invoke<SessionView>("handoff_session", { id, options }),
   exportSessionMarkdown: async (id: string, title: string): Promise<string | null> => {
     const saved = await invoke<string | null>("export_session_markdown", { id, title, save: true });
     return saved || null;
@@ -336,6 +341,10 @@ export const api = {
     invoke<MemorySnapshot>("delete_project_memory", { hash, workspace: workspace ?? null }),
   openMemoryFile: (scope: MemoryScope, workspace?: string | null, hash?: string | null) =>
     invoke<void>("open_memory_file", { scope, workspace: workspace ?? null, hash: hash ?? null }),
+  listAcpAgents: () => invoke<AcpAgentStatus[]>("list_acp_agents"),
+  saveAcpAgent: (agent: AcpAgentConfig) => invoke<AcpAgentStatus[]>("save_acp_agent", { agent }),
+  removeAcpAgent: (id: string) => invoke<AcpAgentStatus[]>("remove_acp_agent", { id }),
+  testAcpAgent: (agent: AcpAgentConfig) => invoke<AcpAgentCapabilities>("test_acp_agent", { agent }),
   /** Per-model token usage statistics and active cooldown timers. */
   getModelUsage: () => invoke<ModelUsageEntry[]>("get_model_usage"),
   listPromptTemplates: (id?: string | null) => invoke<PromptTemplateInfo[]>("list_prompt_templates", { id: id ?? null }),

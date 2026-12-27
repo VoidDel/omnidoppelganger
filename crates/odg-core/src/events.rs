@@ -514,10 +514,24 @@ pub enum Event {
     /// last one is not logged again. See [`crate::aside`]. Since format 20.
     #[serde(rename = "aside/briefed")]
     AsideBriefed { brief: String },
-    /// Conversation handle on an external agent CLI backend (e.g. `antigravity` / `agy`),
+    /// Conversation handle on an external agent CLI backend (e.g. `antigravity` / `agy` or `acp:<id>`),
     /// stored so subsequent turns and app restarts resume the same external conversation. Since format 21.
     #[serde(rename = "external/session")]
     ExternalSession { backend: String, session_id: String },
+    /// Structured handoff briefing injected when a session was explicitly handed off from another session
+    /// (e.g. handing implementation output to a read-only `@reviewer` or another model). Since format 23.
+    #[serde(rename = "session/handoff")]
+    SessionHandoff {
+        from_session_id: String,
+        from_title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_role: Option<String>,
+        summary: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        included_files: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diff_stat: Option<String>,
+    },
     #[serde(rename = "user/message")]
     UserMessage {
         text: String,
@@ -608,6 +622,9 @@ pub enum Event {
         /// Nobody answered in time, and the request was declined by itself. Since format 12.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         timed_out: bool,
+        /// Audit source that resolved the approval (e.g. `"desktop"`, `"acp"`, `"channel:telegram"`). Since format 23.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     },
     /// The agent asked the user questions with `ask_user`, and waits for the answers. Since format 17.
     #[serde(rename = "question/asked")]

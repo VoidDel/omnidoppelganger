@@ -1067,3 +1067,48 @@ pub async fn submit_background(
     .await
     .map_err(|e| e.to_string())?
 }
+
+// ---------- ACP (Agent Client Protocol) Universal Agent Registry (WS-1) ----------
+
+#[tauri::command]
+pub async fn list_acp_agents(app: State<'_, App>) -> Result<Vec<odg_core::acp::AcpAgentStatus>, String> {
+    let home = app.0.home.clone();
+    tokio::task::spawn_blocking(move || odg_core::acp::list_agents_status(&home))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn save_acp_agent(
+    app: State<'_, App>,
+    agent: odg_core::acp::AcpAgentConfig,
+) -> Result<Vec<odg_core::acp::AcpAgentStatus>, String> {
+    let home = app.0.home.clone();
+    tokio::task::spawn_blocking(move || {
+        odg_core::acp::save_agent(&home, agent)?;
+        Ok(odg_core::acp::list_agents_status(&home))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn remove_acp_agent(app: State<'_, App>, id: String) -> Result<Vec<odg_core::acp::AcpAgentStatus>, String> {
+    let home = app.0.home.clone();
+    tokio::task::spawn_blocking(move || {
+        odg_core::acp::remove_agent(&home, &id)?;
+        Ok(odg_core::acp::list_agents_status(&home))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn test_acp_agent(
+    app: State<'_, App>,
+    agent: odg_core::acp::AcpAgentConfig,
+) -> Result<odg_core::acp::AgentCapabilities, String> {
+    let ws = app.0.chat_folder();
+    let _ = std::fs::create_dir_all(&ws);
+    odg_core::acp::test_agent_connection(&agent, &ws).await
+}

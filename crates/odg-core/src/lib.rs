@@ -3,6 +3,7 @@
 //! agent loop.
 //! Nothing here depends on the desktop shell.
 
+pub mod acp;
 pub mod agent;
 pub mod anthropic;
 pub mod antigravity;

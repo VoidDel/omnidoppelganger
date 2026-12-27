@@ -72,6 +72,7 @@ export interface ActiveSessionStageProps {
   onSaveLimit: (limit: number | "auto") => void;
   onOpenSession: (id: string) => void;
   onForkFrom: (turn?: number, text?: string) => void;
+  onOpenHandoff?: () => void;
   onExportSession: (id: string, title: string) => void;
   onDeleteSession: (id: string) => void;
   onRefreshSessions: () => void;
@@ -139,7 +140,10 @@ export function ActiveSessionStage(props: ActiveSessionStageProps) {
           onOpenParent={() => active.parent && props.onOpenSession(active.parent)}
           source={props.sessions.find((s) => s.id === active.fork?.session)}
           onOpenSource={() => active.fork && props.onOpenSession(active.fork.session)}
+          handoffSource={props.sessions.find((s) => s.id === active.handoff_from)}
+          onOpenHandoffSource={() => active.handoff_from && props.onOpenSession(active.handoff_from)}
           onFork={() => props.onForkFrom()}
+          onHandoff={props.onOpenHandoff}
           onExport={props.rows.length > 0 ? () => props.onExportSession(active.id, active.title) : undefined}
           replaying={!!replay}
           onReplay={() => props.setReplay(replay || props.stops.length === 0 ? null : { at: 0, playing: true, speed: 1 })}

@@ -14,8 +14,13 @@ export interface SessionHeaderProps {
   /** For a fork: the session it was forked from, when that is still there, and the way to it. */
   source?: SessionItem;
   onOpenSource: () => void;
+  /** For an explicit handoff: navigate back to the source session when still present. */
+  handoffSource?: SessionItem;
+  onOpenHandoffSource?: () => void;
   /** Start a fork of the whole conversation. */
   onFork: () => void;
+  /** Open the cross-session handoff modal. */
+  onHandoff?: () => void;
   /** Export the session log to a Markdown file. */
   onExport?: () => void;
   /** Whether the session is being replayed, and the way into and out of that. */
@@ -45,7 +50,10 @@ export function SessionHeader({
   onOpenParent,
   source,
   onOpenSource,
+  handoffSource,
+  onOpenHandoffSource,
   onFork,
+  onHandoff,
   onExport,
   replaying,
   onReplay,
@@ -147,6 +155,18 @@ export function SessionHeader({
               分叉
             </button>
           )}
+          {session.handoff_from && (
+            <button
+              type="button"
+              className="kin-link"
+              disabled={!handoffSource}
+              title={t("handoff.originBadge", { title: session.handoff_from_title || handoffSource?.title || session.handoff_from })}
+              onClick={onOpenHandoffSource}
+            >
+              <Icon name="arrow-90deg-left" size={11} />
+              {t("handoff.originBadge", { title: session.handoff_from_title || handoffSource?.title || session.handoff_from })}
+            </button>
+          )}
         </div>
       </div>
       <span className="spacer" data-tauri-drag-region />
@@ -166,6 +186,12 @@ export function SessionHeader({
             <button type="button" className="icon-button" title="分叉：另起一个分身，带着这里到现在的全部对话，从这里往别处走。只分对话，洞府里的文件是同一份" onClick={onFork}>
               <Icon name="signpost-split" size={16} />
               <span className="sr-only">分叉</span>
+            </button>
+          )}
+          {!session.parent && !session.remote && onHandoff && (
+            <button type="button" className="icon-button" title={t("handoff.buttonTitle")} onClick={onHandoff}>
+              <Icon name="box-arrow-up-right" size={15} />
+              <span className="sr-only">{t("handoff.buttonLabel")}</span>
             </button>
           )}
           {onExport && (

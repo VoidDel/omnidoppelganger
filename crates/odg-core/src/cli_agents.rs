@@ -52,7 +52,7 @@ pub(crate) const CLI_TOOL_IDLE_TIMEOUT_MULTIPLIER: u32 = 3;
 pub(crate) const MAX_CLI_LINE_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_STDERR_BYTES: usize = 512 * 1024;
 
-const ALL_PROVIDER_KEY_ENVS: &[&str] = &[
+pub(crate) const ALL_PROVIDER_KEY_ENVS: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN",

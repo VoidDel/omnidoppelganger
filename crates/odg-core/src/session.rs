@@ -38,9 +38,11 @@ use crate::sync_ext::MutexExt;
 /// adds `aside` to the header and the `aside/briefed` event, for side
 /// conversations. Format 21 adds the `external/session` event for external
 /// CLI agent backends (such as Antigravity `agy`). Format 22 adds `remote` on
-/// `session/created` for WSL, SSH-Remote, and container workspaces. A build
-/// from before a format refuses its sessions rather than misread them.
-pub const FORMAT_VERSION: u32 = 22;
+/// `session/created` for WSL, SSH-Remote, and container workspaces. Format 23
+/// adds `session/handoff` for explicit cross-session handoffs and optional
+/// `source` audit metadata on `approval/resolved`. A build from before a
+/// format refuses its sessions rather than misread them.
+pub const FORMAT_VERSION: u32 = 23;
 const FILE_NAME: &str = "session.v1.jsonl";
 
 #[derive(Debug, thiserror::Error)]
@@ -84,6 +86,12 @@ pub struct SessionSummary {
     /// Remote execution environment (`WSL`, `SSH`, or `Container`), when `workspace` is remote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<crate::remote::RemoteTarget>,
+    /// Source session id when this session was created via explicit handoff (`session/handoff`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_from: Option<String>,
+    /// Source session title captured at handoff time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_from_title: Option<String>,
     /// The mode of the last message, which a reopened session resumes.
     pub mode: Mode,
     pub created_at: String,
@@ -861,6 +869,28 @@ pub fn derive_messages(events: &[Envelope]) -> Vec<Value> {
                 current_turn_msg_start = messages.len();
             }
             Event::AsideBriefed { brief: told } => brief = Some(told),
+            Event::SessionHandoff {
+                from_title,
+                target_role,
+                summary,
+                included_files,
+                diff_stat,
+                ..
+            } => {
+                let mut block = format!("[Session handoff from \"{from_title}\"");
+                if let Some(role) = target_role.as_deref().filter(|r| !r.trim().is_empty()) {
+                    block.push_str(&format!(" | target role: {role}"));
+                }
+                block.push_str("]\n");
+                block.push_str(summary.trim());
+                if !included_files.is_empty() {
+                    block.push_str(&format!("\n\nRelevant files: {}", included_files.join(", ")));
+                }
+                if let Some(stat) = diff_stat.as_deref().filter(|s| !s.trim().is_empty()) {
+                    block.push_str(&format!("\n\nUncommitted git diff summary:\n{stat}"));
+                }
+                pending.push(text(&block));
+            }
             Event::UserMessage {
                 text: said,
                 mode,
@@ -1773,6 +1803,80 @@ pub fn matches(events: &[Envelope], query: &str) -> bool {
 
 /// Fold a log into its list entry. The title is the name the user gave the
 /// session, or else its first message cut to 40 characters.
+/// Summarize a session's recent goals, assistant conclusions, and touched files
+/// for an explicit cross-session handoff (`Event::SessionHandoff`).
+pub fn build_handoff_summary(events: &[Envelope], note: Option<&str>) -> (String, Vec<String>) {
+    let mut user_goals: Vec<String> = Vec::new();
+    let mut assistant_notes: Vec<String> = Vec::new();
+    let mut touched_files: Vec<String> = Vec::new();
+    let mut seen_files: HashSet<String> = HashSet::new();
+
+    for env in events {
+        match &env.event {
+            Event::UserMessage { text, .. } if !text.trim().is_empty() => {
+                let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let clipped: String = compact.chars().take(240).collect();
+                user_goals.push(clipped);
+            }
+            Event::AssistantMessage { content, .. } => {
+                for block in content {
+                    if block.get("type").and_then(|v| v.as_str()) == Some("text")
+                        && let Some(t) = block.get("text").and_then(|v| v.as_str())
+                        && !t.trim().is_empty()
+                    {
+                        let compact = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let clipped: String = compact.chars().take(360).collect();
+                        assistant_notes.push(clipped);
+                    }
+                }
+            }
+            Event::ToolResult { meta, .. } => {
+                for key in ["path", "to"] {
+                    if let Some(p) = meta.get(key).and_then(|v| v.as_str())
+                        && !p.is_empty()
+                        && seen_files.insert(p.to_string())
+                    {
+                        touched_files.push(p.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut sections = Vec::new();
+    if let Some(extra) = note.map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(format!("Handoff instructions:\n{extra}"));
+    }
+    if !user_goals.is_empty() {
+        let tail: Vec<String> = user_goals
+            .iter()
+            .rev()
+            .take(3)
+            .rev()
+            .map(|g| format!("- {g}"))
+            .collect();
+        sections.push(format!("Recent requests:\n{}", tail.join("\n")));
+    }
+    if !assistant_notes.is_empty() {
+        let tail: Vec<String> = assistant_notes
+            .iter()
+            .rev()
+            .take(2)
+            .rev()
+            .map(|a| format!("- {a}"))
+            .collect();
+        sections.push(format!("Latest progress:\n{}", tail.join("\n")));
+    }
+    let summary = if sections.is_empty() {
+        "Continue from the current workspace state.".to_string()
+    } else {
+        sections.join("\n\n")
+    };
+    touched_files.truncate(30);
+    (summary, touched_files)
+}
+
 pub fn summarize(events: &[Envelope]) -> SessionSummary {
     let Some((first_ts, id, workspace)) = events.first().and_then(|first| match &first.event {
         Event::SessionCreated { id, workspace, .. } => Some((first.ts.clone(), id.clone(), workspace.clone())),
@@ -1791,6 +1895,8 @@ pub fn summarize(events: &[Envelope]) -> SessionSummary {
             fork: None,
             aside: None,
             remote: None,
+            handoff_from: None,
+            handoff_from_title: None,
             mode: Mode::default(),
             created_at: String::new(),
             updated_at: String::new(),
@@ -1855,6 +1961,14 @@ pub fn summarize(events: &[Envelope]) -> SessionSummary {
             _ => None,
         })
         .unwrap_or_default();
+    let handoff_origin = events.iter().find_map(|envelope| match &envelope.event {
+        Event::SessionHandoff {
+            from_session_id,
+            from_title,
+            ..
+        } => Some((from_session_id.clone(), from_title.clone())),
+        _ => None,
+    });
     SessionSummary {
         id,
         title,
@@ -1868,6 +1982,8 @@ pub fn summarize(events: &[Envelope]) -> SessionSummary {
         fork: forked_from(events).cloned(),
         aside: aside(events).map(str::to_string),
         remote: remote(events).cloned(),
+        handoff_from: handoff_origin.as_ref().map(|(s, _)| s.clone()),
+        handoff_from_title: handoff_origin.map(|(_, t)| t),
         mode,
         created_at: first_ts.clone(),
         // A fork is new when it is made, though the last event copied into it is as old as it was.
@@ -2662,6 +2778,7 @@ Read a; it holds x."
                 tool_use_id: "none".into(),
                 decision: Decision::Deny,
                 timed_out: false,
+                source: None,
             })
             .unwrap();
 
@@ -3425,6 +3542,28 @@ Read a; it holds x."
                     current_turn_msg_start = messages.len();
                 }
                 Event::AsideBriefed { brief: told } => brief = Some(told),
+                Event::SessionHandoff {
+                    from_title,
+                    target_role,
+                    summary,
+                    included_files,
+                    diff_stat,
+                    ..
+                } => {
+                    let mut block = format!("[Session handoff from \"{from_title}\"");
+                    if let Some(role) = target_role.as_deref().filter(|r| !r.trim().is_empty()) {
+                        block.push_str(&format!(" | target role: {role}"));
+                    }
+                    block.push_str("]\n");
+                    block.push_str(summary.trim());
+                    if !included_files.is_empty() {
+                        block.push_str(&format!("\n\nRelevant files: {}", included_files.join(", ")));
+                    }
+                    if let Some(stat) = diff_stat.as_deref().filter(|s| !s.trim().is_empty()) {
+                        block.push_str(&format!("\n\nUncommitted git diff summary:\n{stat}"));
+                    }
+                    pending.push(text(&block));
+                }
                 Event::UserMessage {
                     text: said,
                     mode,

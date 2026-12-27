@@ -37,6 +37,8 @@ pub enum Protocol {
     Chat(Flavor),
     /// Local coding-agent CLI (`agy`, `codex`, `claude`, `cursor-agent`, `grok`) running headless JSON streaming.
     Cli(CliKind),
+    /// Universal Agent Client Protocol (ACP) stdio JSON-RPC 2.0 coding agent (`acp:<id>`).
+    Acp,
 }
 
 /// Which Chat Completions dialect a provider speaks. They differ in the
@@ -555,10 +557,12 @@ pub fn vision(provider: &str, model: &str) -> Option<bool> {
     {
         return vision(provider, &resolved);
     }
-    if matches!(
-        self::provider(provider).map(|known| known.protocol),
-        Some(Protocol::Cli(_))
-    ) {
+    if crate::acp::is_acp_provider(provider)
+        || matches!(
+            self::provider(provider).map(|known| known.protocol),
+            Some(Protocol::Cli(_))
+        )
+    {
         return Some(true);
     }
     match (kind_id(provider), model) {
@@ -580,6 +584,14 @@ pub fn vision(provider: &str, model: &str) -> Option<bool> {
 /// own headers, Gemini returns `{"models": [{"name": "models/...", ...}]}`,
 /// and some say how large each model's context window is.
 pub async fn list_models(provider_id: &str, base_url: &str, key: Option<&str>) -> Result<Vec<Listed>, String> {
+    if crate::acp::is_acp_provider(provider_id) {
+        return Ok(vec![Listed {
+            id: "default".to_string(),
+            name: "ACP Agent Default".to_string(),
+            context_window: None,
+            free: false,
+        }]);
+    }
     let known = provider(provider_id).ok_or_else(|| format!("there is no provider `{provider_id}`"))?;
     if let Protocol::Cli(kind) = known.protocol {
         return kind.list_models(known.models).await;
@@ -611,7 +623,7 @@ pub async fn list_models(provider_id: &str, base_url: &str, key: Option<&str>) -
             crate::kimi::apply_kimi_headers(http.get(format!("{base}/models")).bearer_auth(key), &dev_id)
         }
         Protocol::Responses | Protocol::Chat(_) => http.get(format!("{base}/models")).bearer_auth(key),
-        Protocol::Cli(_) => unreachable!("handled above"),
+        Protocol::Cli(_) | Protocol::Acp => unreachable!("handled above"),
     };
     let response = request
         .send()
@@ -715,7 +727,7 @@ pub fn tokens(provider_id: &str, usage: &Value) -> Option<Tokens> {
                 .max(count(&usage["cache_creation_input_tokens"])),
             output: count(&usage["completion_tokens"]),
         },
-        Protocol::Cli(_) => {
+        Protocol::Cli(_) | Protocol::Acp => {
             let cached = count(&usage["cache_read_tokens"])
                 .max(count(&usage["cache_read_input_tokens"]))
                 .max(count(&usage["cached_input_tokens"]));
@@ -820,6 +832,9 @@ impl Llm for Router {
                 "{} runs through its local CLI backend",
                 kind.display_name()
             ))),
+            Protocol::Acp => Err(LlmError::Protocol(
+                "ACP agents run through the stdio ACP backend".to_string(),
+            )),
         }
     }
 }
@@ -849,7 +864,7 @@ pub fn effort_for(protocol: Protocol, effort: &str) -> Option<&'static str> {
         Protocol::Chat(Flavor::DeepSeek) => Some(level(["low", "high", "high", "high", "max"])),
         // Kimi K3 and GLM-5.3 take low/high/max.
         Protocol::Chat(Flavor::Kimi | Flavor::Glm) => Some(level(["low", "high", "high", "max", "max"])),
-        Protocol::Chat(Flavor::Generic) | Protocol::Cli(CliKind::OpenCode) => None,
+        Protocol::Chat(Flavor::Generic) | Protocol::Cli(CliKind::OpenCode) | Protocol::Acp => None,
     }
 }
 

@@ -10,6 +10,7 @@ import { formatResetIn, quotaWindowLabel, useAntigravityQuota, useKimiQuota } fr
 import { CLI_INFO, cliOf, enabledProviders, setUp } from "../lib/providers";
 import type { DaemonStatus, KeyStatus, KimiOAuthStart, KimiRegion, MemorySnapshot, Provider, RawListedModel, Settings, SettingsView, UpdateStatus } from "../lib/types";
 import { Combo } from "./Combo";
+import { AcpSettingsSection } from "./AcpSettingsSection";
 import { ConfirmBubble } from "./ConfirmBubble";
 import { lazyWithRetry } from "./Guard";
 import { Info } from "./Hint";
@@ -1562,6 +1563,8 @@ export function SettingsPage({
             </p>
           )}
         </section>
+
+        <AcpSettingsSection onChanged={onRefresh} />
 
           </>
         )}

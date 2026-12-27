@@ -559,4 +559,19 @@ export const zhPlain: Messages = {
   "board.land": "合并回主分支",
   "board.pendingApproval": "待审批：{detail}",
   "slash.board.hint": "打开全局会话看板：一屏总览待审批、运行中与独立工作树会话",
+
+  // ACP Universal Agent Registry (WS-1)
+  "acp.lead": "通过标准 ACP JSON-RPC 协议接入任意兼容的外部编码 Agent，并由应用审批卡片统一管理敏感操作权限。",
+
+  // Multi-pane Studio & Explicit Cross-Session Handoff (WS-3b)
+  "handoff.buttonTitle": "交接会话：将当前进展与改动摘要交接给新的专门会话（如只读审查）",
+  "handoff.title": "交接给新会话",
+  "handoff.presetContinue": "切换模型继续攻坚",
+  "handoff.providerLabel": "目标供应商",
+  "handoff.modelLabel": "目标模型",
+  "handoff.readOnlyCheck": "以只读计划模式启动",
+  "handoff.worktreeCheck": "为新会话创建独立 Git 工作树",
+  "handoff.notePlaceholder": "说明希望新会话重点核查或推进的任务…",
+  "handoff.doneNote": "已将当前进展交接给新会话。",
+  "slash.handoff.hint": "将当前会话的进展与改动摘要交接给新的专门会话（如只读审查）",
 };

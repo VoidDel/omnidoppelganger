@@ -591,6 +591,9 @@ export interface SessionItem {
   aside: string | null;
   /** Remote execution target (WSL, SSH-Remote, Docker/Podman container) when the session runs off-host. */
   remote?: RemoteTarget | null;
+  /** Source session id when created via explicit cross-session handoff (`WS-3b`). */
+  handoff_from?: string | null;
+  handoff_from_title?: string | null;
   workspace: string;
   /** Id of the model provider the session runs on now, and the model. */
   provider: string;
@@ -778,7 +781,7 @@ export type CliBackend = "antigravity" | "codex" | "claude_code" | "cursor" | "g
 export interface ProviderKind {
   id: string;
   name: string;
-  protocol: "anthropic" | "gemini" | "responses" | { chat: string } | { cli: CliBackend };
+  protocol: "anthropic" | "gemini" | "responses" | "acp" | { chat: string } | { cli: CliBackend };
   base_url: string;
   other_urls: [string, string][];
   key_env: string | null;
@@ -792,11 +795,45 @@ export interface Provider {
   kind: string;
   /** The name the user gave it, or its kind's. */
   name: string;
-  protocol: "anthropic" | "gemini" | "responses" | { chat: string } | { cli: CliBackend };
+  protocol: "anthropic" | "gemini" | "responses" | "acp" | { chat: string } | { cli: CliBackend };
   base_url: string;
   other_urls: [string, string][];
   key_env: string | null;
   models: [string, string][];
+}
+
+export interface AcpAgentConfig {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  enabled: boolean;
+  description: string;
+}
+
+export interface AcpAgentStatus extends AcpAgentConfig {
+  installed: boolean;
+  resolved_path?: string | null;
+  builtin: boolean;
+}
+
+export interface AcpAgentCapabilities {
+  loadSession?: boolean;
+  agentInfo?: { name: string; version?: string | null } | null;
+  protocolVersion?: unknown;
+}
+
+export interface HandoffOptions {
+  target_provider?: string | null;
+  target_model?: string | null;
+  target_mode?: Mode | null;
+  target_role?: string | null;
+  read_only?: boolean;
+  new_worktree?: boolean;
+  include_git_diff?: boolean;
+  note?: string | null;
+  title?: string | null;
 }
 
 export interface SettingsView {

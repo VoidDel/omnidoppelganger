@@ -33,6 +33,9 @@ const RemoteModal = lazyWithRetry(() =>
 const SshAuthModal = lazyWithRetry(() =>
   import("./components/SshAuthModal").then((m) => ({ default: m.SshAuthModal })),
 );
+const HandoffModal = lazyWithRetry(() =>
+  import("./components/HandoffModal").then((m) => ({ default: m.HandoffModal })),
+);
 
 export default function App() {
   const ctl = useSessionController();
@@ -40,6 +43,8 @@ export default function App() {
   const [jumping, setJumping] = useState<"all" | "files" | null>(null);
   const [remoteModalOpen, setRemoteModalOpen] = useState(false);
   const openRemoteModal = useCallback(() => setRemoteModalOpen(true), []);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const openHandoffModal = useCallback(() => setHandoffOpen(true), []);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("model");
   const locale = resolveLocale(state.settings?.settings.locale);
   useTheme(
@@ -261,6 +266,7 @@ export default function App() {
     summonAside,
     summonTerminal,
     summonBoard,
+    openHandoff: openHandoffModal,
     forkFrom: ctl.forkFrom,
     exportSession: ctl.exportSession,
     send: ctl.send,
@@ -437,6 +443,7 @@ export default function App() {
                 onSaveLimit={(limit) => saveLimit(limit, refresh)}
                 onOpenSession={ctl.open}
                 onForkFrom={ctl.forkFrom}
+                onOpenHandoff={openHandoffModal}
                 onExportSession={ctl.exportSession}
                 onDeleteSession={ctl.dispatchDeleted}
                 onRefreshSessions={refresh}
@@ -505,6 +512,23 @@ export default function App() {
                   ctl.open(sid);
                 }}
                 onClose={() => setRemoteModalOpen(false)}
+              />
+            </Suspense>
+          </Guard>
+        )}
+        {handoffOpen && active && (
+          <Guard name={formatMessage(locale, "handoff.title")} resetKey={active.id} onDismiss={() => setHandoffOpen(false)}>
+            <Suspense fallback={null}>
+              <HandoffModal
+                session={active}
+                providers={providers}
+                onHandedOff={(view) => {
+                  refresh();
+                  ctl.open(view.id);
+                  dispatch({ type: "note", note: formatMessage(locale, "handoff.doneNote") });
+                }}
+                onClose={() => setHandoffOpen(false)}
+                onError={fail}
               />
             </Suspense>
           </Guard>

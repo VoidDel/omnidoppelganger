@@ -15,8 +15,12 @@ export function cliOf(provider?: { protocol?: Provider["protocol"] } | null): Cl
   return proto && typeof proto === "object" && "cli" in proto ? proto.cli : null;
 }
 
+export function isAcpProvider(provider?: { protocol?: Provider["protocol"] } | null): boolean {
+  return provider?.protocol === "acp";
+}
+
 /**
- * Whether a provider has credentials ready (or needs none, such as local Ollama, Magpie, or custom endpoints).
+ * Whether a provider has credentials ready (or needs none, such as local Ollama, Magpie, ACP, or custom endpoints).
  * Shared by both the main session composer and the side conversation (旁聊) composer.
  */
 export function isProviderKeyed(
@@ -30,7 +34,8 @@ export function isProviderKeyed(
     kind.startsWith("custom") ||
     kind === "magpie" ||
     kind === "cpa" ||
-    kind === "ollama"
+    kind === "ollama" ||
+    kind === "acp"
   );
 }
 
@@ -42,6 +47,7 @@ export function isProviderKeyed(
 export function isSetUp(view: SettingsView, provider: Provider): boolean {
   const { settings } = view;
   return (
+    provider.protocol === "acp" ||
     (view.keys[provider.id]?.source ?? "none") !== "none" ||
     !!settings.base_urls[provider.id] ||
     provider.id !== provider.kind ||
