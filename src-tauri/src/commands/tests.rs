@@ -1990,7 +1990,16 @@ async fn git_hunk_op_core_stages_unstages_and_board_lists_worktree_sessions() {
         );
     };
     run_git(&["add", "multi.txt"]);
-    run_git(&["commit", "-q", "-m", "add multi"]);
+    run_git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@localhost",
+        "commit",
+        "-q",
+        "-m",
+        "add multi",
+    ]);
 
     lines[1] = "row-2-a".into();
     lines[20] = "row-21-b".into();

@@ -11,6 +11,7 @@ unmaintained = "workspace"
 yanked = "warn"
 ignore = [
   { id = "RUSTSEC-2026-0543", reason = "chrono is required by calamine and odg-core timestamp formatting; unmaintained notice only, no security vulnerability" },
+  { id = "RUSTSEC-2026-0724", reason = "zbus ^5 is pinned by upstream tauri-plugin-opener, tauri-plugin-single-instance, secret-service, and zbus-secret-service-keyring-store; OmniDoppelganger does not expose a privileged system D-Bus service" },
 ]
 
 [licenses]

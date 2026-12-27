@@ -832,6 +832,10 @@ try {
   // The window's WebView2 processes are its children: take the whole tree.
   spawnSync("taskkill", ["/PID", String(app.pid), "/T", "/F"], { stdio: "ignore" });
   await mock.close();
-  rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  try {
+    rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch (cleanupErr) {
+    console.warn(`  ↳ Non-fatal E2E scratch cleanup warning: ${cleanupErr.message}`);
+  }
 }
 process.exit(failed ? 1 : 0);
