@@ -432,9 +432,15 @@ fn invoke_handler_registers_all_102_frontend_api_commands() {
 
     assert_eq!(
         frontend_cmds.len(),
-        165,
-        "expected 165 invoke commands in api.ts, got: {frontend_cmds:?}"
+        171,
+        "expected 171 invoke commands in api.ts, got: {frontend_cmds:?}"
     );
+    assert!(frontend_cmds.contains("list_channels"));
+    assert!(frontend_cmds.contains("save_channel"));
+    assert!(frontend_cmds.contains("remove_channel"));
+    assert!(frontend_cmds.contains("save_channel_secret"));
+    assert!(frontend_cmds.contains("delete_channel_secret"));
+    assert!(frontend_cmds.contains("test_channel"));
     assert!(frontend_cmds.contains("git_stage_hunk"));
     assert!(frontend_cmds.contains("git_unstage_hunk"));
     assert!(frontend_cmds.contains("git_discard_hunk"));
@@ -2146,4 +2152,118 @@ async fn workflow_core_runs_multi_stage_pipeline_with_gate_and_fresh_review_sess
         finished.state.outcome,
         Some(odg_core::events::WorkflowOutcome::Completed)
     );
+}
+
+#[tokio::test]
+async fn channels_core_enforces_secret_isolation_and_desktop_vs_remote_approval_race() {
+    let (_tmp, ws, llm, core, _rx) = setup_core();
+
+    // 1. Save channel + secret, verify channels.json contains zero secret plaintext.
+    let list = crate::commands::channels::save_channel_core(
+        &core,
+        odg_core::channels::ChannelConfig {
+            id: "tg-main".into(),
+            name: "Main Telegram".into(),
+            kind: odg_core::channels::ChannelKind::Telegram,
+            enabled: true,
+            interactive_approval: true,
+            allowed_senders: vec!["user-42".into()],
+            chat_id: Some("1001".into()),
+            endpoint_url: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(!list[0].has_secret);
+
+    let list = crate::commands::channels::save_channel_secret_core(&core, "tg-main", "bot-token-super-secret").unwrap();
+    assert!(list[0].has_secret);
+    let raw_cfg = std::fs::read_to_string(core.home.join("channels.json")).unwrap();
+    assert!(!raw_cfg.contains("bot-token-super-secret"));
+
+    // 2. CHN-04 Race Case A: Desktop resolves first -> remote approval returns ERR_CHANNEL_ALREADY_RESOLVED.
+    let session = core.start(ws.clone(), false, None).unwrap();
+    session.set_mode(Mode::Manual).unwrap();
+    llm.push_tool("tu-race-1", "run_command", json!({ "command": "echo hi" }));
+    llm.push_text("Done race 1.");
+    session.send("run echo".into());
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if session.pending_approval_ids().iter().any(|id| id == "tu-race-1") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let code1 = core.approval_tokens.issue(
+        session.id(),
+        "tu-race-1",
+        "run_command",
+        "command",
+        Duration::from_secs(60),
+    );
+    assert!(session.resolve_approval("tu-race-1", odg_core::events::Decision::AllowOnce));
+    let remote_err = crate::commands::channels::handle_remote_channel_action_core(
+        &core,
+        "tg-main",
+        "user-42",
+        &format!("/approve {code1}"),
+    )
+    .await
+    .unwrap_err();
+    assert!(remote_err.contains("ERR_CHANNEL_ALREADY_RESOLVED"), "{remote_err}");
+    tokio::time::timeout(Duration::from_secs(10), session.wait_idle())
+        .await
+        .unwrap();
+
+    // 3. CHN-04 Race Case B: Remote IM resolves pending approval -> Event::ApprovalResolved records channel source.
+    llm.push_tool("tu-race-2", "run_command", json!({ "command": "echo remote" }));
+    llm.push_text("Done race 2.");
+    session.send("run remote echo".into());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if session.pending_approval_ids().iter().any(|id| id == "tu-race-2") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let code2 = core.approval_tokens.issue(
+        session.id(),
+        "tu-race-2",
+        "run_command",
+        "command",
+        Duration::from_secs(60),
+    );
+    let ok_msg = crate::commands::channels::handle_remote_channel_action_core(
+        &core,
+        "tg-main",
+        "user-42",
+        &format!("/approve {code2}"),
+    )
+    .await
+    .unwrap();
+    assert!(ok_msg.contains("Approved"));
+    tokio::time::timeout(Duration::from_secs(10), session.wait_idle())
+        .await
+        .unwrap();
+    assert!(session.snapshot().iter().any(|e| matches!(
+        &e.event,
+        Event::ApprovalResolved {
+            tool_use_id,
+            source: Some(src),
+            ..
+        } if tool_use_id == "tu-race-2" && src == "channel:tg-main"
+    )));
+
+    // 4. Removing channel also removes its stored secret cleanly.
+    let after_rm = crate::commands::channels::remove_channel_core(&core, "tg-main").unwrap();
+    assert!(after_rm.is_empty());
+    assert!(core.settings.named_secret("channel:tg-main").is_none());
 }

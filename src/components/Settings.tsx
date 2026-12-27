@@ -11,6 +11,7 @@ import { CLI_INFO, cliOf, enabledProviders, setUp } from "../lib/providers";
 import type { DaemonStatus, KeyStatus, KimiOAuthStart, KimiRegion, MemorySnapshot, Provider, RawListedModel, Settings, SettingsView, UpdateStatus } from "../lib/types";
 import { Combo } from "./Combo";
 import { AcpSettingsSection } from "./AcpSettingsSection";
+import { ChannelsSettingsSection } from "./ChannelsSettingsSection";
 import { ConfirmBubble } from "./ConfirmBubble";
 import { lazyWithRetry } from "./Guard";
 import { Info } from "./Hint";
@@ -1815,10 +1816,13 @@ export function SettingsPage({
           </>
         )}
         {tab === "general" && (
-          <BackgroundDaemonSection
-            closeToTray={settings.close_to_tray !== false}
-            onToggleCloseToTray={(close_to_tray) => savePatch({ close_to_tray })}
-          />
+          <>
+            <BackgroundDaemonSection
+              closeToTray={settings.close_to_tray !== false}
+              onToggleCloseToTray={(close_to_tray) => savePatch({ close_to_tray })}
+            />
+            <ChannelsSettingsSection />
+          </>
         )}
         {tab === "look" && (
           <>

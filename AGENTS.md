@@ -24,9 +24,9 @@ OmniDoppelganger 是一个本地优先（local-first）的编码 Agent 桌面应
 
 | 路径 | 职责与边界 |
 |---|---|
-| `crates/odg-core/` | 纯核心引擎，**严禁依赖 Tauri**。包含追加式会话日志（`session.rs`、`events.rs`）、Agent 循环（`agent.rs`、`agent/`）、协议流式客户端、CLI 驱动（`cli_agents.rs`、`cli_agents/`）、工具集（`tools.rs`、`tools/`）、审批与命令安全（`policy.rs`、`safety.rs`、`sandbox.rs`、`grants.rs`）、Plugins/LSP/MCP/Skills/Memory/Documents/Worktree/Daemon，以及内置 16 部秘籍（`crates/odg-core/skills/`，含 `plugin-authoring` 灵宝开发规范） |
+| `crates/odg-core/` | 纯核心引擎，**严禁依赖 Tauri**。包含追加式会话日志（`session.rs`、`events.rs`）、Agent 循环（`agent.rs`、`agent/`）、协议流式客户端、CLI 驱动（`cli_agents.rs`、`cli_agents/`）与通用 ACP 驱动（`acp/`）、Git 引擎与 Hunk/行级补丁（`git/`）、声明式工作流引擎（`workflows/`）、离席 IM/Webhook 传讯桥（`channels/`）、回环预览审查代理（`preview_proxy.rs`）、工具集（`tools.rs`、`tools/`）、审批与命令安全（`policy.rs`、`safety.rs`、`sandbox.rs`、`grants.rs`）、Plugins/LSP/MCP/Skills/Memory/Documents/Worktree/Daemon，以及内置 16 部秘籍（`crates/odg-core/skills/`，含 `plugin-authoring` 灵宝开发规范） |
 | `crates/odg-cli/` | 命令行入口 `odg`（含 `odg daemon`），与桌面端共享 `$ODG_HOME` 状态和核心循环 |
-| `src-tauri/` | Tauri v2 桌面壳：`AppCore`（`state.rs`）刻意与 `tauri::State`/窗口解耦以支持无头单测；`commands/` 按域拆分为 `sessions`、`workbench`、`git`、`runtime_lsp`、`settings_ext` 并统一注册于 `commands/mod.rs`；另含 `pty.rs`、`watcher.rs`、`notify.rs`、`tray.rs`、`window_state.rs` |
+| `src-tauri/` | Tauri v2 桌面壳：`AppCore`（`state.rs`）刻意与 `tauri::State`/窗口解耦以支持无头单测；`commands/` 按域拆分为 `sessions`、`workbench`、`workflows`、`channels`、`git`、`remote`、`runtime_lsp`、`settings_ext` 并统一注册于 `commands/mod.rs`；另含 `pty.rs`、`watcher.rs`、`notify.rs`、`tray.rs`、`window_state.rs` |
 | `src/` | React 19 + TS 前端：`lib/fold.ts` 从事件日志纯函数折叠出对话视图，`lib/streamStore.ts` 承接高频流式块，`lib/api.ts` 与 `lib/types.ts` 对接 Tauri IPC，`hooks/` 封装会话/斜杠命令/工作台状态，`i18n/` 三套词典，`styles/` 设计令牌与样式 |
 | `e2e/` | Windows 专用 WebView2 CDP 实窗端到端测试（`run.mjs` + `mock-llm.mjs` + `mcp-server.mjs`），在临时隔离目录运行 |
 | `scripts/` | CI 门禁与发版脚本：`check-version.mjs`、`check-docs.mjs`、`bump-version.mjs` |
@@ -71,7 +71,7 @@ pnpm run eval                                          # 确定性 Agent 场景�
 ## 4. 核心架构铁律与编码约定
 
 1. **追加式事件日志是唯一事实来源**：
-   - 每个会话只追加写入 `session.v1.jsonl`（历史绝不原地修改）。当前 `FORMAT_VERSION = 22`（`crates/odg-core/src/session.rs`）。
+   - 每个会话只追加写入 `session.v1.jsonl`（历史绝不原地修改）。当前 `FORMAT_VERSION = 24`（`crates/odg-core/src/session.rs`）。
    - 发给模型的上下文（`session.rs::derive_messages`）和前端界面（`src/lib/fold.ts`）必须纯粹从事件序列推导。任何模型可见的新输入都要先定义对应的 `Event`。
    - 对日志格式做不向后兼容的新增/调整时，必须递增 `FORMAT_VERSION` 并更新头部注释；旧版本构建会拒绝读取更高版本日志（`FutureFormat`）。
 2. **绝不留下悬空的 `tool_use`**：

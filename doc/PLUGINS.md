@@ -22,6 +22,8 @@ OmniDoppelganger 的**灵宝（Plugins）**是一套兼容 Antigravity `plugin.j
 │   └── AGENTS.md              # 可选：领域规矩（*.md，AGENTS.md 排在最前，单文件 <= 16,000 字符）
 ├── agents/
 │   └── <agent-name>.md        # 可选：专属子分身或主分身角色（单文件 <= 24,000 字符）
+├── workflows/
+│   └── <workflow-id>.json     # 可选：声明式多阶段工作流模板（受项目信任与非 Bypass 约束）
 └── prompts/
     └── <command-name>.md      # 可选：参数化 /<command-name> 斜杠提示词模板
 ```
@@ -93,6 +95,10 @@ tools: [read_file, search, find_files, batch_inspect, mcp:sec-scanner]
 ### 2.6 `prompts/<command-name>.md`
 
 自动注册为 `/<command-name>` 斜杠模板，正文支持 `$ARGUMENTS` 与 `$1`..`$9` 位置参数展开。
+
+### 2.7 `workflows/<workflow-id>.json`
+
+声明式多阶段工作流模板（与 `~/.odg/workflows/*.json` 和已授信项目的 `.odg/workflows/*.json` 共享同一 Schema），可通过 `/workflow` 启动，支持每阶段独立配置权限模式（严格禁止 `bypass`）、模型/角色、人类门控（`human_gate`）以及独立干净审查会话（`fresh_session: true`）。安装灵宝前的预览弹窗会明确列出包内附带的 `workflows` 模板清单。
 
 ---
 

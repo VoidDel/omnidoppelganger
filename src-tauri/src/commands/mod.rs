@@ -1,5 +1,6 @@
 //! Unified registry of all desktop Tauri IPC command handlers (`P2-2`).
 
+pub mod channels;
 pub mod git;
 pub mod remote;
 pub mod runtime_lsp;
@@ -66,6 +67,13 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         workflows::list_workflows,
         workflows::start_workflow,
         workflows::advance_workflow_gate,
+        // IM notification & remote approval channels (WS-6)
+        channels::list_channels,
+        channels::save_channel,
+        channels::remove_channel,
+        channels::save_channel_secret,
+        channels::delete_channel_secret,
+        channels::test_channel,
         // Git workbench
         git::git_status,
         git::git_diff,

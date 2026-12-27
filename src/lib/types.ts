@@ -904,6 +904,23 @@ export interface WorkflowAdvanceResult {
   spawned_session_id?: string | null;
 }
 
+export type ChannelKind = "telegram" | "feishu" | "webhook";
+
+export interface ChannelConfig {
+  id: string;
+  name: string;
+  kind: ChannelKind;
+  enabled: boolean;
+  interactive_approval: boolean;
+  allowed_senders: string[];
+  chat_id?: string | null;
+  endpoint_url?: string | null;
+}
+
+export interface ChannelStatusView extends ChannelConfig {
+  has_secret: boolean;
+}
+
 export interface SettingsView {
   settings: Settings;
   keys: Record<string, KeyStatus>;

@@ -1117,6 +1117,96 @@ impl SettingsStore {
         self.write_credentials(credentials)
     }
 
+    /// Read a generic named secret (such as `channel:<id>`) from the OS vault or `credentials.json`.
+    pub fn named_secret(&self, key_name: &str) -> Option<String> {
+        let name = key_name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let usable = |val: String| Some(val.trim().to_string()).filter(|v| !v.is_empty());
+        self.vaulted_key(name).and_then(usable).or_else(|| {
+            self.credentials()
+                .get(name)?
+                .as_str()
+                .map(str::to_string)
+                .and_then(usable)
+        })
+    }
+
+    /// Store a generic named secret in the OS vault bundle (or private `credentials.json` fallback).
+    pub fn save_named_secret(&self, key_name: &str, secret: &str) -> std::io::Result<()> {
+        let name = key_name.trim();
+        let secret = secret.trim();
+        if name.is_empty() || secret.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "secret name and value must not be empty",
+            ));
+        }
+        let mut credentials = self.credentials();
+        if let Some(vault) = &self.vault {
+            let mut cache = self.vault_cache.lock_unpoisoned();
+            let current = match &*cache {
+                VaultCache::Loaded(map) => Ok(map.clone()),
+                VaultCache::Unloaded | VaultCache::Unavailable => vault
+                    .get(BUNDLE_KEY)
+                    .map(|raw| raw.as_deref().map(Self::parse_bundle).unwrap_or_default()),
+            };
+            if let Ok(mut map) = current {
+                map.insert(name.to_string(), secret.to_string());
+                if let Ok(encoded) = serde_json::to_string(&map)
+                    && vault.set(BUNDLE_KEY, &encoded).is_ok()
+                {
+                    *cache = VaultCache::Loaded(map);
+                    drop(cache);
+                    return if credentials.remove(name).is_some() {
+                        self.write_credentials(credentials)
+                    } else {
+                        Ok(())
+                    };
+                }
+            }
+            *cache = VaultCache::Unavailable;
+        }
+        credentials.insert(name.to_string(), Value::String(secret.to_string()));
+        self.write_credentials(credentials)
+    }
+
+    /// Delete a generic named secret from both the OS vault and `credentials.json`.
+    pub fn delete_named_secret(&self, key_name: &str) -> std::io::Result<()> {
+        let name = key_name.trim();
+        if name.is_empty() {
+            return Ok(());
+        }
+        if let Some(vault) = &self.vault {
+            let mut cache = self.vault_cache.lock_unpoisoned();
+            let mut map = match &*cache {
+                VaultCache::Loaded(map) => map.clone(),
+                VaultCache::Unloaded | VaultCache::Unavailable => vault
+                    .get(BUNDLE_KEY)
+                    .map_err(std::io::Error::other)?
+                    .as_deref()
+                    .map(Self::parse_bundle)
+                    .unwrap_or_default(),
+            };
+            if map.remove(name).is_some() {
+                if map.is_empty() {
+                    vault.delete(BUNDLE_KEY).map_err(std::io::Error::other)?;
+                } else {
+                    let encoded = serde_json::to_string(&map).map_err(std::io::Error::other)?;
+                    vault.set(BUNDLE_KEY, &encoded).map_err(std::io::Error::other)?;
+                }
+            }
+            *cache = VaultCache::Loaded(map);
+            drop(cache);
+        }
+        let mut credentials = self.credentials();
+        if credentials.remove(name).is_none() {
+            return Ok(());
+        }
+        self.write_credentials(credentials)
+    }
+
     /// Write the key file, or remove it once it holds nothing.
     fn write_credentials(&self, credentials: Map<String, Value>) -> std::io::Result<()> {
         if credentials.is_empty() {

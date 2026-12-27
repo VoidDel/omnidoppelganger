@@ -988,6 +988,30 @@ export const zhCN = {
   "workflow.empty": "暂无可用工作流模板。",
   "slash.workflow.label": "流程",
   "slash.workflow.hint": "按声明式多阶段工作流模板运行（规划 → 编码 → 独立审查）",
+
+  // IM Notification & Remote Approval Channels (WS-6)
+  "channels.heading": "离席传讯通道（IM / Webhook）",
+  "channels.lead": "将任务完成、异常与请示摘要推送至 Telegram、飞书或签名 Webhook；凭据仅存入系统密钥库，不落盘明文配置文件。",
+  "channels.addBtn": "新增通道",
+  "channels.empty": "尚未配置任何传讯通道。默认零网络请求，按需新增。",
+  "channels.idLabel": "通道标识",
+  "channels.nameLabel": "显示名称",
+  "channels.kindLabel": "通道类型",
+  "channels.chatIdLabel": "目标会话 ID（可选）",
+  "channels.endpointLabel": "Webhook / 机器人地址",
+  "channels.sendersLabel": "允许远程审批的发送者白名单（逗号分隔）",
+  "channels.interactiveLabel": "开启交互式远程审批（默认关闭；高风险安装/越界写/Git 改写仍强制本地审批）",
+  "channels.secretPlaceholder": "输入 Bot Token 或 Webhook 签名密钥（仅写不回显）",
+  "channels.saveSecretBtn": "保存密钥",
+  "channels.clearSecretBtn": "清除密钥",
+  "channels.secretSet": "已存密钥",
+  "channels.secretUnset": "未设密钥",
+  "channels.testBtn": "测试推送",
+  "channels.testing": "推送中…",
+  "channels.saveBtn": "保存通道",
+  "channels.removeBtn": "移除",
+  "channels.enabled": "已启用",
+  "channels.disabled": "已停用",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

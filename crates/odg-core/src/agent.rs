@@ -116,7 +116,7 @@ struct State {
     steered: bool,
     /// Messages sent while a turn runs, each with what was attached; they join the conversation at the next step.
     inbox: VecDeque<Said>,
-    approvals: HashMap<String, oneshot::Sender<Decision>>,
+    approvals: HashMap<String, oneshot::Sender<(Decision, Option<String>)>>,
     /// Questions `ask_user` waits on the user's answers to; `None` when the user would rather the agent decided.
     questions: HashMap<String, oneshot::Sender<Option<Vec<Reply>>>>,
     /// Grants the user allowed for the rest of this run of the app.
@@ -687,10 +687,16 @@ impl<L: Llm> Session<L> {
         false
     }
 
-    /// Answer a pending approval. Returns false when nothing was waiting for it.
+    /// Answer a pending approval from the desktop UI. Returns false when nothing was waiting for it.
     pub fn resolve_approval(&self, tool_use_id: &str, decision: Decision) -> bool {
+        self.resolve_approval_from(tool_use_id, decision, "desktop")
+    }
+
+    /// Answer a pending approval with an explicit audit source (`"desktop"`, `"channel:<id>"`, etc.).
+    /// Returns false when already resolved or expired.
+    pub fn resolve_approval_from(&self, tool_use_id: &str, decision: Decision, source: impl Into<String>) -> bool {
         let sender = self.inner.state.lock_unpoisoned().approvals.remove(tool_use_id);
-        sender.is_some_and(|sender| sender.send(decision).is_ok())
+        sender.is_some_and(|sender| sender.send((decision, Some(source.into()))).is_ok())
     }
 
     /// Return the currently pending approval tool_use_ids (used by external channels & session board).
@@ -1753,7 +1759,10 @@ impl<L: Llm> Inner<L> {
         });
         self.set_status(Status::WaitingApproval);
         let outcome = tokio::select! {
-            res = receiver => Some((res.unwrap_or(Decision::Deny), false)),
+            res = receiver => Some(match res {
+                Ok((d, src)) => (d, false, src),
+                Err(_) => (Decision::Deny, false, None),
+            }),
             () = cancel.cancelled() => {
                 self.state.lock_unpoisoned().approvals.remove(&tool_use_id);
                 None
@@ -1765,19 +1774,21 @@ impl<L: Llm> Inner<L> {
                 }
             } => {
                 self.state.lock_unpoisoned().approvals.remove(&tool_use_id);
-                Some((Decision::Deny, true))
+                Some((Decision::Deny, true, Some("timeout".to_string())))
             }
         };
         self.set_status(Status::Running);
-        if let Some((decision, timed_out)) = outcome {
+        if let Some((decision, timed_out, source)) = outcome {
             let _ = self.append(Event::ApprovalResolved {
                 tool_use_id,
                 decision,
                 timed_out,
-                source: Some(if timed_out { "timeout" } else { "acp" }.to_string()),
+                source: Some(source.unwrap_or_else(|| if timed_out { "timeout" } else { "acp" }.to_string())),
             });
+            Some((decision, timed_out))
+        } else {
+            None
         }
-        outcome
     }
 
     async fn run_turn(self: &Arc<Self>, (text, images, files): Said, cancel: &CancellationToken) {
@@ -2433,14 +2444,17 @@ impl<L: Llm> Inner<L> {
                         self.tool_output(later_id, later_name, output)?;
                         ran_early.insert(later_id.clone());
                     }
-                    let (decision, timed_out) = tokio::select! {
-                        decision = receiver => (decision.unwrap_or(Decision::Deny), false),
+                    let (decision, timed_out, resolved_source) = tokio::select! {
+                        decision = receiver => match decision {
+                            Ok((d, src)) => (d, false, src),
+                            Err(_) => (Decision::Deny, false, None),
+                        },
                         () = cancel.cancelled() => {
                             self.state.lock_unpoisoned().approvals.remove(&id);
                             self.set_status(Status::Running);
                             return Ok("cancelled");
                         }
-                        () = async { match wait { Some(wait) => tokio::time::sleep(wait).await, None => std::future::pending().await } } => (Decision::Deny, true),
+                        () = async { match wait { Some(wait) => tokio::time::sleep(wait).await, None => std::future::pending().await } } => (Decision::Deny, true, Some("timeout".to_string())),
                     };
                     if timed_out {
                         // An answer arriving now finds nothing waiting for it.
@@ -2451,7 +2465,10 @@ impl<L: Llm> Inner<L> {
                         tool_use_id: id.clone(),
                         decision,
                         timed_out,
-                        source: Some(if timed_out { "timeout" } else { "desktop" }.to_string()),
+                        source: Some(
+                            resolved_source
+                                .unwrap_or_else(|| if timed_out { "timeout" } else { "desktop" }.to_string()),
+                        ),
                     })?;
                     match decision {
                         Decision::Deny if timed_out => {

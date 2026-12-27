@@ -140,27 +140,47 @@ pub fn run() {
             let (events, receiver) = tokio::sync::mpsc::unbounded_channel::<UiEvent>();
             let emit_handle = app.handle().clone();
             tauri::async_runtime::spawn(forward_session_events(receiver, move |event| {
-                if let UiEvent::Log { session_id, envelope } = &event
-                    && let odg_core::events::Event::TurnEnd { turn: 1, reason, .. } = &envelope.event
-                    && reason == "completed"
-                {
-                    let sid = session_id.clone();
-                    let handle = emit_handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let Some(app_state) = handle.try_state::<App>() else {
-                            return;
-                        };
-                        if let Some(session) = app_state.0.loaded_session(&sid) {
-                            let _ = session.auto_title().await;
-                        } else if let Some(target) = app_state.0.session_remote_target(&sid)
-                            && let Ok(conn) = app_state.0.remote.ensure_connected(&app_state.0, &target).await
-                        {
-                            let _ = conn
-                                .peer
-                                .call("session/auto_title", serde_json::json!({ "id": sid }))
-                                .await;
-                        }
-                    });
+                if let UiEvent::Log { session_id, envelope } = &event {
+                    if let odg_core::events::Event::TurnEnd { turn: 1, reason, .. } = &envelope.event
+                        && reason == "completed"
+                    {
+                        let sid = session_id.clone();
+                        let handle = emit_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let Some(app_state) = handle.try_state::<App>() else {
+                                return;
+                            };
+                            if let Some(session) = app_state.0.loaded_session(&sid) {
+                                let _ = session.auto_title().await;
+                            } else if let Some(target) = app_state.0.session_remote_target(&sid)
+                                && let Ok(conn) = app_state.0.remote.ensure_connected(&app_state.0, &target).await
+                            {
+                                let _ = conn
+                                    .peer
+                                    .call("session/auto_title", serde_json::json!({ "id": sid }))
+                                    .await;
+                            }
+                        });
+                    }
+                    if matches!(
+                        &envelope.event,
+                        odg_core::events::Event::ApprovalRequested { .. }
+                            | odg_core::events::Event::TurnEnd { .. }
+                            | odg_core::events::Event::WorkflowStageUpdated {
+                                status: odg_core::events::WorkflowStageStatus::WaitingGate,
+                                ..
+                            }
+                    ) {
+                        let sid = session_id.clone();
+                        let ev = envelope.event.clone();
+                        let handle = emit_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let Some(app_state) = handle.try_state::<App>() else {
+                                return;
+                            };
+                            commands::channels::dispatch_channel_event_notices(&app_state.0, &sid, &ev).await;
+                        });
+                    }
                 }
                 let _ = emit_handle.emit(SESSION_EVENT, event);
             }));
