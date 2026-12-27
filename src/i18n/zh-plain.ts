@@ -539,4 +539,24 @@ export const zhPlain: Messages = {
   "err.remoteTimeout": "远程连接或操作超时：{detail}",
   "err.wslUnavailable": "WSL 环境不可用：{detail}",
   "err.containerUnavailable": "容器运行时不可用：{detail}",
+
+  // Git Hunk Partial Staging & Inline Diff Review (WS-2)
+  "diff.reviewSendMain": "交给助手按批注修改",
+  "diff.reviewSendAside": "发往侧边问答讨论",
+
+  // Studio & Global Session Board (WS-3a)
+  "studio.tabSplit": "会话",
+  "studio.peerMessagePlaceholder": "发给这个会话…",
+  "studio.jobsCount": "后台进程 · {count}",
+  "studio.selectPeer": "选择副窗会话",
+  "studio.selectPeerPlaceholder": "选择另一个会话…",
+  "studio.emptyWithPeers": "选择会话后可在右侧查看对话、回复和审批。拖动左边缘调整分屏宽度。",
+  "board.title": "全局会话看板",
+  "board.searchPlaceholder": "按标题、工作区、分支或模型筛选…",
+  "board.filterWaiting": "待审批（{count}）",
+  "board.filterRunning": "运行中（{count}）",
+  "board.empty": "当前筛选条件下没有匹配的会话。",
+  "board.land": "合并回主分支",
+  "board.pendingApproval": "待审批：{detail}",
+  "slash.board.hint": "打开全局会话看板：一屏总览待审批、运行中与独立工作树会话",
 };

@@ -32,6 +32,7 @@ export interface UseSlashCommandsOptions {
   openRemote?: () => void;
   summonAside: () => void;
   summonTerminal: () => void;
+  summonBoard?: () => void;
   summonUsage?: () => void;
   forkFrom: (turn?: number, text?: string) => void;
   exportSession: (id: string, title: string) => void;
@@ -62,6 +63,7 @@ export function useSlashCommands({
   openRemote,
   summonAside,
   summonTerminal,
+  summonBoard,
   summonUsage,
   forkFrom,
   exportSession,
@@ -108,6 +110,7 @@ export function useSlashCommands({
     openRemote,
     summonAside,
     summonTerminal,
+    summonBoard,
     summonUsage,
     forkFrom,
     exportSession,
@@ -129,6 +132,7 @@ export function useSlashCommands({
     openRemote,
     summonAside,
     summonTerminal,
+    summonBoard,
     summonUsage,
     forkFrom,
     exportSession,
@@ -253,6 +257,17 @@ export function useSlashCommands({
         hint: tr("slash.terminal.hint"),
         run: () => actionsRef.current.summonTerminal(),
       },
+      ...(actionsRef.current.summonBoard
+        ? [
+            {
+              name: "board",
+              label: tr("slash.board.label"),
+              aliases: ["看板", "总览", "面板"],
+              hint: tr("slash.board.hint"),
+              run: () => actionsRef.current.summonBoard?.(),
+            },
+          ]
+        : []),
       {
         name: "rename",
         label: tr("slash.rename.label"),

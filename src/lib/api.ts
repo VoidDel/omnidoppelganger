@@ -20,6 +20,7 @@ import type {
   GitPrDefaults,
   GitPrResult,
   GitStatus,
+  HunkSelection,
   Image,
   InlineShellOutput,
   JobLogView,
@@ -57,6 +58,7 @@ import type {
   RuntimeProgress,
   RuntimeView,
   Schedule,
+  SessionBoardCard,
   SessionItem,
   SessionView,
   Settings,
@@ -70,6 +72,7 @@ import type {
 
 export const api = {
   listSessions: () => invoke<SessionItem[]>("list_sessions"),
+  listSessionBoard: () => invoke<SessionBoardCard[]>("list_session_board"),
   getSessionItem: (id: string): Promise<SessionItem> => invoke<SessionItem>("get_session_item", { id }),
   /** The side conversation (旁聊) beside a session, if it has one. */
   asideSession: (id: string) => invoke<SessionView | null>("aside_session", { id }),
@@ -251,6 +254,12 @@ export const api = {
   gitStage: (id: string, paths: string[] = [], repo?: string) => invoke<GitStatus>("git_stage", { id, paths, repo: repo ?? null }),
   gitUnstage: (id: string, paths: string[] = [], repo?: string) => invoke<GitStatus>("git_unstage", { id, paths, repo: repo ?? null }),
   gitDiscard: (id: string, paths: string[], repo?: string) => invoke<GitStatus>("git_discard", { id, paths, repo: repo ?? null }),
+  gitStageHunk: (id: string, selection: HunkSelection, repo?: string) =>
+    invoke<GitStatus>("git_stage_hunk", { id, selection, repo: repo ?? null }),
+  gitUnstageHunk: (id: string, selection: HunkSelection, repo?: string) =>
+    invoke<GitStatus>("git_unstage_hunk", { id, selection, repo: repo ?? null }),
+  gitDiscardHunk: (id: string, selection: HunkSelection, repo?: string) =>
+    invoke<GitStatus>("git_discard_hunk", { id, selection, repo: repo ?? null }),
   gitDiscardAll: (id: string, repo?: string) => invoke<GitStatus>("git_discard_all", { id, repo: repo ?? null }),
   gitCommit: (id: string, message: string, stageAll = false, repo?: string) =>
     invoke<GitCommitResult>("git_commit", { id, message, stageAll, repo: repo ?? null }),

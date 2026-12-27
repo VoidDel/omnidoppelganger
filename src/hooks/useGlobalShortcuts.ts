@@ -140,6 +140,7 @@ export interface UseGlobalShortcutsOptions {
   setJumping: Dispatch<SetStateAction<"all" | "files" | null>>;
   setSidebar: Dispatch<SetStateAction<{ width: number; hidden: boolean }>>;
   summonTerminal: () => void;
+  summonBoard?: () => void;
 }
 
 export function useGlobalShortcuts({
@@ -152,6 +153,7 @@ export function useGlobalShortcuts({
   setJumping,
   setSidebar,
   summonTerminal,
+  summonBoard,
 }: UseGlobalShortcutsOptions) {
   const shortcutContext = useRef({ inChat, isProjectSession, hasActive, compactLayout, drawerOpen });
   shortcutContext.current = { inChat, isProjectSession, hasActive, compactLayout, drawerOpen };
@@ -189,6 +191,11 @@ export function useGlobalShortcuts({
         setSidebar((cur) => ({ ...cur, hidden: !cur.hidden }));
         return;
       }
+      if (mod && !event.altKey && event.shiftKey && lower === "b" && shortcutContext.current.isProjectSession) {
+        event.preventDefault();
+        summonBoard?.();
+        return;
+      }
       if (
         shortcutContext.current.hasActive &&
         ((mod && !event.altKey && lower === "j") || (event.ctrlKey && !event.altKey && event.key === "`"))
@@ -199,5 +206,5 @@ export function useGlobalShortcuts({
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [setDrawerOpen, setJumping, setSidebar, summonTerminal]);
+  }, [setDrawerOpen, setJumping, setSidebar, summonTerminal, summonBoard]);
 }

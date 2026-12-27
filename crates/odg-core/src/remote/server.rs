@@ -1167,6 +1167,29 @@ async fn dispatch_request(
             serde_json::to_value(out).map_err(|e| e.to_string())
         }
 
+        "git/stage_hunk" | "git/unstage_hunk" | "git/discard_hunk" => {
+            let id = str_arg("id")?;
+            let selection: crate::git::HunkSelection = serde_json::from_value(params["selection"].clone())
+                .map_err(|e| format!("invalid hunk selection: {e}"))?;
+            let repo = params["repo"].as_str().map(str::to_string);
+            let op = method.to_string();
+            let out = tokio::task::spawn_blocking(move || -> Result<crate::git::GitStatus, String> {
+                let s = srv.live(&id)?;
+                let trusted = s.is_project_trusted();
+                let ws = PathBuf::from(s.summary().workspace);
+                let repo_dir = crate::git::resolve_repo_dir(&ws, repo.as_deref())?;
+                match op.as_str() {
+                    "git/stage_hunk" => crate::git::stage_hunk_with_trust(&repo_dir, &selection, trusted)?,
+                    "git/unstage_hunk" => crate::git::unstage_hunk_with_trust(&repo_dir, &selection, trusted)?,
+                    _ => crate::git::discard_hunk_with_trust(&repo_dir, &selection, trusted)?,
+                }
+                crate::git::status_for_with_trust(&ws, repo.as_deref(), trusted)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            serde_json::to_value(out).map_err(|e| e.to_string())
+        }
+
         "git/discard_all" => {
             let id = str_arg("id")?;
             let repo = params["repo"].as_str().map(str::to_string);

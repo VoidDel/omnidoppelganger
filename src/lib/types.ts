@@ -619,6 +619,13 @@ export interface SessionItem {
 
 export type SessionView = SessionItem & { events: Envelope[]; abandoned_brief?: string };
 
+/** Enriched summary card for the global Session Board (`WS-3a`). */
+export type SessionBoardCard = SessionItem & {
+  last_step?: string | null;
+  pending_approval?: string | null;
+  worktree_dirty?: number | null;
+};
+
 export type StreamDelta =
   | { type: "text_delta"; index: number; text: string }
   | { type: "thinking_delta"; index: number; text: string }
@@ -1122,6 +1129,13 @@ export interface GitDiffView {
   added: number;
   removed: number;
   hunks: RichDiffHunk[];
+}
+
+export interface HunkSelection {
+  path: string;
+  hunk_index: number;
+  line_indices?: number[] | null;
+  expected_header?: string | null;
 }
 
 export interface GitBranch {

@@ -5,6 +5,7 @@ import { HomeEmptyStage, SecondaryPageStage, buildJumpActs } from "./components/
 import { Guard, lazyWithRetry } from "./components/Guard";
 import { Jump } from "./components/Jump";
 import type { PanelTab } from "./components/SidePanel";
+import type { StudioMode } from "./components/Studio";
 import type { SidebarTab } from "./components/Sidebar";
 import type { SettingsTab } from "./components/Settings";
 import { StatusBanners } from "./components/StatusBanners";
@@ -62,6 +63,7 @@ export default function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [peek, setPeek] = useState(false);
   const [summonPanelTab, setSummonPanelTab] = useState<{ id: number; tab: PanelTab } | null>(null);
+  const [requestedStudioMode, setRequestedStudioMode] = useState<{ id: number; mode: StudioMode } | null>(null);
   const prevActiveIdRef = useRef(activeId);
   useEffect(() => {
     if (prevActiveIdRef.current !== activeId) {
@@ -120,6 +122,11 @@ export default function App() {
   );
   const summonAside = useCallback(() => summonPanel("chat"), [summonPanel]);
   const summonTerminal = useCallback(() => summonPanel("terminal"), [summonPanel]);
+  const summonBoard = useCallback(() => {
+    const id = Date.now();
+    setRequestedStudioMode({ id, mode: "board" });
+    summonPanel("studio");
+  }, [summonPanel]);
 
   const quoteIntoMain = useCallback(
     (input: QuotePayload) => {
@@ -193,6 +200,7 @@ export default function App() {
     setJumping,
     setSidebar,
     summonTerminal,
+    summonBoard,
   });
 
   const toSchedules = useCallback(() => {
@@ -252,6 +260,7 @@ export default function App() {
     openRemote: openRemoteModal,
     summonAside,
     summonTerminal,
+    summonBoard,
     forkFrom: ctl.forkFrom,
     exportSession: ctl.exportSession,
     send: ctl.send,
@@ -441,6 +450,10 @@ export default function App() {
                 versionOf={ctl.versionOf}
                 onQuoteIntoMain={quoteIntoMain}
                 onQuoteIntoAside={quoteIntoAside}
+                onGitChanged={(nextStatus) => {
+                  git.setGitState(nextStatus);
+                  git.bumpRefresh();
+                }}
                 onAttachIntoMain={attachIntoMain}
                 onAttachIntoAside={attachIntoAside}
                 onAttachImageIntoMain={attachImageIntoMain}
@@ -566,6 +579,18 @@ export default function App() {
               }
               gitCount={git.gitChangeCount}
               summonTab={summonPanelTab}
+              requestedStudioMode={requestedStudioMode}
+              onLandSession={(sid) =>
+                api.landSession(sid).then((landed) => {
+                  dispatch({
+                    type: "note",
+                    note: landed.commits
+                      ? `已并回：${landed.commits} 个提交合并进了洞府的 ${landed.into} 分支。`
+                      : "这个分身的工作树里没有新的改动，没什么可并回的。",
+                  });
+                  refresh();
+                }, fail)
+              }
               drafts={ctl.draftsRef.current}
               providers={providers}
               defaultEffort={state.settings?.settings.effort ?? "high"}

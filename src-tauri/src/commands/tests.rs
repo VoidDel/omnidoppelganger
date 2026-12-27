@@ -432,9 +432,13 @@ fn invoke_handler_registers_all_102_frontend_api_commands() {
 
     assert_eq!(
         frontend_cmds.len(),
-        151,
-        "expected 151 invoke commands in api.ts, got: {frontend_cmds:?}"
+        155,
+        "expected 155 invoke commands in api.ts, got: {frontend_cmds:?}"
     );
+    assert!(frontend_cmds.contains("git_stage_hunk"));
+    assert!(frontend_cmds.contains("git_unstage_hunk"));
+    assert!(frontend_cmds.contains("git_discard_hunk"));
+    assert!(frontend_cmds.contains("list_session_board"));
     assert!(frontend_cmds.contains("remove_queued"));
     assert!(frontend_cmds.contains("list_wsl_distros"));
     assert!(frontend_cmds.contains("list_ssh_hosts"));
@@ -1949,4 +1953,66 @@ async fn concurrent_remote_connect_disconnect_and_reconnect() {
     assert!(Arc::ptr_eq(&next, &connect().await.unwrap()));
     hub.shutdown_all();
     assert!(next.peer.is_closed());
+}
+
+#[tokio::test]
+async fn git_hunk_op_core_stages_unstages_and_board_lists_worktree_sessions() {
+    let (_tmp, ws, _llm, core, _rx) = setup_core();
+    init_git_repo(&ws);
+    let file = ws.join("multi.txt");
+    let mut lines: Vec<String> = (1..=25).map(|i| format!("row-{i}")).collect();
+    std::fs::write(&file, format!("{}\n", lines.join("\n"))).unwrap();
+    let run_git = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&ws)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    run_git(&["add", "multi.txt"]);
+    run_git(&["commit", "-q", "-m", "add multi"]);
+
+    lines[1] = "row-2-a".into();
+    lines[20] = "row-21-b".into();
+    std::fs::write(&file, format!("{}\n", lines.join("\n"))).unwrap();
+
+    let session = core.start(ws.clone(), false, None).unwrap();
+    let view =
+        odg_core::git::diff_with_trust(&ws, "multi.txt", odg_core::git::DiffStage::Unstaged, None, false).unwrap();
+    assert_eq!(view.hunks.len(), 2);
+
+    let after_stage = crate::commands::git::git_hunk_op_core(
+        &core,
+        session.id(),
+        "stage",
+        odg_core::git::HunkSelection {
+            path: "multi.txt".into(),
+            hunk_index: 1,
+            line_indices: None,
+            expected_header: Some(view.hunks[1].header.clone()),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(after_stage.staged.len(), 1);
+    assert_eq!(after_stage.unstaged.len(), 1);
+
+    // Also start an isolated worktree session + an aside session and verify `list_session_board_blocking`.
+    let wt_session = core.start(ws.clone(), true, None).unwrap();
+    let _aside = core.start_aside_for(&session).unwrap();
+    std::fs::write(
+        PathBuf::from(&wt_session.summary().workspace).join("wt_note.txt"),
+        "dirty\n",
+    )
+    .unwrap();
+
+    let board = crate::commands::sessions::list_session_board_blocking(&core);
+    assert_eq!(board.len(), 2, "aside session must be excluded from session board");
+    let wt_card = board.iter().find(|c| c.item.summary.id == wt_session.id()).unwrap();
+    assert_eq!(wt_card.worktree_dirty, Some(1));
 }

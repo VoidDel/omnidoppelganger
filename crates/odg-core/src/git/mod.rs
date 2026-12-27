@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,6 +14,12 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::explorer::{self, MAX_TEXT_VIEW_BYTES};
+
+mod patch;
+pub use patch::{
+    ERR_GIT_BINARY_HUNK_UNSUPPORTED, ERR_GIT_EMPTY_SELECTION, ERR_GIT_PATCH_STALE, HunkSelection, discard_hunk,
+    discard_hunk_with_trust, stage_hunk, stage_hunk_with_trust, unstage_hunk, unstage_hunk_with_trust,
+};
 
 const SAFE_GIT_CONFIG: [&str; 4] = ["-c", "core.fsmonitor=false", "-c", "protocol.file.allow=never"];
 const FALLBACK_IDENTITY: [&str; 4] = ["-c", "user.name=OmniDoppelganger", "-c", "user.email=odg@localhost"];
@@ -272,6 +278,27 @@ fn git_bytes_with_timeout(
     args: &[&str],
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
+    git_bytes_with_stdin_and_timeout(directory, trusted, config, args, None, timeout)
+}
+
+pub(super) fn git_bytes_with_stdin_and_trust(
+    directory: &Path,
+    trusted: bool,
+    config: &[&str],
+    args: &[&str],
+    stdin_data: &[u8],
+) -> Result<Vec<u8>, String> {
+    git_bytes_with_stdin_and_timeout(directory, trusted, config, args, Some(stdin_data), GIT_CMD_TIMEOUT)
+}
+
+fn git_bytes_with_stdin_and_timeout(
+    directory: &Path,
+    trusted: bool,
+    config: &[&str],
+    args: &[&str],
+    stdin_data: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(directory).args(SAFE_GIT_CONFIG);
     if !trusted {
@@ -282,7 +309,11 @@ fn git_bytes_with_timeout(
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
-        .stdin(Stdio::null())
+        .stdin(if stdin_data.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(windows)]
@@ -298,8 +329,17 @@ fn git_bytes_with_timeout(
 
     let mut child = cmd.spawn().map_err(|error| format!("无法运行 git：{error}"))?;
     let pid = child.id();
+    let stdin_pipe = child.stdin.take();
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
+
+    if let (Some(mut pipe), Some(data)) = (stdin_pipe, stdin_data) {
+        let owned = data.to_vec();
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(&owned);
+            let _ = pipe.flush();
+        });
+    }
 
     let (out_tx, out_rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {

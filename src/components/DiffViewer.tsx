@@ -1,10 +1,18 @@
 import "../styles/workbench.css";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { api } from "../lib/api";
+import {
+  createReviewCommentId,
+  type DiffReviewComment,
+  formatReviewCommentsQuote,
+  loadDiffReviewComments,
+  saveDiffReviewComments,
+} from "../lib/diffReview";
+import { parseBackendError } from "../lib/errorCode";
 import { escapeHtml, highlightLines } from "../lib/highlight";
 import { sameDiffView } from "../lib/refresh";
-import type { DiffStage, GitDiffView } from "../lib/types";
+import type { DiffStage, GitDiffView, GitStatus } from "../lib/types";
 import type { QuotePayload, StructuredQuote } from "./Composer";
 import { Icon } from "./Icon";
 
@@ -22,6 +30,7 @@ export interface DiffViewerProps {
   onOpenSource: (relPath: string, line?: number) => void;
   onQuoteToMain: (quote: QuotePayload) => void;
   onQuoteToAside?: (quote: QuotePayload) => void;
+  onGitChanged?: (status: GitStatus) => void;
 }
 
 interface RenderedDiffLine {
@@ -30,6 +39,18 @@ interface RenderedDiffLine {
   new_line?: number | null;
   text: string;
   html: string;
+  /** Zero-based index within the hunk's lines array. */
+  lineIndex: number;
+}
+
+interface PendingComposer {
+  hunkIndex: number;
+  lineIndex: number;
+  lineNo: number;
+  side: "old" | "new";
+  hunkHeader: string;
+  snippet: string;
+  editingId?: string;
 }
 
 function chunkArray<T>(items: T[], size: number): T[][] {
@@ -50,16 +71,52 @@ export function DiffViewer({
   onOpenSource,
   onQuoteToMain,
   onQuoteToAside,
+  onGitChanged,
 }: DiffViewerProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [diff, setDiff] = useState<GitDiffView | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [opError, setOpError] = useState<string | null>(null);
+  const [busyHunk, setBusyHunk] = useState<number | null>(null);
+  const [confirmDiscardHunk, setConfirmDiscardHunk] = useState<number | null>(null);
+  const [selectedLines, setSelectedLines] = useState<Record<number, number[]>>({});
+  const [localRefresh, setLocalRefresh] = useState<number>(0);
   const [visibleLineLimit, setVisibleLineLimit] = useState<number>(DIFF_INITIAL_LINES);
+
+  // Inline diff review comment pool (persisted per session + repo).
+  const [comments, setComments] = useState<DiffReviewComment[]>(() => loadDiffReviewComments(sessionId, repo));
+  const [composer, setComposer] = useState<PendingComposer | null>(null);
+  const [draftBody, setDraftBody] = useState<string>("");
+  const [reviewDrawerOpen, setReviewDrawerOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    setComments(loadDiffReviewComments(sessionId, repo));
+    setComposer(null);
+    setDraftBody("");
+  }, [sessionId, repo]);
 
   useEffect(() => {
     setVisibleLineLimit(DIFF_INITIAL_LINES);
+    setSelectedLines({});
+    setConfirmDiscardHunk(null);
+    setOpError(null);
+    setComposer(null);
   }, [sessionId, path, stage, commit, repo]);
+
+  const updateComments = useCallback(
+    (updater: (prev: DiffReviewComment[]) => DiffReviewComment[]) => {
+      setComments((prev) => {
+        const next = updater(prev);
+        saveDiffReviewComments(sessionId, repo, next);
+        return next;
+      });
+    },
+    [sessionId, repo],
+  );
+
+  const repoArg = repo || undefined;
+  const repoRelPath = repoArg && path.startsWith(`${repoArg}/`) ? path.slice(repoArg.length + 1) : path;
 
   /** The diff on screen, the one wanted now, and the order they were asked in, as in the code viewer. */
   const shownKey = useRef<string | null>(null);
@@ -67,8 +124,6 @@ export function DiffViewer({
   const asked = useRef(0);
   const landed = useRef(0);
   useEffect(() => {
-    const repoArg = repo || undefined;
-    const repoRelPath = repoArg && path.startsWith(`${repoArg}/`) ? path.slice(repoArg.length + 1) : path;
     const key = `${sessionId}\u0000${repoArg ?? ""}\u0000${path}\u0000${stage}\u0000${commit ?? ""}`;
     wanted.current = key;
     const quiet = shownKey.current === key;
@@ -97,7 +152,7 @@ export function DiffViewer({
         setLoading(false);
       },
     );
-  }, [sessionId, path, stage, commit, repo, refreshTick]);
+  }, [sessionId, path, repoRelPath, stage, commit, repoArg, refreshTick, localRefresh]);
 
   const totalLines = useMemo(
     () => (diff ? diff.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0) : 0),
@@ -108,8 +163,9 @@ export function DiffViewer({
   const visibleHunks = useMemo(() => {
     if (!diff) return [];
     let remaining = visibleLineLimit;
-    const out: { header: string; chunks: RenderedDiffLine[][] }[] = [];
-    for (const hunk of diff.hunks) {
+    const out: { hunkIndex: number; header: string; chunks: RenderedDiffLine[][] }[] = [];
+    for (let hIdx = 0; hIdx < diff.hunks.length; hIdx++) {
+      const hunk = diff.hunks[hIdx];
       if (remaining <= 0) break;
       const slice = hunk.lines.slice(0, remaining);
       remaining -= slice.length;
@@ -118,14 +174,117 @@ export function DiffViewer({
       const renderedLines: RenderedDiffLine[] = slice.map((line, i) => ({
         ...line,
         html: htmls[i] ?? escapeHtml(line.text),
+        lineIndex: i,
       }));
       out.push({
+        hunkIndex: hIdx,
         header: hunk.header,
         chunks: chunkArray(renderedLines, DIFF_CHUNK_SIZE),
       });
     }
     return out;
   }, [diff, visibleLineLimit]);
+
+  const toggleLineSelected = (hunkIndex: number, lineIndex: number) => {
+    setSelectedLines((prev) => {
+      const cur = prev[hunkIndex] ?? [];
+      const exists = cur.includes(lineIndex);
+      const next = exists ? cur.filter((idx) => idx !== lineIndex) : [...cur, lineIndex].sort((a, b) => a - b);
+      if (next.length === 0) {
+        const copy = { ...prev };
+        delete copy[hunkIndex];
+        return copy;
+      }
+      return { ...prev, [hunkIndex]: next };
+    });
+  };
+
+  const runHunkOp = async (op: "stage" | "unstage" | "discard", hunkIndex: number, header: string) => {
+    if (!diff || busyHunk !== null) return;
+    setBusyHunk(hunkIndex);
+    setOpError(null);
+    setConfirmDiscardHunk(null);
+    const chosen = selectedLines[hunkIndex];
+    const selection = {
+      path: repoRelPath,
+      hunk_index: hunkIndex,
+      line_indices: chosen && chosen.length > 0 ? chosen : null,
+      expected_header: header,
+    };
+    try {
+      const nextStatus =
+        op === "stage"
+          ? await api.gitStageHunk(sessionId, selection, repoArg)
+          : op === "unstage"
+            ? await api.gitUnstageHunk(sessionId, selection, repoArg)
+            : await api.gitDiscardHunk(sessionId, selection, repoArg);
+      setSelectedLines((prev) => {
+        const copy = { ...prev };
+        delete copy[hunkIndex];
+        return copy;
+      });
+      setLocalRefresh((n) => n + 1);
+      onGitChanged?.(nextStatus);
+    } catch (err) {
+      const parsed = parseBackendError(err);
+      if (parsed.code === "ERR_GIT_PATCH_STALE") {
+        setOpError(t("diff.errPatchStale"));
+        setLocalRefresh((n) => n + 1);
+      } else if (parsed.code === "ERR_GIT_BINARY_HUNK_UNSUPPORTED") {
+        setOpError(t("diff.errBinaryHunk"));
+      } else {
+        setOpError(parsed.message);
+      }
+    } finally {
+      setBusyHunk(null);
+    }
+  };
+
+  const openCommentComposer = (hunkIndex: number, hunkHeader: string, line: RenderedDiffLine) => {
+    const hunk = diff?.hunks[hunkIndex];
+    const start = Math.max(0, line.lineIndex - 2);
+    const end = Math.min((hunk?.lines.length ?? line.lineIndex + 1), line.lineIndex + 3);
+    const snippet = hunk
+      ? [hunkHeader, ...hunk.lines.slice(start, end).map((l) => `${l.kind}${l.text}`)].join("\n")
+      : `${line.kind}${line.text}`;
+    const side: "old" | "new" = line.new_line != null ? "new" : "old";
+    const lineNo = line.new_line ?? line.old_line ?? 1;
+    setComposer({ hunkIndex, lineIndex: line.lineIndex, lineNo, side, hunkHeader, snippet });
+    setDraftBody("");
+  };
+
+  const saveComment = () => {
+    if (!composer || !draftBody.trim()) return;
+    if (composer.editingId) {
+      const editingId = composer.editingId;
+      updateComments((prev) => prev.map((c) => (c.id === editingId ? { ...c, body: draftBody.trim() } : c)));
+    } else {
+      const created: DiffReviewComment = {
+        id: createReviewCommentId(),
+        path,
+        stage,
+        commit,
+        startLine: composer.lineNo,
+        endLine: composer.lineNo,
+        side: composer.side,
+        hunkHeader: composer.hunkHeader,
+        snippet: composer.snippet,
+        body: draftBody.trim(),
+        createdAt: Date.now(),
+      };
+      updateComments((prev) => [...prev, created]);
+    }
+    setComposer(null);
+    setDraftBody("");
+  };
+
+  const sendReviewComments = (target: "main" | "aside") => {
+    const quote = formatReviewCommentsQuote(comments, locale);
+    if (!quote) return;
+    if (target === "aside" && onQuoteToAside) onQuoteToAside(quote);
+    else onQuoteToMain(quote);
+    setReviewDrawerOpen(false);
+  };
 
   const stageLabel =
     stage === "staged"
@@ -135,6 +294,12 @@ export function DiffViewer({
         : t("quote.diffUnstaged");
   const segments = path.split("/");
   const firstLine = diff?.hunks[0]?.new_start || 1;
+  const canHunkOperate = !diff?.binary && (stage === "unstaged" || stage === "staged");
+
+  const fileComments = useMemo(
+    () => comments.filter((c) => c.path === path && c.stage === stage && (c.commit ?? "") === (commit ?? "")),
+    [comments, path, stage, commit],
+  );
 
   const formatDiffQuote = (): StructuredQuote | null => {
     if (!diff || diff.hunks.length === 0) return null;
@@ -216,6 +381,71 @@ export function DiffViewer({
         </div>
       </div>
 
+      {comments.length > 0 && (
+        <div className="diff-review-bar">
+          <button
+            type="button"
+            className="diff-review-toggle"
+            aria-expanded={reviewDrawerOpen}
+            aria-label={t("diff.reviewToggleList")}
+            onClick={() => setReviewDrawerOpen((open) => !open)}
+          >
+            <Icon name="chat-left-text" size={13} />
+            <span>{t("diff.reviewSummary", { count: comments.length })}</span>
+          </button>
+          <div className="diff-review-actions">
+            <button type="button" className="button small primary" onClick={() => sendReviewComments("main")}>
+              {t("diff.reviewSendMain")}
+            </button>
+            {onQuoteToAside && (
+              <button type="button" className="button small outline" onClick={() => sendReviewComments("aside")}>
+                {t("diff.reviewSendAside")}
+              </button>
+            )}
+            <button
+              type="button"
+              className="button small outline"
+              onClick={() => {
+                updateComments(() => []);
+                setReviewDrawerOpen(false);
+              }}
+            >
+              {t("diff.reviewClear")}
+            </button>
+          </div>
+          {reviewDrawerOpen && (
+            <ul className="diff-review-list">
+              {comments.map((item) => (
+                <li key={item.id} className="diff-review-item">
+                  <div className="diff-review-item-head">
+                    <span className="mono">
+                      {item.path}:L{item.startLine}
+                    </span>
+                    <button
+                      type="button"
+                      className="button tiny outline"
+                      onClick={() => updateComments((prev) => prev.filter((c) => c.id !== item.id))}
+                    >
+                      {t("diff.commentDelete")}
+                    </button>
+                  </div>
+                  <p className="diff-review-item-body">{item.body}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {opError && (
+        <div className="diff-op-error" role="alert">
+          <span>{opError}</span>
+          <button type="button" className="button tiny outline" onClick={() => setOpError(null)}>
+            ×
+          </button>
+        </div>
+      )}
+
       <div className="viewer-body">
         {loading ? (
           <div className="viewer-placeholder muted">正在计算差异…</div>
@@ -227,39 +457,253 @@ export function DiffViewer({
           <div className="viewer-placeholder muted">这一处当前没有文本差异。</div>
         ) : (
           <div className="rich-diff-list">
-            {visibleHunks.map((hunk, hIdx) => (
-              <div key={hIdx} className="rich-hunk">
-                <div className="rich-hunk-header mono">{hunk.header}</div>
-                <div className="rich-hunk-lines">
-                  {hunk.chunks.map((chunk, cIdx) => (
-                    <div key={cIdx} className="rich-hunk-chunk">
-                      {chunk.map((line, lIdx) => (
-                        <div
-                          key={lIdx}
-                          className={`rich-diff-row ${line.kind === "+" ? "added" : line.kind === "-" ? "removed" : "context"}`}
-                        >
-                          <span className="diff-no old" data-line={line.old_line ?? ""} aria-hidden="true" />
+            {visibleHunks.map((hunk) => {
+              const selCount = selectedLines[hunk.hunkIndex]?.length ?? 0;
+              const isBusy = busyHunk === hunk.hunkIndex;
+              return (
+                <div key={hunk.hunkIndex} className="rich-hunk">
+                  <div className="rich-hunk-header mono">
+                    <span className="rich-hunk-title">{hunk.header}</span>
+                    {canHunkOperate && (
+                      <div className="rich-hunk-actions">
+                        {stage === "unstaged" ? (
+                          <>
+                            <button
+                              type="button"
+                              className="button tiny outline"
+                              disabled={isBusy}
+                              onClick={() => void runHunkOp("stage", hunk.hunkIndex, hunk.header)}
+                            >
+                              {selCount > 0 ? t("diff.stageLines", { count: selCount }) : t("diff.stageHunk")}
+                            </button>
+                            {confirmDiscardHunk === hunk.hunkIndex ? (
+                              <span className="rich-hunk-confirm">
+                                <button
+                                  type="button"
+                                  className="button tiny danger"
+                                  disabled={isBusy}
+                                  onClick={() => void runHunkOp("discard", hunk.hunkIndex, hunk.header)}
+                                >
+                                  {t("diff.discardHunk")}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="button tiny outline"
+                                  onClick={() => setConfirmDiscardHunk(null)}
+                                >
+                                  {t("diff.commentCancel")}
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="button tiny outline"
+                                disabled={isBusy}
+                                title={t("diff.discardConfirm")}
+                                onClick={() => setConfirmDiscardHunk(hunk.hunkIndex)}
+                              >
+                                {selCount > 0 ? t("diff.discardLines", { count: selCount }) : t("diff.discardHunk")}
+                              </button>
+                            )}
+                          </>
+                        ) : (
                           <button
                             type="button"
-                            className="diff-no new"
-                            data-line={line.new_line ?? ""}
-                            aria-label={line.new_line ? `跳到源文件第 ${line.new_line} 行` : undefined}
-                            disabled={!line.new_line}
-                            title={line.new_line ? `跳到源文件第 ${line.new_line} 行` : undefined}
-                            onClick={() => line.new_line && onOpenSource(path, line.new_line)}
-                          />
-                          <span className="diff-sign" data-sign={line.kind === "-" ? "−" : line.kind} aria-hidden="true" />
-                          <div
-                            className="line-code"
-                            dangerouslySetInnerHTML={{ __html: line.html || "<br>" }}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  ))}
+                            className="button tiny outline"
+                            disabled={isBusy}
+                            onClick={() => void runHunkOp("unstage", hunk.hunkIndex, hunk.header)}
+                          >
+                            {selCount > 0 ? t("diff.unstageLines", { count: selCount }) : t("diff.unstageHunk")}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div className="rich-hunk-lines">
+                    {hunk.chunks.map((chunk, cIdx) => (
+                      <div key={cIdx} className="rich-hunk-chunk">
+                        {chunk.map((line) => {
+                          const isChanged = line.kind === "+" || line.kind === "-";
+                          const isSelected = Boolean(selectedLines[hunk.hunkIndex]?.includes(line.lineIndex));
+                          const lineNo = line.new_line ?? line.old_line ?? 1;
+                          const side: "old" | "new" = line.new_line != null ? "new" : "old";
+                          const anchored = fileComments.filter(
+                            (c) => c.hunkHeader === hunk.header && c.startLine === lineNo && c.side === side,
+                          );
+                          const isComposingHere =
+                            composer &&
+                            composer.hunkIndex === hunk.hunkIndex &&
+                            composer.lineIndex === line.lineIndex &&
+                            !composer.editingId;
+                          return (
+                            <div key={line.lineIndex} className="rich-diff-row-wrap">
+                              <div
+                                className={[
+                                  "rich-diff-row",
+                                  line.kind === "+" ? "added" : line.kind === "-" ? "removed" : "context",
+                                  isSelected && "selected",
+                                ]
+                                  .filter(Boolean)
+                                  .join(" ")}
+                              >
+                                <span className="diff-no old" data-line={line.old_line ?? ""} aria-hidden="true" />
+                                <button
+                                  type="button"
+                                  className="diff-no new"
+                                  data-line={line.new_line ?? ""}
+                                  aria-label={line.new_line ? `跳到源文件第 ${line.new_line} 行` : undefined}
+                                  disabled={!line.new_line}
+                                  title={line.new_line ? `跳到源文件第 ${line.new_line} 行` : undefined}
+                                  onClick={() => line.new_line && onOpenSource(path, line.new_line)}
+                                />
+                                {canHunkOperate && isChanged ? (
+                                  <button
+                                    type="button"
+                                    className={`diff-sign diff-sign-btn ${isSelected ? "selected" : ""}`}
+                                    aria-pressed={isSelected}
+                                    aria-label={t("diff.selectLineAria", { line: lineNo })}
+                                    data-sign={line.kind === "-" ? "−" : line.kind}
+                                    onClick={() => toggleLineSelected(hunk.hunkIndex, line.lineIndex)}
+                                  />
+                                ) : (
+                                  <span
+                                    className="diff-sign"
+                                    data-sign={line.kind === "-" ? "−" : line.kind}
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <div
+                                  className="line-code"
+                                  dangerouslySetInnerHTML={{ __html: line.html || "<br>" }}
+                                />
+                                <button
+                                  type="button"
+                                  className="diff-comment-trigger"
+                                  title={t("diff.addComment")}
+                                  aria-label={t("diff.addCommentAria", { line: lineNo })}
+                                  onClick={() => openCommentComposer(hunk.hunkIndex, hunk.header, line)}
+                                >
+                                  +
+                                </button>
+                              </div>
+
+                              {anchored.map((comment) =>
+                                composer?.editingId === comment.id ? (
+                                  <div key={comment.id} className="diff-inline-composer">
+                                    <textarea
+                                      rows={2}
+                                      value={draftBody}
+                                      placeholder={t("diff.commentPlaceholder")}
+                                      onChange={(e) => setDraftBody(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Escape") {
+                                          e.preventDefault();
+                                          setComposer(null);
+                                        } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                                          e.preventDefault();
+                                          saveComment();
+                                        }
+                                      }}
+                                    />
+                                    <div className="diff-inline-composer-acts">
+                                      <button
+                                        type="button"
+                                        className="button tiny primary"
+                                        disabled={!draftBody.trim()}
+                                        onClick={saveComment}
+                                      >
+                                        {t("diff.commentSave")}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="button tiny outline"
+                                        onClick={() => setComposer(null)}
+                                      >
+                                        {t("diff.commentCancel")}
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div key={comment.id} className="diff-inline-comment">
+                                    <p className="diff-inline-comment-body">{comment.body}</p>
+                                    <div className="diff-inline-comment-acts">
+                                      <button
+                                        type="button"
+                                        className="button tiny outline"
+                                        onClick={() => {
+                                          setComposer({
+                                            hunkIndex: hunk.hunkIndex,
+                                            lineIndex: line.lineIndex,
+                                            lineNo,
+                                            side,
+                                            hunkHeader: hunk.header,
+                                            snippet: comment.snippet,
+                                            editingId: comment.id,
+                                          });
+                                          setDraftBody(comment.body);
+                                        }}
+                                      >
+                                        {t("diff.commentEdit")}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="button tiny outline"
+                                        onClick={() =>
+                                          updateComments((prev) => prev.filter((c) => c.id !== comment.id))
+                                        }
+                                      >
+                                        {t("diff.commentDelete")}
+                                      </button>
+                                    </div>
+                                  </div>
+                                ),
+                              )}
+
+                              {isComposingHere && (
+                                <div className="diff-inline-composer">
+                                  <textarea
+                                    rows={2}
+                                    value={draftBody}
+                                    placeholder={t("diff.commentPlaceholder")}
+                                    onChange={(e) => setDraftBody(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Escape") {
+                                        e.preventDefault();
+                                        setComposer(null);
+                                      } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                                        e.preventDefault();
+                                        saveComment();
+                                      }
+                                    }}
+                                  />
+                                  <div className="diff-inline-composer-acts">
+                                    <button
+                                      type="button"
+                                      className="button tiny primary"
+                                      disabled={!draftBody.trim()}
+                                      onClick={saveComment}
+                                    >
+                                      {t("diff.commentSave")}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="button tiny outline"
+                                      onClick={() => setComposer(null)}
+                                    >
+                                      {t("diff.commentCancel")}
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
             {totalLines > visibleLineLimit && (
               <div className="diff-more-bar">
                 <button

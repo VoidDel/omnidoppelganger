@@ -198,6 +198,74 @@ pub async fn git_discard(
     .map_err(|e| e.to_string())?
 }
 
+pub async fn git_hunk_op_core<L: Llm + 'static>(
+    core: &Arc<AppCore<L>>,
+    id: &str,
+    op: &'static str,
+    selection: odg_core::git::HunkSelection,
+    repo: Option<String>,
+) -> Result<odg_core::git::GitStatus, String> {
+    if let Some(target) = core.session_remote_target(id) {
+        let rpc_method = match op {
+            "stage" => "git/stage_hunk",
+            "unstage" => "git/unstage_hunk",
+            _ => "git/discard_hunk",
+        };
+        let (_, status) = core
+            .remote
+            .call_session(
+                core,
+                &target,
+                id,
+                rpc_method,
+                json!({ "id": id, "selection": selection, "repo": repo }),
+            )
+            .await?;
+        return Ok(status);
+    }
+    let (workspace, repo_dir, trusted) = session_git_workspace(core, id, repo.as_deref()).await?;
+    tokio::task::spawn_blocking(move || {
+        match op {
+            "stage" => odg_core::git::stage_hunk_with_trust(&repo_dir, &selection, trusted)?,
+            "unstage" => odg_core::git::unstage_hunk_with_trust(&repo_dir, &selection, trusted)?,
+            _ => odg_core::git::discard_hunk_with_trust(&repo_dir, &selection, trusted)?,
+        }
+        odg_core::git::status_for_with_trust(&workspace, repo.as_deref(), trusted)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn git_stage_hunk(
+    app: State<'_, App>,
+    id: String,
+    selection: odg_core::git::HunkSelection,
+    repo: Option<String>,
+) -> Result<odg_core::git::GitStatus, String> {
+    git_hunk_op_core(&app.0, &id, "stage", selection, repo).await
+}
+
+#[tauri::command]
+pub async fn git_unstage_hunk(
+    app: State<'_, App>,
+    id: String,
+    selection: odg_core::git::HunkSelection,
+    repo: Option<String>,
+) -> Result<odg_core::git::GitStatus, String> {
+    git_hunk_op_core(&app.0, &id, "unstage", selection, repo).await
+}
+
+#[tauri::command]
+pub async fn git_discard_hunk(
+    app: State<'_, App>,
+    id: String,
+    selection: odg_core::git::HunkSelection,
+    repo: Option<String>,
+) -> Result<odg_core::git::GitStatus, String> {
+    git_hunk_op_core(&app.0, &id, "discard", selection, repo).await
+}
+
 #[tauri::command]
 pub async fn git_discard_all(
     app: State<'_, App>,

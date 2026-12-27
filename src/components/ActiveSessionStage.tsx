@@ -15,7 +15,7 @@ import { api } from "../lib/api";
 import type { Row, Usage } from "../lib/fold";
 import { turnAt } from "../lib/replay";
 import type { SlashCommand } from "../lib/slash";
-import type { Envelope, Mode, Provider, QueuedMessage, RemoteConnectionStatus, SessionItem, SettingsView, Status } from "../lib/types";
+import type { Envelope, GitStatus, Mode, Provider, QueuedMessage, RemoteConnectionStatus, SessionItem, SettingsView, Status } from "../lib/types";
 import { AgentJobsPane } from "./AgentJobsPane";
 import { joinWs } from "./AppPanes";
 import { AsidePane } from "./AsidePane";
@@ -25,7 +25,7 @@ import { Guard, lazyWithRetry } from "./Guard";
 import { ReplayBar } from "./Replay";
 import { SessionHeader } from "./SessionHeader";
 import { type PanelTab, SidePanel } from "./SidePanel";
-import { Studio } from "./Studio";
+import { Studio, type StudioMode } from "./Studio";
 import { Transcript } from "./Transcript";
 import { Workbench, WorkbenchTabsBar } from "./Workbench";
 
@@ -85,6 +85,7 @@ export interface ActiveSessionStageProps {
   versionOf: ComponentProps<typeof Transcript>["versionOf"];
   onQuoteIntoMain: (input: QuotePayload) => void;
   onQuoteIntoAside: (input: QuotePayload) => void;
+  onGitChanged?: (status: GitStatus) => void;
   onAttachIntoMain: (absPath: string) => void;
   onAttachIntoAside: (absPath: string) => void;
   onAttachImageIntoMain: (image: import("../lib/types").Image) => void;
@@ -205,6 +206,7 @@ export function ActiveSessionStage(props: ActiveSessionStageProps) {
                   onOpenSource={(relPath, line) => wb.openWorkbenchFile(relPath, false, line)}
                   onQuoteToMain={props.onQuoteIntoMain}
                   onQuoteToAside={canAside ? props.onQuoteIntoAside : undefined}
+                  onGitChanged={props.onGitChanged}
                 />
               </Suspense>
             )}
@@ -341,6 +343,8 @@ export interface AppRightPanelProps {
   gitPane?: ComponentProps<typeof SidePanel>["gitPane"];
   gitCount?: number;
   summonTab: { id: number; tab: PanelTab } | null;
+  requestedStudioMode?: { id: number; mode: StudioMode } | null;
+  onLandSession?: (id: string) => void;
   drafts: ComponentProps<typeof Composer>["drafts"];
   providers: Provider[];
   defaultEffort: string;
@@ -420,7 +424,16 @@ export function AppRightPanel(props: AppRightPanelProps) {
           <SidePanel
             key={JSON.stringify([active?.workspace, replaying])}
             studioPane={active && props.isProjectSession && !replaying ? (
-              <Studio key={active.id} active={active} sessions={props.sessions} onOpen={props.onOpenSession} onError={props.onError} onQuote={props.onQuoteIntoChat} />
+              <Studio
+                key={active.id}
+                active={active}
+                sessions={props.sessions}
+                requestedMode={props.requestedStudioMode}
+                onOpen={props.onOpenSession}
+                onLand={props.onLandSession}
+                onError={props.onError}
+                onQuote={props.onQuoteIntoChat}
+              />
             ) : undefined}
             files={props.files}
             runs={props.runs}

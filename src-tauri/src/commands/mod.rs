@@ -14,6 +14,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
     tauri::generate_handler![
         // Sessions & turns
         sessions::list_sessions,
+        sessions::list_session_board,
         sessions::get_session_item,
         sessions::aside_session,
         sessions::start_aside,
@@ -63,6 +64,9 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         git::git_stage,
         git::git_unstage,
         git::git_discard,
+        git::git_stage_hunk,
+        git::git_unstage_hunk,
+        git::git_discard_hunk,
         git::git_discard_all,
         git::git_commit,
         git::git_branches,

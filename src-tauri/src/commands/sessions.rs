@@ -328,6 +328,147 @@ pub async fn list_sessions(app: State<'_, App>) -> Result<Vec<SessionItem>, Stri
         .map_err(|error| error.to_string())
 }
 
+/// Compact summary card for the global Session Board (`WS-3a`).
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionBoardCard {
+    #[serde(flatten)]
+    pub item: SessionItem,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_step: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_approval: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_dirty: Option<usize>,
+}
+
+fn truncate_preview(raw: &str, max_chars: usize) -> String {
+    let single: String = raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = single.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+fn extract_board_hints(events: &[odg_core::events::Envelope]) -> (Option<String>, Option<String>) {
+    use odg_core::events::Event;
+    use std::collections::HashSet;
+
+    let mut resolved_approvals = HashSet::new();
+    let mut answered_questions = HashSet::new();
+    let mut pending_approval: Option<String> = None;
+    let mut last_step: Option<String> = None;
+
+    for env in events.iter().rev() {
+        match &env.event {
+            Event::ApprovalResolved { tool_use_id, .. } => {
+                resolved_approvals.insert(tool_use_id.as_str());
+            }
+            Event::QuestionAnswered { tool_use_id, .. } => {
+                answered_questions.insert(tool_use_id.as_str());
+            }
+            Event::ApprovalRequested {
+                tool_use_id,
+                tool,
+                detail,
+                ..
+            } => {
+                if pending_approval.is_none() && !resolved_approvals.contains(tool_use_id.as_str()) {
+                    pending_approval = Some(truncate_preview(&format!("{tool}: {detail}"), 120));
+                }
+                if last_step.is_none() {
+                    last_step = Some(truncate_preview(&format!("{tool}: {detail}"), 100));
+                }
+            }
+            Event::QuestionAsked {
+                tool_use_id, questions, ..
+            } => {
+                if pending_approval.is_none()
+                    && !answered_questions.contains(tool_use_id.as_str())
+                    && let Some(first) = questions.first()
+                {
+                    pending_approval = Some(truncate_preview(&first.question, 120));
+                }
+            }
+            Event::AssistantMessage { content, .. } if last_step.is_none() => {
+                for block in content.iter().rev() {
+                    if block.get("type").and_then(|v| v.as_str()) == Some("text")
+                        && let Some(text) = block.get("text").and_then(|v| v.as_str())
+                        && !text.trim().is_empty()
+                    {
+                        last_step = Some(truncate_preview(text, 100));
+                        break;
+                    }
+                    if block.get("type").and_then(|v| v.as_str()) == Some("tool_use")
+                        && let Some(name) = block.get("name").and_then(|v| v.as_str())
+                    {
+                        last_step = Some(format!("tool: {name}"));
+                        break;
+                    }
+                }
+            }
+            Event::UserMessage { text, .. } if last_step.is_none() && !text.trim().is_empty() => {
+                last_step = Some(truncate_preview(text, 100));
+            }
+            _ => {}
+        }
+        if pending_approval.is_some() && last_step.is_some() {
+            break;
+        }
+    }
+
+    (last_step, pending_approval)
+}
+
+pub fn list_session_board_blocking<L: Llm + 'static>(core: &AppCore<L>) -> Vec<SessionBoardCard> {
+    let items = core.list_sessions_blocking();
+    let live = core.all_live();
+    let mut dirty_checks = 0usize;
+    items
+        .into_iter()
+        .filter(|item| item.summary.aside.is_none())
+        .map(|item| {
+            let (last_step, pending_approval) = if let Some(session) = live.get(&item.summary.id) {
+                extract_board_hints(&session.snapshot())
+            } else {
+                (None, None)
+            };
+            let worktree_dirty =
+                if item.summary.worktree.is_some() && item.summary.remote.is_none() && dirty_checks < 16 {
+                    dirty_checks += 1;
+                    let ws = PathBuf::from(&item.summary.workspace);
+                    odg_core::git::status_for_with_trust(&ws, None, item.project_trusted)
+                        .ok()
+                        .filter(|st| st.is_repo)
+                        .map(|st| st.conflicts.len() + st.staged.len() + st.unstaged.len() + st.untracked.len())
+                } else {
+                    None
+                };
+            SessionBoardCard {
+                item,
+                last_step,
+                pending_approval,
+                worktree_dirty,
+            }
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub async fn list_session_board(app: State<'_, App>) -> Result<Vec<SessionBoardCard>, String> {
+    let core = app.0.clone();
+    tokio::task::spawn_blocking(move || list_session_board_blocking(&core))
+        .await
+        .map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 pub async fn get_session_item(app: State<'_, App>, id: String) -> Result<SessionItem, String> {
     let core = app.0.clone();
