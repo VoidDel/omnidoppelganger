@@ -712,14 +712,14 @@ try {
       await page.evaluate(`${fileTab}.click()`);
     }
   }
-  const smokeDirItem = `[...document.querySelectorAll("button.tree-main")].find((b) => b.getAttribute("title") === "smoke-dir")`;
+  const smokeDirItem = `[...document.querySelectorAll('.explorer-scroll button.tree-main')].find((b) => b.getAttribute("title") === "smoke-dir")`;
   await page.waitFor("the smoke-dir folder in the file tree", `!!${smokeDirItem}`);
   check(
     (await page.evaluate(`${smokeDirItem}?.getAttribute("aria-expanded")`)) === "false",
     "a directory in the workbench file tree starts collapsed",
   );
   await page.evaluate(`${smokeDirItem}.click()`);
-  const smokeFileItem = `[...document.querySelectorAll("button.tree-main")].find((b) => b.getAttribute("title") === "smoke-dir/greeter.ts")`;
+  const smokeFileItem = `[...document.querySelectorAll('.explorer-scroll button.tree-main')].find((b) => b.getAttribute("title") === "smoke-dir/greeter.ts")`;
   await page.waitFor(
     "smoke-dir to expand and list greeter.ts",
     `${smokeDirItem}?.getAttribute("aria-expanded") === "true" && !!${smokeFileItem}`,
