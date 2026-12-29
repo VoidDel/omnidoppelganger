@@ -1134,4 +1134,14 @@ export const en: Messages = {
   "wf.openStageSession": "Open stage session",
   "wf.stageSummary": "Stage summary",
   "wf.stageError": "Stage error",
+
+  // Header branch switcher
+  "header.switchBranchTitle": "Checked-out Git branch (click to switch or create)",
+  "header.branchBusyTitle": "Cannot switch branches while the agent is busy",
+  "header.branchWorktreeTitle": "Dedicated worktree branch: switch branches from a main workspace session instead",
+  "header.branchSearchPlaceholder": "Filter branches or type a new branch name…",
+  "header.branchCreate": "Create & switch to \"{name}\"",
+  "header.branchEmpty": "No matching branches",
+  "header.branchLocked": "Checked out in another worktree",
+  "header.branchSwitchedNote": "Switched to branch {branch}.",
 };

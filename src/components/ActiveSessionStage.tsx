@@ -95,6 +95,7 @@ export interface ActiveSessionStageProps {
   onQuoteIntoMain: (input: QuotePayload) => void;
   onQuoteIntoAside: (input: QuotePayload) => void;
   onGitChanged?: (status: GitStatus) => void;
+  onBranchSwitched?: (item: SessionItem) => void;
   onAttachIntoMain: (absPath: string) => void;
   onAttachIntoAside: (absPath: string) => void;
   onAttachImageIntoMain: (image: import("../lib/types").Image) => void;
@@ -229,6 +230,8 @@ export function ActiveSessionStage(props: ActiveSessionStageProps) {
           showPanelToggle={props.panelToggleInHeader}
           remoteConnections={props.remoteConnections}
           onReconnectRemote={props.onReconnectRemote}
+          onBranchSwitched={props.onBranchSwitched}
+          onNote={props.onNote}
           onError={props.onError}
           onRename={(title) => api.renameSession(active.id, title).then(props.onSessionUpdated, props.onError)}
           onDelete={() => api.deleteSession(active.id).then(() => props.onDeleteSession(active.id), props.onError)}
@@ -366,9 +369,6 @@ export function ActiveSessionStage(props: ActiveSessionStageProps) {
                 key={active.id}
                 sessionKey={active.id}
                 workspace={active.workspace}
-                displayWorkspace={active.worktree?.origin}
-                branch={active.branch}
-                remote={active.remote}
                 drafts={props.drafts}
                 status={props.status}
                 providers={props.providers}

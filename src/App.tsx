@@ -609,6 +609,10 @@ export default function App() {
                   git.setGitState(nextStatus);
                   git.bumpRefresh();
                 }}
+                onBranchSwitched={(item) => {
+                  dispatch({ type: "session", item });
+                  git.bumpRefresh();
+                }}
                 onAttachIntoMain={attachIntoMain}
                 onAttachIntoAside={attachIntoAside}
                 onAttachImageIntoMain={attachImageIntoMain}

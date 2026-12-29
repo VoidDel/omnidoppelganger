@@ -10,9 +10,8 @@ import { modeHintFor, modesFor, nextMode } from "../lib/modes";
 import { type PasteKind, detectPasteKind, nextPastedFilename, shouldCollapsePaste } from "../lib/paste";
 import { estimateTokensUsd, formatUsd } from "../lib/pricing";
 import { CLI_INFO, cliOf } from "../lib/providers";
-import { remoteBadgeLabel } from "../lib/remote";
 import { type Offer, type SlashChoice, type SlashCommand, completion, offers, parse } from "../lib/slash";
-import type { FoundFile, Image, Mode, Picked, Provider, RawListedModel, RemoteTarget, Status } from "../lib/types";
+import type { FoundFile, Image, Mode, Picked, Provider, RawListedModel, Status } from "../lib/types";
 import { Mark } from "./Backdrop";
 import { Icon } from "./Icon";
 import { Light } from "./Light";
@@ -184,10 +183,6 @@ export interface ComposerProps {
   sessionKey?: string;
   /** Session workspace directory for `@` file mention autocomplete and attachment resolution. */
   workspace?: string;
-  /** Optional display workspace (e.g. worktree origin), Git branch, and remote target for the env footer strip. */
-  displayWorkspace?: string;
-  branch?: string | null;
-  remote?: RemoteTarget | null;
   drafts?: Map<string, ComposerDraft>;
   /** Words, quote chips, or file paths to put in the box (from fork, file tree attach, or code/chat quote); a new `id` applies it. */
   seed: ComposerSeed | null;
@@ -1354,6 +1349,77 @@ export function Composer(props: ComposerProps) {
                 <span className="label sr-only">引用文件</span>
               </button>
             )}
+            {!aside && (
+              <Popup
+                name={t("composer.stashTitle")}
+                title={t("composer.stashTitle")}
+                label={
+                  <span className={`composer-stash-trigger ${stash.items.length > 0 ? "has-items" : ""}`}>
+                    <Icon name="bookmark" size={14} />
+                    {stash.items.length > 0 && <span className="stash-count-pill mono">{stash.items.length}</span>}
+                    <span className="label sr-only">
+                      {stash.items.length > 0 ? t("composer.stashCount", { count: stash.items.length }) : t("composer.stashSave")}
+                    </span>
+                  </span>
+                }
+              >
+                {(close) => (
+                  <div className="stash-menu">
+                    {text.trim() && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="stash-save-btn"
+                        onClick={() => {
+                          stash.save(text);
+                          setText("");
+                          close();
+                        }}
+                      >
+                        <Icon name="bookmark" size={13} />
+                        <span>{t("composer.stashSave")}</span>
+                      </button>
+                    )}
+                    {stash.items.length === 0 ? (
+                      <p className="menu-note">{t("composer.stashEmpty")}</p>
+                    ) : (
+                      <div className="stash-list">
+                        {stash.items.map((item) => (
+                          <div key={item.id} className="stash-row">
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="stash-restore"
+                              title={item.text}
+                              onClick={() => {
+                                setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${item.text}` : item.text));
+                                stash.remove(item.id);
+                                close();
+                                requestAnimationFrame(() => input.current?.focus());
+                              }}
+                            >
+                              {item.text}
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-button tiny"
+                              aria-label={t("composer.stashDelete")}
+                              title={t("composer.stashDelete")}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                stash.remove(item.id);
+                              }}
+                            >
+                              <Icon name="x-lg" size={11} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </Popup>
+            )}
             <Popup
               name="心法"
               summon={modelSummon}
@@ -1751,102 +1817,6 @@ export function Composer(props: ComposerProps) {
               </button>
             )}
           </div>
-          {!aside && (props.displayWorkspace || props.workspace || stash.items.length > 0 || text.trim().length > 0) && (() => {
-            const shownWs = props.displayWorkspace ?? props.workspace ?? "";
-            const folder = shownWs ? shownWs.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || shownWs : "";
-            return (
-              <div className="composer-env">
-                <div className="composer-env-left mono">
-                  {props.remote ? (
-                    <span className="composer-env-item remote" title={shownWs}>
-                      <Icon name="plug" size={11} />
-                      <span>{remoteBadgeLabel(props.remote)}</span>
-                      {folder && <span>· {folder}</span>}
-                    </span>
-                  ) : folder ? (
-                    <span className="composer-env-item" title={shownWs}>
-                      <Icon name="folder2" size={11} />
-                      <span>{folder}</span>
-                    </span>
-                  ) : null}
-                  {props.branch && (
-                    <span className="composer-env-item" title={props.branch}>
-                      <Icon name="diagram-2" size={11} />
-                      <span>{props.branch}</span>
-                    </span>
-                  )}
-                </div>
-                <div className="composer-env-right">
-                  <Popup
-                    name={t("composer.stashTitle")}
-                    title={t("composer.stashTitle")}
-                    label={
-                      <span className="composer-stash-trigger">
-                        <Icon name="bookmark" size={11} />
-                        <span>{stash.items.length > 0 ? t("composer.stashCount", { count: stash.items.length }) : t("composer.stashSave")}</span>
-                      </span>
-                    }
-                  >
-                    {(close) => (
-                      <div className="stash-menu">
-                        {text.trim() && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="stash-save-btn"
-                            onClick={() => {
-                              stash.save(text);
-                              setText("");
-                              close();
-                            }}
-                          >
-                            <Icon name="bookmark" size={13} />
-                            <span>{t("composer.stashSave")}</span>
-                          </button>
-                        )}
-                        {stash.items.length === 0 ? (
-                          <p className="menu-note">{t("composer.stashEmpty")}</p>
-                        ) : (
-                          <div className="stash-list">
-                            {stash.items.map((item) => (
-                              <div key={item.id} className="stash-row">
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  className="stash-restore"
-                                  title={item.text}
-                                  onClick={() => {
-                                    setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${item.text}` : item.text));
-                                    stash.remove(item.id);
-                                    close();
-                                    requestAnimationFrame(() => input.current?.focus());
-                                  }}
-                                >
-                                  {item.text}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="icon-button tiny"
-                                  aria-label={t("composer.stashDelete")}
-                                  title={t("composer.stashDelete")}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    stash.remove(item.id);
-                                  }}
-                                >
-                                  <Icon name="x-lg" size={11} />
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </Popup>
-                </div>
-              </div>
-            );
-          })()}
         </div>
       </div>
     </div>

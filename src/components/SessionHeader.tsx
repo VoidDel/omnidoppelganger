@@ -1,10 +1,207 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n";
+import { api } from "../lib/api";
 import { remoteBadgeLabel, remoteConnectionKey } from "../lib/remote";
-import type { RemoteConnectionStatus, SessionItem } from "../lib/types";
+import type { GitBranch, RemoteConnectionStatus, SessionItem } from "../lib/types";
 import { ConfirmBubble } from "./ConfirmBubble";
 import { Icon } from "./Icon";
 import { PortForwardPopover } from "./PortForwardPopover";
+
+function HeaderBranchPicker({
+  session,
+  busy,
+  replaying,
+  onBranchSwitched,
+  onNote,
+  onError,
+}: {
+  session: SessionItem;
+  busy: boolean;
+  replaying: boolean;
+  onBranchSwitched?: (item: SessionItem) => void;
+  onNote?: (note: string) => void;
+  onError?: (err: unknown) => void;
+}) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [branches, setBranches] = useState<GitBranch[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [switching, setSwitching] = useState(false);
+  const [query, setQuery] = useState("");
+  const wrapRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    setOpen(false);
+    setQuery("");
+  }, [session.id, session.branch]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (wrapRef.current && event.target instanceof Node && wrapRef.current.contains(event.target)) return;
+      setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    const list = needle ? branches.filter((b) => b.name.toLowerCase().includes(needle)) : branches;
+    return [...list].sort((a, b) => Number(a.remote) - Number(b.remote));
+  }, [branches, query]);
+
+  const trimmed = query.trim();
+  const exactExists = trimmed.length > 0 && branches.some((b) => b.name === trimmed);
+
+  if (!session.branch) return null;
+
+  if (session.worktree) {
+    return (
+      <span className="branch" title={t("header.branchWorktreeTitle")}>
+        <Icon name="diagram-2" size={12} />
+        {session.branch}
+      </span>
+    );
+  }
+
+  if (!onBranchSwitched) {
+    return (
+      <span className="branch" title={t("header.switchBranchTitle")}>
+        <Icon name="diagram-2" size={12} />
+        {session.branch}
+      </span>
+    );
+  }
+
+  const toggleOpen = () => {
+    if (busy || replaying || switching) return;
+    const next = !open;
+    setOpen(next);
+    setQuery("");
+    if (next) {
+      setLoading(true);
+      api
+        .gitBranches(session.id)
+        .then(setBranches, (err) => {
+          setOpen(false);
+          onError?.(err);
+        })
+        .finally(() => setLoading(false));
+    }
+  };
+
+  const checkout = async (name: string, create = false) => {
+    const target = name.trim();
+    if (!target || switching) return;
+    if (!create && target === session.branch) {
+      setOpen(false);
+      return;
+    }
+    setSwitching(true);
+    try {
+      const updated = await api.gitCheckout(session.id, target, create);
+      setOpen(false);
+      setQuery("");
+      onBranchSwitched(updated);
+      onNote?.(t("header.branchSwitchedNote", { branch: updated.branch ?? target }));
+    } catch (err) {
+      onError?.(err);
+    } finally {
+      setSwitching(false);
+    }
+  };
+
+  return (
+    <span ref={wrapRef} className="header-branch-wrap">
+      <button
+        type="button"
+        className={`branch branch-trigger ${open ? "open" : ""}`}
+        disabled={busy || replaying || switching}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={busy ? t("header.branchBusyTitle") : t("header.switchBranchTitle")}
+        onClick={toggleOpen}
+      >
+        <Icon name="diagram-2" size={12} />
+        <span>{session.branch}</span>
+        <Icon name="chevron-down" size={10} />
+      </button>
+      {open && (
+        <div className="header-branch-menu" role="menu" aria-label={t("header.switchBranchTitle")}>
+          <div className="header-branch-search">
+            <Icon name="search" size={12} />
+            <input
+              type="text"
+              className="header-branch-input mono"
+              autoFocus
+              value={query}
+              placeholder={t("header.branchSearchPlaceholder")}
+              aria-label={t("header.branchSearchPlaceholder")}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && trimmed) {
+                  e.preventDefault();
+                  if (exactExists) void checkout(trimmed, false);
+                  else void checkout(trimmed, true);
+                }
+              }}
+            />
+          </div>
+          {trimmed && !exactExists && (
+            <button
+              type="button"
+              role="menuitem"
+              className="header-branch-item create"
+              disabled={switching}
+              onClick={() => void checkout(trimmed, true)}
+            >
+              <Icon name="plus-lg" size={12} />
+              <span>{t("header.branchCreate", { name: trimmed })}</span>
+            </button>
+          )}
+          <div className="header-branch-list">
+            {loading ? (
+              <p className="header-branch-empty muted">…</p>
+            ) : filtered.length === 0 ? (
+              <p className="header-branch-empty muted">{t("header.branchEmpty")}</p>
+            ) : (
+              filtered.map((b) => (
+                <button
+                  key={`${b.remote ? "r:" : "l:"}${b.name}`}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={b.current}
+                  className={`header-branch-item ${b.current ? "current" : ""}`}
+                  disabled={switching || b.locked_elsewhere}
+                  title={b.locked_elsewhere ? t("header.branchLocked") : b.name}
+                  onClick={() => void checkout(b.name, false)}
+                >
+                  <span className="header-branch-check" aria-hidden="true">
+                    {b.current && <Icon name="check-lg" size={12} />}
+                  </span>
+                  <span className="header-branch-name mono">{b.name}</span>
+                  {b.remote && <span className="header-branch-tag">remote</span>}
+                  {b.locked_elsewhere && <span className="header-branch-tag">{t("header.branchLocked")}</span>}
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </span>
+  );
+}
 
 export interface SessionHeaderProps {
   session: SessionItem;
@@ -41,6 +238,9 @@ export interface SessionHeaderProps {
   showPanelToggle?: boolean;
   remoteConnections?: RemoteConnectionStatus[];
   onReconnectRemote?: () => void;
+  /** Called after switching/creating a Git branch directly from the header branch pill. */
+  onBranchSwitched?: (item: SessionItem) => void;
+  onNote?: (note: string) => void;
   onError?: (err: unknown) => void;
   onRename: (title: string) => void;
   onDelete: () => void;
@@ -70,6 +270,8 @@ export function SessionHeader({
   showPanelToggle = true,
   remoteConnections,
   onReconnectRemote,
+  onBranchSwitched,
+  onNote,
   onError,
   onRename,
   onDelete,
@@ -144,12 +346,14 @@ export function SessionHeader({
           <span className="path" title={session.worktree ? `独立工作树在 ${session.workspace}` : session.workspace}>
             {session.worktree?.origin ?? session.workspace}
           </span>
-          {session.branch && (
-            <span className="branch" title={session.worktree ? "独立工作树的分支：分身在这上面干活，并回之前不碰洞府里的文件" : "洞府里检出的 Git 分支"}>
-              <Icon name="diagram-2" size={12} />
-              {session.branch}
-            </span>
-          )}
+          <HeaderBranchPicker
+            session={session}
+            busy={busy}
+            replaying={replaying}
+            onBranchSwitched={onBranchSwitched}
+            onNote={onNote}
+            onError={onError}
+          />
           {session.parent && (() => {
             const chain = ancestors && ancestors.length > 0 ? ancestors : parent ? [parent] : [];
             if (chain.length > 1 && onOpenAncestor) {

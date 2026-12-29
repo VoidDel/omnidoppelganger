@@ -2040,59 +2040,28 @@ button.select-button .bi {
   font-variant-numeric: tabular-nums;
 }
 
-/* Whisper-quiet environment & prompt-stash footer below composer controls */
-.composer-env {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 4px 12px 6px;
-  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
-  background: color-mix(in srgb, var(--well) 55%, var(--sheet));
-  border-radius: 0 0 calc(var(--r-paper) - 1px) calc(var(--r-paper) - 1px);
-  font-size: var(--t-tiny);
-  color: var(--ink-2);
-}
-
-.composer-env-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.composer-env-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.composer-env-item.remote {
-  color: var(--jade);
-  font-weight: 500;
-}
-
-.composer-env-right {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-}
-
-.composer-env-right .pick-button {
-  min-height: 22px;
-  padding: 1px 6px;
-  font-size: var(--t-tiny);
-}
-
+/* Compact prompt-stash bookmark button in composer toolbar */
 .composer-stash-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+}
+
+.composer-stash-trigger.has-items {
+  color: var(--jade);
+}
+
+.stash-count-pill {
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--jade-tint);
+  color: var(--jade-tint-ink);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
 }
 
 .stash-menu {

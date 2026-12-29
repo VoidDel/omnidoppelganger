@@ -651,4 +651,8 @@ export const zhPlain: Messages = {
   "wf.inspectHint": "点击流程图中的任意节点，查看该阶段的权限模式、审批关卡与提示词预览。",
   "wf.modeLabel": "权限模式",
   "wf.openStageSession": "打开阶段会话",
+
+  // Header branch switcher
+  "header.branchBusyTitle": "会话正在运行或等待审批，暂不能切换分支",
+  "header.branchWorktreeTitle": "独立工作树的专属分支：不能直接切换，请在主工作区会话切换分支",
 };

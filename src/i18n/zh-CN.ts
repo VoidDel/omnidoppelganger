@@ -1133,6 +1133,16 @@ export const zhCN = {
   "wf.openStageSession": "查看阶段分身",
   "wf.stageSummary": "阶段摘要",
   "wf.stageError": "阶段错误",
+
+  // Header branch switcher
+  "header.switchBranchTitle": "当前 Git 分支（点击切换或新建分支）",
+  "header.branchBusyTitle": "分身正在运功或候旨，暂不能切换分支",
+  "header.branchWorktreeTitle": "独立工作树的专属分支：不能直接切换，请在主洞府分身切分支",
+  "header.branchSearchPlaceholder": "搜索分支或输入新分支名…",
+  "header.branchCreate": "新建并切换到「{name}」",
+  "header.branchEmpty": "没有匹配的分支",
+  "header.branchLocked": "已在其他工作树检出",
+  "header.branchSwitchedNote": "已切换到分支 {branch}。",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

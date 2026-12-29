@@ -1776,6 +1776,156 @@
   white-space: nowrap;
 }
 
+.header-branch-wrap {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.main-header .branch-trigger {
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--r-control);
+  background: transparent;
+  cursor: pointer;
+  transition: color var(--d-quick) ease, background var(--d-quick) ease, border-color var(--d-quick) ease;
+}
+
+.main-header .branch-trigger:hover:not(:disabled),
+.main-header .branch-trigger.open {
+  color: var(--ink);
+  background: var(--sheet);
+  border-color: var(--line);
+}
+
+.main-header .branch-trigger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.header-branch-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  min-width: 240px;
+  max-width: 320px;
+  padding: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.header-branch-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--sheet);
+  color: var(--ink-2);
+}
+
+.header-branch-search:focus-within {
+  border-color: var(--jade);
+}
+
+.header-branch-input {
+  flex: 1 1 0;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--t-micro);
+  outline: none;
+}
+
+.header-branch-list {
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.header-branch-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--t-micro);
+  text-align: left;
+  cursor: pointer;
+}
+
+.header-branch-item:hover:not(:disabled) {
+  background: var(--wash);
+}
+
+.header-branch-item.current {
+  color: var(--jade-tint-ink);
+  background: var(--jade-soft);
+  font-weight: 600;
+}
+
+.header-branch-item.create {
+  color: var(--jade);
+  font-weight: 600;
+  border-bottom: 1px dashed var(--line);
+  border-radius: var(--r-control) var(--r-control) 0 0;
+  padding-bottom: 6px;
+}
+
+.header-branch-item:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.header-branch-check {
+  flex: none;
+  width: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--jade);
+}
+
+.header-branch-name {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.header-branch-tag {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--well);
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+  font-size: 10px;
+}
+
+.header-branch-empty {
+  margin: 0;
+  padding: 8px;
+  text-align: center;
+  font-size: var(--t-micro);
+}
+
 /* On a 子分身's page: where it came from, and the way back. */
 /* Where the session comes from, in the small line under its title: a word to follow, like the branch beside it. */
 .main-header .kin-link {
