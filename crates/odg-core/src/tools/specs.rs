@@ -409,10 +409,14 @@ pub fn memory_specs() -> Vec<Value> {
 pub fn delegate_spec() -> Value {
     json!({
         "name": "delegate",
-        "description": format!("Hand parts of the work to subagents. Each task goes to its own subagent, which shares your workspace unless worktree is true; they all work at the same time, and this call returns once every one has finished, with what each reported. Use it when the work splits into parts that do not depend on each other: looking into several areas of the code at once, or changing files that have nothing to do with each other. A subagent knows nothing of this conversation, so each task must stand on its own: say what to do, where, what is already known, and what to report back. Set `read_only` true on tasks that only read, search, or analyze, so those subagents cannot modify files. Use unique names. Prefer worktree=true for parallel Git edits unless tasks need uncommitted files. Review and land each branch separately. For coordination, tell teammates who should send and who should receive via team_message. External CLI agents may not support these tools. Keep for yourself what is quick, and what depends on something you have yet to learn. At most {SUBAGENTS} tasks a call."),
+        "description": format!("Hand parts of the work to subagents. Each task goes to its own subagent, which shares your workspace unless worktree is true; they all work at the same time. By default this call waits until every subagent finishes and returns what each reported. Set `background: true` to launch them without blocking and collect results later via `await_subagents` (or cancel one via `stop_subagent`). Pass `resume_session` with an existing idle child session id to send a follow-up task to that subagent while keeping its prior context and worktree. A freshly spawned subagent knows nothing of this conversation, so each new task must stand on its own. Set `read_only` true on tasks that only read, search, or analyze. Use unique names. Prefer worktree=true for parallel Git edits unless tasks need uncommitted files. Review and land each branch separately. For coordination, tell teammates who should send and who should receive via team_message. External CLI agents may not support these tools. At most {SUBAGENTS} tasks a call."),
         "input_schema": {
             "type": "object",
             "properties": {
+                "background": {
+                    "type": "boolean",
+                    "description": "When true, return immediately after starting the subagents instead of waiting. Collect their reports later with `await_subagents`. Default false."
+                },
                 "tasks": {
                     "type": "array",
                     "description": "The parts of the work, one subagent each.",
@@ -420,7 +424,8 @@ pub fn delegate_spec() -> Value {
                         "type": "object",
                         "properties": {
                             "name": { "type": "string", "description": "A few words to tell this subagent from the others, shown to the user." },
-                            "task": { "type": "string", "description": "Everything the subagent needs to do the part on its own." },
+                            "task": { "type": "string", "description": "Everything the subagent needs to do the part on its own (or the follow-up instruction when resuming)." },
+                            "resume_session": { "type": "string", "description": "Optional session id of an existing idle child subagent of this session to continue with this follow-up task, preserving its conversation history and worktree." },
                             "provider": {"type":"string","description":"Optional configured provider instance ID (e.g. openai or anthropic). Use only when requested; changing providers can share code with another service."},
                             "model": {"type":"string","description":"Optional model ID. Inherit current model or use new provider default."},
                             "worktree": {"type":"boolean","description":"Create a separate Git worktree from HEAD. No uncommitted files or automatic merge."},
@@ -433,6 +438,46 @@ pub fn delegate_spec() -> Value {
                 }
             },
             "required": ["tasks"]
+        }
+    })
+}
+
+/// Wait for background subagents launched via `delegate(background: true)` and collect their structured reports.
+pub fn await_subagents_spec() -> Value {
+    json!({
+        "name": "await_subagents",
+        "description": "Wait for background subagents launched with `delegate(background: true)` to finish and return their reports. Omit `sessions` to wait for all pending background subagents.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "sessions": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Optional list of background subagent session ids to wait for. Omit to wait for all pending background subagents."
+                },
+                "timeout_secs": {
+                    "type": "integer",
+                    "description": "Optional maximum seconds to wait before returning partial status (1 to 600). Omit to wait until finished."
+                }
+            }
+        }
+    })
+}
+
+/// Cancel a single running subagent without stopping the parent turn or sibling subagents.
+pub fn stop_subagent_spec() -> Value {
+    json!({
+        "name": "stop_subagent",
+        "description": "Stop a single running child subagent by its session id without cancelling your own turn or other subagents.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "session": {
+                    "type": "string",
+                    "description": "The session id of the child subagent to stop."
+                }
+            },
+            "required": ["session"]
         }
     })
 }

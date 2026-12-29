@@ -381,6 +381,224 @@ impl<L: Llm> Inner<L> {
         result
     }
 
+    /// Re-open or reuse an existing idle direct child subagent of this session for a follow-up task,
+    /// preserving its conversation history and worktree while enforcing read-only & ownership invariants.
+    fn resume_child(
+        self: &std::sync::Arc<Self>,
+        session_id: &str,
+        task: &tools::DelegateTask,
+        persona: Option<crate::plugins::SubagentPersona>,
+        member: super::team::Member,
+    ) -> Result<Session<L>, String> {
+        let existing = self.children.lock_unpoisoned().get(session_id).cloned();
+        let child = if let Some(child) = existing {
+            if child.status() != Status::Idle {
+                return Err(format!(
+                    "Subagent `{session_id}` is still running; wait with `await_subagents` or stop it first."
+                ));
+            }
+            if child.inner.read_only && task.allow_delegate {
+                return Err("Restricted agents cannot delegate.".into());
+            }
+            if child.summary().archived {
+                let _ = child.set_archived(false);
+            }
+            child
+        } else {
+            let log = self
+                .store
+                .open(session_id)
+                .map_err(|error| format!("Cannot resume subagent `{session_id}`: {error}"))?;
+            if crate::session::parent(log.events()) != Some(self.id.as_str()) {
+                return Err(format!("Session `{session_id}` is not a child of this session."));
+            }
+            let was_read_only = crate::session::is_read_only(log.events());
+            let effective_read_only = was_read_only || task.read_only || persona.as_ref().is_some_and(|p| p.read_only);
+            if task.allow_delegate && (effective_read_only || persona.as_ref().is_some_and(|p| !p.tools.is_empty())) {
+                return Err("Restricted agents cannot delegate.".into());
+            }
+            let root_user_messages: super::RootUserMessages = match &self.root_user_messages {
+                Some(existing) => existing.clone(),
+                None => {
+                    let root = std::sync::Arc::downgrade(self);
+                    std::sync::Arc::new(move || {
+                        let Some(root) = root.upgrade() else { return Vec::new() };
+                        let log = root.log.lock_unpoisoned();
+                        log.events()
+                            .iter()
+                            .filter_map(|envelope| match &envelope.event {
+                                Event::UserMessage { text, .. } => Some(text.clone()),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                }
+            };
+            let child = Session::new_with_read_only(
+                log,
+                self.llm.clone(),
+                self.tuning.clone(),
+                self.services.clone(),
+                self.events.clone(),
+                self.runtime.clone(),
+                effective_read_only,
+                Some(root_user_messages),
+                persona,
+            )
+            .map_err(|error| error.to_string())?;
+            if let Some(mem_src) = self.memory.lock_unpoisoned().clone() {
+                child.set_memory_source(mem_src);
+            } else if let Some(mem_override) = self.cached_memory_prompt.lock_unpoisoned().clone() {
+                child.set_memory_prompt_override(Some(mem_override));
+            }
+            if let Some(plugin_src) = self.plugins.lock_unpoisoned().clone() {
+                child.set_plugin_source(plugin_src);
+            }
+            if let Some(bridge) = self.host_bridge.lock_unpoisoned().clone() {
+                child.set_host_bridge(bridge);
+            }
+            if let Some(extra_skills) = self.extra_user_skills.lock_unpoisoned().clone() {
+                child.set_extra_user_skills(Some(extra_skills));
+            }
+            self.children
+                .lock_unpoisoned()
+                .insert(child.id().to_string(), child.clone());
+            child
+        };
+        let (mode, grants) = {
+            let state = self.state.lock_unpoisoned();
+            (state.mode, state.grants.clone())
+        };
+        let effective_mode = if mode == Mode::Bypass && child.inner.worktree.is_none() {
+            Mode::Auto
+        } else {
+            mode
+        };
+        {
+            let mut state = child.inner.state.lock_unpoisoned();
+            state.mode = effective_mode;
+            state.grants = grants;
+        }
+        *child.inner.team.lock_unpoisoned() = Some(std::sync::Arc::new(member));
+        let _ = child.set_archived(false);
+        Ok(child)
+    }
+
+    fn collect_subagent_report(
+        &self,
+        tool_use_id: &str,
+        name: &str,
+        agent_tag: Option<&str>,
+        resumed: bool,
+        elapsed_ms: u64,
+        child: &Session<L>,
+    ) -> (bool, Vec<String>, Value) {
+        if let Some(member) = child.inner.team.lock_unpoisoned().take() {
+            member.depart();
+        }
+        let child_events = child.snapshot();
+        let (said, reason, error) = crate::session::report(&child_events);
+        let completed = reason == "completed";
+        let note = match reason.as_str() {
+            "completed" => String::new(),
+            "running" => "[This subagent was still working when the turn was stopped.]\n".to_string(),
+            other => format!(
+                "[This subagent stopped before finishing ({}); what follows is the last thing it said.]\n",
+                error.as_deref().unwrap_or(other)
+            ),
+        };
+        let said = if said.trim().is_empty() {
+            "(it said nothing)".to_string()
+        } else {
+            said
+        };
+        let summary_excerpt = {
+            let compact = said.split_whitespace().collect::<Vec<_>>().join(" ");
+            if compact.is_empty() || compact == "(it said nothing)" {
+                None
+            } else {
+                let mut excerpt: String = compact.chars().take(220).collect();
+                if compact.chars().count() > 220 {
+                    excerpt.push('…');
+                }
+                Some(excerpt)
+            }
+        };
+        let changed_files = {
+            let mut touched: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for env in &child_events {
+                match &env.event {
+                    Event::FilesMade { files, .. } => {
+                        for file in files {
+                            touched.insert(file.clone());
+                        }
+                    }
+                    Event::ToolResult {
+                        is_error: false,
+                        meta,
+                        tool,
+                        ..
+                    } if matches!(
+                        tool.as_str(),
+                        "edit_file" | "write_file" | "delete_file" | "move_file" | "generate_image"
+                    ) =>
+                    {
+                        if let Some(file) = meta.get("file").and_then(Value::as_str) {
+                            touched.insert(file.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            touched.len()
+        };
+        let attr = match agent_tag {
+            Some(a) => format!("name=\"{name}\" session=\"{}\" agent=\"{a}\"", child.id()),
+            None => format!("name=\"{name}\" session=\"{}\"", child.id()),
+        };
+        let mut parts = vec![format!("<subagent {attr}>\n{note}{said}\n</subagent>")];
+        let mut entry = json!({ "session": child.id(), "name": name, "reason": reason });
+        entry["provider"] = json!(child.inner.provider());
+        entry["model"] = json!(child.inner.model());
+        entry["elapsed_ms"] = json!(elapsed_ms);
+        if resumed {
+            entry["resumed"] = json!(true);
+        }
+        if let Some(summary) = &summary_excerpt {
+            entry["summary"] = json!(summary);
+        }
+        if changed_files > 0 {
+            entry["changed_files"] = json!(changed_files);
+        }
+        let own_branch = child
+            .worktree()
+            .filter(|wt| Some(*wt) != self.worktree.as_ref())
+            .map(|wt| wt.branch.clone());
+        if let Some(wt) = child.worktree().filter(|wt| Some(*wt) != self.worktree.as_ref()) {
+            entry["branch"] = json!(wt.branch);
+            parts.push(format!(
+                "Independent branch {} in {}. Review before merging with odg --land {}.",
+                wt.branch,
+                wt.checkout,
+                child.id()
+            ));
+        }
+        if let Some(a) = agent_tag {
+            entry["agent"] = json!(a);
+        }
+        let _ = self.append(Event::SubagentFinished {
+            tool_use_id: tool_use_id.to_string(),
+            session: child.id().to_string(),
+            name: name.to_string(),
+            reason,
+            summary: summary_excerpt,
+            changed_files: (changed_files > 0).then_some(changed_files),
+            branch: own_branch,
+            elapsed_ms: Some(elapsed_ms),
+        });
+        (completed, parts, entry)
+    }
+
     /// Put the agent's questions to the user and wait for the answers: for good where the user is
     /// taken to be there, for `approval_wait` in auto and bypass mode, where nobody may be. `None` when
     /// the turn was stopped meanwhile.
@@ -533,6 +751,7 @@ impl<L: Llm> Inner<L> {
             Ok(tasks) => tasks,
             Err(message) => return Ok(ToolOutput::error(message)),
         };
+        let background = input["background"] == true;
         let tasks_len = tasks.len();
         let parent_team = self.team.lock_unpoisoned().clone();
         let remaining = parent_team.as_ref().and_then(|member| member.budget.as_deref());
@@ -545,6 +764,7 @@ impl<L: Llm> Inner<L> {
             name: String,
             agent: Option<String>,
             task: String,
+            resumed: bool,
             sent: bool,
             child: Result<Session<L>, String>,
         }
@@ -580,15 +800,19 @@ impl<L: Llm> Inner<L> {
                 .ok()
                 .and_then(|p| p.as_ref().map(|p| p.name.clone()))
                 .or_else(|| task.agent.clone());
+            let resumed = task.resume_session.is_some();
             let child = match resolved_persona {
                 Err(e) => Err(e),
                 Ok(persona) => {
                     let owner = self.clone();
                     let spec = task.clone();
-                    tokio::task::spawn_blocking(move || owner.spawn(&spec, persona, member))
-                        .await
-                        .map_err(|e| e.to_string())
-                        .and_then(|result| result)
+                    tokio::task::spawn_blocking(move || match spec.resume_session.as_deref() {
+                        Some(sid) => owner.resume_child(sid, &spec, persona, member),
+                        None => owner.spawn(&spec, persona, member),
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|result| result)
                 }
             };
             if let Ok(child) = &child {
@@ -603,6 +827,7 @@ impl<L: Llm> Inner<L> {
                 task: task.task,
                 name: task.name,
                 agent: agent_tag,
+                resumed,
                 sent: false,
                 child,
             });
@@ -617,10 +842,11 @@ impl<L: Llm> Inner<L> {
                 } else {
                     // Cancelled before this subagent ever started: clean up any freshly created
                     // unused worktree and drop its handle so cancelled spawns never leak checkouts.
-                    if let Some(wt) = child
-                        .worktree()
-                        .filter(|wt| Some(*wt) != self.worktree.as_ref())
-                        .cloned()
+                    if !item.resumed
+                        && let Some(wt) = child
+                            .worktree()
+                            .filter(|wt| Some(*wt) != self.worktree.as_ref())
+                            .cloned()
                     {
                         let _ = crate::worktree::remove(&wt);
                     }
@@ -634,6 +860,77 @@ impl<L: Llm> Inner<L> {
             if unused > 0 {
                 left.fetch_add(unused, std::sync::atomic::Ordering::AcqRel);
             }
+        }
+        if background {
+            let mut launched_lines = Vec::new();
+            let mut agents = Vec::new();
+            let mut bg = self.bg_subagents.lock_unpoisoned();
+            for item in started {
+                match item.child {
+                    Ok(child) if item.sent => {
+                        let own_branch = child
+                            .worktree()
+                            .filter(|wt| Some(*wt) != self.worktree.as_ref())
+                            .map(|wt| wt.branch.clone());
+                        let mut entry = json!({
+                            "session": child.id(),
+                            "name": item.name,
+                            "reason": "running",
+                            "provider": child.inner.provider(),
+                            "model": child.inner.model(),
+                        });
+                        if item.resumed {
+                            entry["resumed"] = json!(true);
+                        }
+                        if let Some(b) = &own_branch {
+                            entry["branch"] = json!(b);
+                        }
+                        if let Some(a) = &item.agent {
+                            entry["agent"] = json!(a);
+                        }
+                        launched_lines.push(format!(
+                            "- `{}` (session `{}`{})",
+                            item.name,
+                            child.id(),
+                            own_branch
+                                .as_deref()
+                                .map_or(String::new(), |b| format!(", branch `{b}`"))
+                        ));
+                        agents.push(entry);
+                        bg.push(super::BgSubagent {
+                            tool_use_id: tool_use_id.to_string(),
+                            name: item.name,
+                            agent: item.agent,
+                            resumed: item.resumed,
+                            started_at: batch_started_at,
+                            child,
+                        });
+                    }
+                    Ok(_) => {
+                        launched_lines.push(format!("- `{}` (cancelled before start)", item.name));
+                        agents.push(json!({ "name": item.name, "reason": "cancelled" }));
+                    }
+                    Err(error) => {
+                        launched_lines.push(format!("- `{}` (failed to start: {error})", item.name));
+                        let mut entry =
+                            json!({ "session": Value::Null, "name": item.name, "reason": "error", "error": error });
+                        if let Some(a) = &item.agent {
+                            entry["agent"] = json!(a);
+                        }
+                        agents.push(entry);
+                    }
+                }
+            }
+            drop(bg);
+            return Ok(ToolOutput {
+                content: format!(
+                    "Started {sent_count} background subagent(s). Call `await_subagents` to collect their reports or `stop_subagent` to cancel one:\n{}",
+                    launched_lines.join("\n")
+                ),
+                is_error: sent_count == 0,
+                meta: json!({ "background": true, "agents": agents }),
+                images: Vec::new(),
+            });
         }
         let children: Vec<&Session<L>> = started
             .iter()
@@ -664,9 +961,11 @@ impl<L: Llm> Inner<L> {
         let mut parts = Vec::new();
         let mut agents = Vec::new();
         let mut finished = 0;
+        let elapsed_ms = batch_started_at.elapsed().as_millis() as u64;
         for StartedDelegate {
             name,
             agent: agent_tag,
+            resumed,
             sent,
             child,
             ..
@@ -674,107 +973,18 @@ impl<L: Llm> Inner<L> {
         {
             match child {
                 Ok(child) if *sent => {
-                    child.inner.team.lock_unpoisoned().take();
-                    let child_events = child.snapshot();
-                    let (said, reason, error) = crate::session::report(&child_events);
-                    let note = match reason.as_str() {
-                        "completed" => {
-                            finished += 1;
-                            String::new()
-                        }
-                        "running" => "[This subagent was still working when the turn was stopped.]\n".to_string(),
-                        other => format!(
-                            "[This subagent stopped before finishing ({}); what follows is the last thing it said.]\n",
-                            error.as_deref().unwrap_or(other)
-                        ),
-                    };
-                    let said = if said.trim().is_empty() {
-                        "(it said nothing)".to_string()
-                    } else {
-                        said
-                    };
-                    let summary_excerpt = {
-                        let compact = said.split_whitespace().collect::<Vec<_>>().join(" ");
-                        if compact.is_empty() || compact == "(it said nothing)" {
-                            None
-                        } else {
-                            let mut excerpt: String = compact.chars().take(220).collect();
-                            if compact.chars().count() > 220 {
-                                excerpt.push('…');
-                            }
-                            Some(excerpt)
-                        }
-                    };
-                    let changed_files = {
-                        let mut touched: std::collections::HashSet<String> = std::collections::HashSet::new();
-                        for env in &child_events {
-                            match &env.event {
-                                Event::FilesMade { files, .. } => {
-                                    for file in files {
-                                        touched.insert(file.clone());
-                                    }
-                                }
-                                Event::ToolResult {
-                                    is_error: false,
-                                    meta,
-                                    tool,
-                                    ..
-                                } if matches!(
-                                    tool.as_str(),
-                                    "edit_file" | "write_file" | "delete_file" | "move_file" | "generate_image"
-                                ) =>
-                                {
-                                    if let Some(file) = meta.get("file").and_then(Value::as_str) {
-                                        touched.insert(file.to_string());
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                        touched.len()
-                    };
-                    let elapsed_ms = batch_started_at.elapsed().as_millis() as u64;
-                    let attr = match agent_tag {
-                        Some(a) => format!("name=\"{name}\" agent=\"{a}\""),
-                        None => format!("name=\"{name}\""),
-                    };
-                    parts.push(format!("<subagent {attr}>\n{note}{said}\n</subagent>"));
-                    let mut entry = json!({ "session": child.id(), "name": name, "reason": reason });
-                    entry["provider"] = json!(child.inner.provider());
-                    entry["model"] = json!(child.inner.model());
-                    entry["elapsed_ms"] = json!(elapsed_ms);
-                    if let Some(summary) = &summary_excerpt {
-                        entry["summary"] = json!(summary);
+                    let (completed, mut item_parts, entry) = self.collect_subagent_report(
+                        tool_use_id,
+                        name,
+                        agent_tag.as_deref(),
+                        *resumed,
+                        elapsed_ms,
+                        child,
+                    );
+                    if completed {
+                        finished += 1;
                     }
-                    if changed_files > 0 {
-                        entry["changed_files"] = json!(changed_files);
-                    }
-                    let own_branch = child
-                        .worktree()
-                        .filter(|wt| Some(*wt) != self.worktree.as_ref())
-                        .map(|wt| wt.branch.clone());
-                    if let Some(wt) = child.worktree().filter(|wt| Some(*wt) != self.worktree.as_ref()) {
-                        entry["branch"] = json!(wt.branch);
-                        parts.push(format!(
-                            "Independent branch {} in {}. Review before merging with odg --land {}.",
-                            wt.branch,
-                            wt.checkout,
-                            child.id()
-                        ));
-                    }
-                    if let Some(a) = agent_tag {
-                        entry["agent"] = json!(a);
-                    }
-                    let _ = self.append(Event::SubagentFinished {
-                        tool_use_id: tool_use_id.to_string(),
-                        session: child.id().to_string(),
-                        name: name.clone(),
-                        reason: reason.clone(),
-                        summary: summary_excerpt,
-                        changed_files: (changed_files > 0).then_some(changed_files),
-                        branch: own_branch,
-                        elapsed_ms: Some(elapsed_ms),
-                    });
+                    parts.append(&mut item_parts);
                     agents.push(entry);
                 }
                 Ok(_) => {
@@ -802,6 +1012,210 @@ impl<L: Llm> Inner<L> {
             meta: json!({ "agents": agents }),
             images: Vec::new(),
         })
+    }
+
+    /// Wait for background subagents launched via `delegate(background: true)` and return their reports.
+    pub(super) async fn await_subagents(
+        &self,
+        input: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<ToolOutput, String> {
+        let wanted: Option<std::collections::HashSet<String>> = input
+            .get("sessions")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .filter(|set: &std::collections::HashSet<String>| !set.is_empty());
+        let timeout_secs = input
+            .get("timeout_secs")
+            .and_then(Value::as_u64)
+            .map(|s| s.clamp(1, 600));
+
+        let targets: Vec<Session<L>> = {
+            let bg = self.bg_subagents.lock_unpoisoned();
+            bg.iter()
+                .filter(|item| wanted.as_ref().is_none_or(|w| w.contains(item.child.id())))
+                .map(|item| item.child.clone())
+                .collect()
+        };
+        if targets.is_empty() {
+            return Ok(ToolOutput::ok(
+                "No pending background subagents match the request.".to_string(),
+                json!({ "agents": [] }),
+            ));
+        }
+
+        async fn wait_all<L: Llm>(list: &[Session<L>]) {
+            for child in list {
+                child.wait_idle().await;
+            }
+        }
+        let timed_out = match timeout_secs {
+            Some(secs) => {
+                tokio::select! {
+                    () = wait_all(&targets) => false,
+                    () = tokio::time::sleep(std::time::Duration::from_secs(secs)) => true,
+                    () = cancel.cancelled() => {
+                        for child in &targets {
+                            child.cancel();
+                        }
+                        let _ = tokio::time::timeout(SUBAGENT_STOP, wait_all(&targets)).await;
+                        false
+                    }
+                }
+            }
+            None => {
+                tokio::select! {
+                    () = wait_all(&targets) => false,
+                    () = cancel.cancelled() => {
+                        for child in &targets {
+                            child.cancel();
+                        }
+                        let _ = tokio::time::timeout(SUBAGENT_STOP, wait_all(&targets)).await;
+                        false
+                    }
+                }
+            }
+        };
+
+        let mut completed_items = Vec::new();
+        let mut still_running = Vec::new();
+        {
+            let mut bg = self.bg_subagents.lock_unpoisoned();
+            let mut kept = Vec::new();
+            for item in bg.drain(..) {
+                let matches = wanted.as_ref().is_none_or(|w| w.contains(item.child.id()));
+                if matches && item.child.status() == Status::Idle {
+                    completed_items.push(item);
+                } else {
+                    if matches {
+                        still_running.push((item.name.clone(), item.child.id().to_string()));
+                    }
+                    kept.push(item);
+                }
+            }
+            *bg = kept;
+        }
+
+        let mut parts = Vec::new();
+        let mut agents = Vec::new();
+        let mut finished = 0usize;
+        for item in completed_items {
+            let elapsed_ms = item.started_at.elapsed().as_millis() as u64;
+            let (ok, mut item_parts, entry) = self.collect_subagent_report(
+                &item.tool_use_id,
+                &item.name,
+                item.agent.as_deref(),
+                item.resumed,
+                elapsed_ms,
+                &item.child,
+            );
+            if ok {
+                finished += 1;
+            }
+            parts.append(&mut item_parts);
+            agents.push(entry);
+        }
+        for (name, sid) in &still_running {
+            parts.push(format!(
+                "<subagent name=\"{name}\" session=\"{sid}\">\n[Still running after timeout; call `await_subagents` again or `stop_subagent`.]\n</subagent>"
+            ));
+            agents.push(json!({ "session": sid, "name": name, "reason": "running" }));
+        }
+        self.prune_idle_children();
+        Ok(ToolOutput {
+            content: parts.join("\n\n"),
+            is_error: finished == 0 && still_running.is_empty(),
+            meta: json!({ "agents": agents, "timed_out": timed_out }),
+            images: Vec::new(),
+        })
+    }
+
+    /// Cancel a single running child subagent without interrupting the parent turn or sibling subagents.
+    pub(super) async fn stop_subagent(&self, input: &Value) -> ToolOutput {
+        let session_id = input["session"].as_str().map(str::trim).unwrap_or_default();
+        if session_id.is_empty() {
+            return ToolOutput::error("`session` is required.");
+        }
+        let target = self.children.lock_unpoisoned().get(session_id).cloned();
+        let Some(child) = target else {
+            return ToolOutput::error(format!("No active child subagent with session `{session_id}`."));
+        };
+        child.cancel();
+        let _ = tokio::time::timeout(SUBAGENT_STOP, child.wait_idle()).await;
+        if let Some(member) = child.inner.team.lock_unpoisoned().take() {
+            member.depart();
+        }
+        let removed_bg = {
+            let mut bg = self.bg_subagents.lock_unpoisoned();
+            bg.iter()
+                .position(|item| item.child.id() == session_id)
+                .map(|pos| bg.remove(pos))
+        };
+        if let Some(item) = removed_bg {
+            let elapsed_ms = item.started_at.elapsed().as_millis() as u64;
+            let (_, parts, entry) = self.collect_subagent_report(
+                &item.tool_use_id,
+                &item.name,
+                item.agent.as_deref(),
+                item.resumed,
+                elapsed_ms,
+                &item.child,
+            );
+            self.prune_idle_children();
+            return ToolOutput::ok(
+                format!(
+                    "Stopped subagent `{}` (`{session_id}`).\n\n{}",
+                    item.name,
+                    parts.join("\n\n")
+                ),
+                json!({ "session": session_id, "stopped": true, "agents": [entry] }),
+            );
+        }
+        self.prune_idle_children();
+        ToolOutput::ok(
+            format!("Stopped subagent `{session_id}`."),
+            json!({ "session": session_id, "stopped": true }),
+        )
+    }
+
+    /// Ensure no background subagent is left dangling when a parent turn finishes or is cancelled.
+    pub(super) async fn drain_bg_subagents(&self, cancelled: bool) {
+        let pending: Vec<super::BgSubagent<L>> = std::mem::take(&mut *self.bg_subagents.lock_unpoisoned());
+        if pending.is_empty() {
+            return;
+        }
+        if cancelled {
+            for item in &pending {
+                item.child.cancel();
+            }
+        }
+        let wait_all = async {
+            for item in &pending {
+                item.child.wait_idle().await;
+            }
+        };
+        let _ = tokio::time::timeout(SUBAGENT_STOP, wait_all).await;
+        for item in pending {
+            if item.child.status() != Status::Idle {
+                item.child.cancel();
+            }
+            let elapsed_ms = item.started_at.elapsed().as_millis() as u64;
+            let _ = self.collect_subagent_report(
+                &item.tool_use_id,
+                &item.name,
+                item.agent.as_deref(),
+                item.resumed,
+                elapsed_ms,
+                &item.child,
+            );
+        }
+        self.prune_idle_children();
     }
 
     /// Replace the conversation by a summary the model writes of it. The

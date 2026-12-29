@@ -18,7 +18,7 @@
 | 联网搜索 | 有：GLM 密钥走智谱；没有时 Anthropic、OpenAI 用自家的搜索（v0.4.5 起） | 内置 | 内置 |
 | 取网页 | 有（`fetch_url`） | 有 | 无单独工具 |
 | 计划清单 | 有（`update_todos`） | 有 | 有 |
-| 子分身 | 有：`delegate` 一次最多并行派 8 个子分身，支持 `read_only: true` 只读探查型子分身及 `agent: "<名称>"` 调用灵宝（插件包）内置专属角色子分身；暂不支持脱离主回合后台运行与单独续聊 | 有，分类型，可在后台跑、可续聊 | 新版有 |
+| 子分身 | 有：`delegate` 一次最多并行派 8 个子分身，支持 `read_only: true` 只读探查型子分身、`agent: "<名称>"` 调用灵宝（插件包）内置专属角色子分身、`resume_session` 复用既有空闲子分身续聊，以及 `background: true` 后台异步派发配 `await_subagents` / `stop_subagent` 汇合与单点中止 | 有，分类型，可在后台跑、可续聊 | 新版有 |
 | 问用户问题 | 有（`ask_user`，v0.4.3 起） | 有 | 有 |
 | 呈上计划后切换禁制 | 有：`present_plan`，计划单独成卡，这一轮随之结束（v0.4.8 起） | 有专门工具 | 无 |
 | 代码导航（跳到定义、查引用、看诊断） | 有：`code_nav`，接本机或按需下载的语言服务（v0.4.6 起） | 有 LSP 工具 | 无 |
@@ -57,12 +57,12 @@
 |---|---|
 | 编辑 Jupyter 笔记本 | 小 |
 | 分身自己建功课、定时回来查看结果 | 中 |
-| 子分身脱离主回合在后台异步运行、完成后支持单独续聊（只读探查型 `read_only: true` 已完成） | 中 |
+| ~~子分身后台异步运行与单独续聊（`delegate` `background`/`resume_session`、`await_subagents`、`stop_subagent`）~~ 已完成。主分身可在 `delegate` 中为任务指定 `resume_session` 续聊既有空闲直接子分身（保留上下文与独立工作树，只读子分身不可提权），也可设置 `background: true` 立即返回并在后续步骤用 `await_subagents`（支持 `sessions` 与 `timeout_secs`）按需汇合或用 `stop_subagent` 单点停止；回合结束或取消时未汇合的后台子分身会自动回收并落盘 `subagent/finished` 事件 | 中 |
 | MCP 工具很多时按需加载工具定义，省上下文 | 中 |
 
 ## 协作工具
 
-`delegate` 的每个任务可指定 `name`、`task`、`agent`（插件角色）、`read_only`、`provider`、`model`、`worktree` 和 `allow_delegate`。同批名称唯一，最多八个名额，获授权的第一层成员共同消耗余下名额。受限角色与只读任务不能再委派。显式指定供应商需要逐次审批，全权托付除外。返回的 `meta.agents` 按输入顺序记录会话、供应商、模型、状态及独立分支或启动错误。示例：
+`delegate` 的每个任务可指定 `name`、`task`、`agent`（插件角色）、`read_only`、`provider`、`model`、`worktree`、`allow_delegate` 和 `resume_session`（复用既有空闲子分身 ID 续聊）；顶层还可指定 `background: true` 后台派发，配合 `await_subagents`（支持 `sessions` 过滤与 `timeout_secs` 超时）汇合结果，或用 `stop_subagent` 单独中止某个运行中的子分身。同批名称唯一，最多八个名额，获授权的第一层成员共同消耗余下名额。受限角色与只读任务不能再委派，只读子分身续聊时亦不可提权。显式指定供应商需要逐次审批，全权托付除外。返回的 `meta.agents` 按输入顺序记录会话、供应商、模型、状态、摘要、改动文件列表、耗时、独立分支或启动错误。示例：
 
 ```json
 {"tasks":[
@@ -72,4 +72,4 @@
 ]}
 ```
 
-`team_message` 仅在多成员批次内可用。发送用 `{"to":"ui","message":"GET /items"}`，查收用 `{}`，或用 `{"wait":true}` 等待最多五秒。接收一次取出当前队列中的消息，每条带有系统设置的发件人。每条最多 2000 字符，每个收件箱最多 16 条。禁止发给自己或其他批次，队列满或成员已结束会返回错误。收发走普通工具调用与结果日志，消息不能授予新权限。详见[多分身协作](user-guide.md#多分身协作)。
+`team_message` 仅在多成员批次内可用。发送用 `{"to":"ui","message":"GET /items"}`，查收用 `{}`，或用 `{"wait":true}` 等待最多五秒（若其余同伴均已结束会立即唤醒返回，不再空等 5 秒）。接收一次取出当前队列中的消息，每条带有系统设置的发件人。每条最多 2000 字符，每个收件箱最多 16 条。禁止发给自己或其他批次，队列满或目标同伴已结束会立即返回错误。收发走普通工具调用与结果日志，消息不能授予新权限。详见[多分身协作](user-guide.md#多分身协作)。

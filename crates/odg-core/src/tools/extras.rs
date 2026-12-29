@@ -186,6 +186,8 @@ pub struct DelegateTask {
     pub task: String,
     pub agent: Option<String>,
     pub read_only: bool,
+    /// Optional existing idle child session id to resume with a follow-up task instead of spawning fresh.
+    pub resume_session: Option<String>,
 }
 
 /// The tasks `delegate` was given, checked.
@@ -255,6 +257,7 @@ pub fn delegate_tasks(input: &Value) -> Result<Vec<DelegateTask>, String> {
                 task: task.to_string(),
                 agent,
                 read_only,
+                resume_session: option("resume_session")?,
             })
         })
         .collect()

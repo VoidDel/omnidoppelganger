@@ -2462,13 +2462,25 @@ async fn delegates_tasks_to_subagents_and_hands_back_their_reports() {
     fixture.session.send("look at both".into());
     fixture.session.wait_idle().await;
 
-    // The call's result is what the subagents said, each under its name.
+    // Each subagent is a session of its own under this one, named for its task, in this one's mode.
+    let mut children = fixture.session.children();
+    children.sort_by_key(|child| child.summary().title);
+    assert_eq!(
+        children.iter().map(|child| child.summary().title).collect::<Vec<_>>(),
+        ["lexer", "parser"]
+    );
+    let lexer_id = children[0].id();
+    let parser_id = children[1].id();
+
+    // The call's result is what the subagents said, each under its name and session id (for `resume_session`).
     let results = fixture.results();
     assert_eq!(results.len(), 1);
     assert!(!results[0].1, "{}", results[0].2);
     assert_eq!(
         results[0].2,
-        "<subagent name=\"parser\">\nFound it.\n</subagent>\n\n<subagent name=\"lexer\">\nFound it.\n</subagent>"
+        format!(
+            "<subagent name=\"parser\" session=\"{parser_id}\">\nFound it.\n</subagent>\n\n<subagent name=\"lexer\" session=\"{lexer_id}\">\nFound it.\n</subagent>"
+        )
     );
     assert_eq!(
         fixture
@@ -2479,14 +2491,6 @@ async fn delegates_tasks_to_subagents_and_hands_back_their_reports() {
         2
     );
     assert_eq!(fixture.end().0, "completed");
-
-    // Each subagent is a session of its own under this one, named for its task, in this one's mode.
-    let mut children = fixture.session.children();
-    children.sort_by_key(|child| child.summary().title);
-    assert_eq!(
-        children.iter().map(|child| child.summary().title).collect::<Vec<_>>(),
-        ["lexer", "parser"]
-    );
     for child in &children {
         assert_eq!(child.parent(), Some(fixture.session.id()));
         assert_eq!(child.summary().parent.as_deref(), Some(fixture.session.id()));
@@ -2578,7 +2582,10 @@ async fn a_subagent_asks_for_approval_in_its_own_session() {
 
     assert_eq!(
         fixture.results()[0].2,
-        "<subagent name=\"runner\">\nIt printed ok.\n</subagent>"
+        format!(
+            "<subagent name=\"runner\" session=\"{}\">\nIt printed ok.\n</subagent>",
+            child.id()
+        )
     );
     let ran: Vec<bool> = child
         .snapshot()
@@ -4393,4 +4400,275 @@ async fn batch_approvals_short_circuit_immediately_after_first_timeout_in_auto_m
         })
         .count();
     assert_eq!(immediate_declines, 2);
+}
+
+/// Session-routed scripted LLM for deterministic concurrent parent + background subagent tests.
+struct RoutedLlm {
+    parent_id: String,
+    parent_script: Mutex<VecDeque<Result<AssistantTurn, LlmError>>>,
+    child_script: Mutex<VecDeque<Result<AssistantTurn, LlmError>>>,
+    child_gate: Option<Arc<tokio::sync::Semaphore>>,
+    requests: Mutex<Vec<LlmRequest>>,
+}
+
+impl Llm for RoutedLlm {
+    async fn stream(
+        &self,
+        request: LlmRequest,
+        deltas: UnboundedSender<StreamDelta>,
+        cancel: CancellationToken,
+    ) -> Result<AssistantTurn, LlmError> {
+        let is_parent = request.session == self.parent_id;
+        self.requests.lock().unwrap().push(request);
+        if !is_parent && let Some(gate) = &self.child_gate {
+            tokio::select! {
+                permit = gate.acquire() => permit.unwrap().forget(),
+                () = cancel.cancelled() => return Err(LlmError::Cancelled),
+            }
+        }
+        let _ = deltas.send(StreamDelta::TextDelta {
+            index: 0,
+            text: "…".into(),
+        });
+        let queue = if is_parent {
+            &self.parent_script
+        } else {
+            &self.child_script
+        };
+        queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("routed script has a turn for every request")
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn background_delegate_await_and_resume_subagent_work_end_to_end() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let log = SessionStore::new(home.path())
+        .create(workspace.path(), "anthropic", "scripted")
+        .unwrap();
+    let parent_id = log.id().to_string();
+    let llm = Arc::new(RoutedLlm {
+        parent_id: parent_id.clone(),
+        parent_script: Mutex::new(VecDeque::from(vec![
+            calls(&[(
+                "d_bg",
+                "delegate",
+                json!({
+                    "background": true,
+                    "tasks": [{ "name": "worker", "task": "Step one.", "read_only": true }]
+                }),
+            )]),
+            calls(&[("w1", "await_subagents", json!({}))]),
+            says("Awaited worker."),
+        ])),
+        child_script: Mutex::new(VecDeque::from(vec![says("Step one complete.")])),
+        child_gate: None,
+        requests: Mutex::new(Vec::new()),
+    });
+    let (tx, _rx) = unbounded_channel();
+    let tuning = Arc::new(|_: &str, _: &str| Tuning {
+        effort: "high".to_string(),
+        context_limit: u64::MAX,
+        context_window: u64::MAX,
+        guardian: None,
+        approval_wait: None,
+    });
+    let session = Session::new(
+        log,
+        llm.clone(),
+        tuning,
+        Services {
+            grants: Arc::new(GrantStore::new(home.path().join("grants.json"))),
+            mcp: None,
+            skills: None,
+            search: None,
+            sandbox: None,
+            chat: None,
+            runtime: None,
+            painter: None,
+            lsp: None,
+            model_usage: None,
+        },
+        tx,
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    session.set_mode(Mode::Auto).unwrap();
+    session.send("run async".into());
+    session.wait_idle().await;
+
+    let results: Vec<(String, bool, String)> = session
+        .snapshot()
+        .into_iter()
+        .filter_map(|e| match e.event {
+            Event::ToolResult {
+                tool_use_id,
+                is_error,
+                content,
+                ..
+            } => Some((tool_use_id, is_error, content)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), 2);
+    assert!(!results[0].1, "background delegate failed: {}", results[0].2);
+    assert!(
+        results[0].2.contains("Started 1 background subagent"),
+        "{}",
+        results[0].2
+    );
+    assert!(!results[1].1, "await_subagents failed: {}", results[1].2);
+    assert!(
+        results[1].2.contains("Step one complete."),
+        "await_subagents should return worker report: {}",
+        results[1].2
+    );
+    let finished_count = session
+        .snapshot()
+        .iter()
+        .filter(|e| matches!(e.event, Event::SubagentFinished { .. }))
+        .count();
+    assert_eq!(finished_count, 1);
+
+    let children = session.children();
+    assert_eq!(children.len(), 1);
+    let child_id = children[0].id().to_string();
+    assert!(children[0].summary().read_only);
+
+    // Follow-up turn resumes the same child and also tests rejecting a bogus session ID.
+    llm.parent_script.lock().unwrap().extend([
+        calls(&[(
+            "d_resume",
+            "delegate",
+            json!({
+                "tasks": [
+                    { "name": "worker", "task": "Step two follow-up.", "resume_session": child_id },
+                    { "name": "stranger", "task": "Should fail.", "resume_session": "nonexistent-session" }
+                ]
+            }),
+        )]),
+        says("All done."),
+    ]);
+    llm.child_script.lock().unwrap().push_back(says("Step two complete."));
+
+    session.send("follow up".into());
+    session.wait_idle().await;
+
+    assert_eq!(session.children().len(), 1);
+    let child_requests: Vec<_> = llm
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|req| req.session == child_id)
+        .cloned()
+        .collect();
+    assert_eq!(child_requests.len(), 2);
+    assert!(
+        child_requests[1].messages.len() >= 3,
+        "resumed child should keep prior conversation messages: {:?}",
+        child_requests[1].messages
+    );
+    assert!(
+        !child_requests[1].tools.iter().any(|tool| tool["name"] == "edit_file"),
+        "resumed read-only child must not escalate to write tools"
+    );
+    let resume_res = session
+        .snapshot()
+        .into_iter()
+        .find_map(|e| match e.event {
+            Event::ToolResult {
+                tool_use_id, content, ..
+            } if tool_use_id == "d_resume" => Some(content),
+            _ => None,
+        })
+        .unwrap();
+    assert!(resume_res.contains("Step two complete."));
+    assert!(resume_res.contains("Cannot resume subagent"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_subagent_cancels_one_running_background_child() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let log = SessionStore::new(home.path())
+        .create(workspace.path(), "anthropic", "scripted")
+        .unwrap();
+    let parent_id = log.id().to_string();
+    let child_gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let parent_gate_turn2 = Arc::new(tokio::sync::Notify::new());
+    let llm = Arc::new(RoutedLlm {
+        parent_id,
+        parent_script: Mutex::new(VecDeque::from(vec![calls(&[(
+            "d_bg",
+            "delegate",
+            json!({
+                "background": true,
+                "tasks": [{ "name": "slow", "task": "Wait forever." }]
+            }),
+        )])])),
+        child_script: Mutex::new(VecDeque::from(vec![says("Never reached.")])),
+        child_gate: Some(child_gate),
+        requests: Mutex::new(Vec::new()),
+    });
+    let _ = parent_gate_turn2;
+    let (tx, _rx) = unbounded_channel();
+    let tuning = Arc::new(|_: &str, _: &str| Tuning {
+        effort: "high".to_string(),
+        context_limit: u64::MAX,
+        context_window: u64::MAX,
+        guardian: None,
+        approval_wait: None,
+    });
+    let session = Session::new(
+        log,
+        llm.clone(),
+        tuning,
+        Services {
+            grants: Arc::new(GrantStore::new(home.path().join("grants.json"))),
+            mcp: None,
+            skills: None,
+            search: None,
+            sandbox: None,
+            chat: None,
+            runtime: None,
+            painter: None,
+            lsp: None,
+            model_usage: None,
+        },
+        tx,
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    session.set_mode(Mode::Auto).unwrap();
+
+    // First turn: parent launches slow background child and returns a placeholder text so turn 1 drains it;
+    // instead, let's test `stop_subagent` directly inside turn 1 by queueing a dynamic turn after spawning?
+    // Even simpler: use a second parent step in the same turn that inspects the child via `stop_subagent`!
+    // Wait: we don't know `child_id` ahead of time until spawn, so run a 2-step flow where turn 1 finishes
+    // via `drain_bg_subagents` (which cancels/collects), OR test `stop_subagent` directly via `Inner::stop_subagent`.
+    llm.parent_script
+        .lock()
+        .unwrap()
+        .push_back(says("Parent ending without awaiting."));
+    session.send("start slow".into());
+
+    // Wait for child to spawn and be running at child_gate, then invoke stop_subagent directly.
+    let child_id = loop {
+        if let Some(child) = session.children().into_iter().next() {
+            break child.id().to_string();
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    let stop_out = session.inner.stop_subagent(&json!({ "session": child_id })).await;
+    assert!(!stop_out.is_error, "stop_subagent failed: {}", stop_out.content);
+    assert_eq!(stop_out.meta["stopped"], json!(true));
+
+    session.wait_idle().await;
+    assert_eq!(session.status(), Status::Idle);
+    assert_eq!(session.children()[0].status(), Status::Idle);
 }

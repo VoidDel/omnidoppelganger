@@ -135,6 +135,16 @@ pub type BriefSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 /// Fetches the human user's messages from the root session that spawned a subagent.
 pub(super) type RootUserMessages = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
+/// A background subagent launched via `delegate(background: true)` awaiting explicit collection.
+pub(super) struct BgSubagent<L: Llm> {
+    pub(super) tool_use_id: String,
+    pub(super) name: String,
+    pub(super) agent: Option<String>,
+    pub(super) resumed: bool,
+    pub(super) started_at: std::time::Instant,
+    pub(super) child: Session<L>,
+}
+
 struct Inner<L: Llm> {
     id: String,
     /// The session whose agent set this one off as a subagent.
@@ -147,6 +157,8 @@ struct Inner<L: Llm> {
     brief: Mutex<Option<BriefSource>>,
     /// The subagents this session's agent has set off since the app started, by session id.
     children: Mutex<HashMap<String, Session<L>>>,
+    /// Background subagents started via `delegate(background: true)` not yet collected by `await_subagents`.
+    bg_subagents: Mutex<Vec<BgSubagent<L>>>,
     team: Mutex<Option<Arc<team::Member>>>,
     /// Where this session's log is kept, and its subagents' logs are created.
     store: SessionStore,
@@ -272,6 +284,9 @@ impl<L: Llm> Drop for TurnStatusGuard<'_, L> {
             state.questions.clear();
             state.status = Status::Idle;
         }
+        if let Some(member) = self.inner.team.lock_unpoisoned().take() {
+            member.depart();
+        }
         self.inner.emit_status(Status::Idle);
     }
 }
@@ -390,6 +405,7 @@ impl<L: Llm> Session<L> {
                 aside,
                 brief: Mutex::new(None),
                 children: Mutex::default(),
+                bg_subagents: Mutex::default(),
                 team: Mutex::default(),
                 store,
                 services,
@@ -1449,6 +1465,8 @@ impl<L: Llm> Inner<L> {
         matches!(
             name,
             "delegate"
+                | "await_subagents"
+                | "stop_subagent"
                 | tools::ASK_USER
                 | tools::PRESENT_PLAN
                 | "install_skill"
@@ -1465,7 +1483,10 @@ impl<L: Llm> Inner<L> {
     /// Built-in tools withheld from a conversation session (闲谈): project-engineering tools
     /// have no repository to work on there.
     fn withheld_from_chat(name: &str) -> bool {
-        matches!(name, "code_nav" | "language_server" | tools::PRESENT_PLAN | "delegate")
+        matches!(
+            name,
+            "code_nav" | "language_server" | tools::PRESENT_PLAN | "delegate" | "await_subagents" | "stop_subagent"
+        )
     }
 
     /// Built-in tools withheld from a side conversation: it neither hands work out nor sets anything up, and has
@@ -1565,6 +1586,8 @@ impl<L: Llm> Inner<L> {
         let mut specs = tools::specs();
         if self.can_delegate() {
             specs.push(tools::delegate_spec());
+            specs.push(tools::await_subagents_spec());
+            specs.push(tools::stop_subagent_spec());
         }
         if let Some(member) = self.team.lock_unpoisoned().as_ref().filter(|m| m.has_peers()) {
             specs.push(member.spec());
@@ -1634,7 +1657,11 @@ impl<L: Llm> Inner<L> {
         if self.parent.is_some() {
             let authorized = self.can_delegate();
             specs.retain(|spec| {
-                (authorized && spec["name"] == "delegate")
+                (authorized
+                    && matches!(
+                        spec["name"].as_str(),
+                        Some("delegate" | "await_subagents" | "stop_subagent")
+                    ))
                     || !spec["name"].as_str().is_some_and(Self::withheld_from_subagent)
             });
         }
@@ -1718,13 +1745,16 @@ impl<L: Llm> Inner<L> {
         let mut turn_guard = TurnStatusGuard::new(&self);
         loop {
             self.run_turn(message, &cancel).await;
+            self.drain_bg_subagents(cancel.is_cancelled()).await;
             let mut state = self.state.lock_unpoisoned();
             state.approvals.clear();
             state.questions.clear();
             let Some(next) = state.inbox.pop_front() else {
                 state.status = Status::Idle;
                 drop(state);
-                self.team.lock_unpoisoned().take();
+                if let Some(member) = self.team.lock_unpoisoned().take() {
+                    member.depart();
+                }
                 turn_guard.disarm();
                 self.emit_status(Status::Idle);
                 return;
@@ -2237,10 +2267,13 @@ impl<L: Llm> Inner<L> {
                 }
                 if self.parent.is_some()
                     && Self::withheld_from_subagent(&name)
-                    && !(name == "delegate" && self.can_delegate())
+                    && !(matches!(name.as_str(), "delegate" | "await_subagents" | "stop_subagent")
+                        && self.can_delegate())
                 {
                     let message = match name.as_str() {
-                        "delegate" => "A subagent cannot delegate. Do the task yourself.".to_string(),
+                        "delegate" | "await_subagents" | "stop_subagent" => {
+                            "A subagent cannot delegate. Do the task yourself.".to_string()
+                        }
                         tools::ASK_USER => "A subagent cannot ask the user. Decide yourself, and say in your report what you decided and why.".to_string(),
                         _ => format!("A subagent cannot use `{name}`. Report back to the main agent if it is needed."),
                     };
@@ -2522,6 +2555,8 @@ impl<L: Llm> Inner<L> {
                         }
                     }
                     "delegate" => self.delegate(&id, &input, cancel).await?,
+                    "await_subagents" => self.await_subagents(&input, cancel).await?,
+                    "stop_subagent" => self.stop_subagent(&input).await,
                     tools::ASK_USER => match self.ask_user(&id, &input, &tuning, cancel).await? {
                         Some(output) => output,
                         None => return Ok("cancelled"),

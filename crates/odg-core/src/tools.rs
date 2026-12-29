@@ -30,7 +30,8 @@ pub use files::edits_files;
 use files::picture;
 pub(crate) use files::{LineDiff, line_diff};
 pub use specs::{
-    ask_user_spec, delegate_spec, image_spec, mcp_resource_specs, memory_specs, present_plan_spec, search_spec, specs,
+    ask_user_spec, await_subagents_spec, delegate_spec, image_spec, mcp_resource_specs, memory_specs,
+    present_plan_spec, search_spec, specs, stop_subagent_spec,
 };
 
 pub(crate) const READ_FILE_BYTES: u64 = 10 * 1024 * 1024;

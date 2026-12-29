@@ -322,6 +322,10 @@ export function sealOf(tool: ToolItem): string {
       return "谋";
     case "team_message":
       return "信";
+    case "await_subagents":
+      return "汇";
+    case "stop_subagent":
+      return "止";
     case "delegate":
     case "invoke_subagent":
     case "Task":
@@ -584,6 +588,28 @@ function describe(tool: ToolItem): { verb: string; target: string; outcome: stri
       };
     case "team_message":
       return { verb: text("to") ? "传信给" : "查收同伴来信", target: text("to"), outcome: waiting || (result!.isError ? "未送达" : text("to") ? "已投递" : "已查收") };
+    case "await_subagents": {
+      const sessions = Array.isArray(tool.input.sessions) ? (tool.input.sessions as unknown[]).filter((s): s is string => typeof s === "string") : [];
+      const agents = Array.isArray(meta?.agents) ? meta.agents : [];
+      const done = agents.filter((a) => a.reason === "completed").length;
+      const target = sessions.length > 0 ? `${sessions.length} 个指定子分身` : "全部后台子分身";
+      const outcome =
+        waiting ||
+        (result!.isError
+          ? "未汇合"
+          : meta?.timed_out
+            ? `${done} / ${agents.length} 已回报（超时）`
+            : agents.length > 0
+              ? `${done} / ${agents.length} 已回报`
+              : "无可等子分身");
+      return { verb: "汇合子分身", target, outcome };
+    }
+    case "stop_subagent":
+      return {
+        verb: "停止子分身",
+        target: text("session"),
+        outcome: waiting || (result!.isError ? "未停止" : "已中止"),
+      };
     case "ask_user":
       return { verb: "请教本尊", target: "", outcome: waiting || (result!.isError ? "没问成" : "已答") };
     case "language_server": {
@@ -639,6 +665,7 @@ export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family 
   const tasks = Array.isArray(tool.input.tasks) ? (tool.input.tasks as Record<string, unknown>[]) : [];
   const text = (value: unknown) => (typeof value === "string" ? value : "");
   const ended = tool.result?.meta?.agents ?? [];
+  const isBackground = tool.input.background === true || tool.result?.meta?.background === true;
   // A task gets its 子分身 as each one starts; until then, and if it never does, the task stands alone.
   const agents = tasks.map((task, at) => {
     const record = ended[at];
@@ -647,13 +674,24 @@ export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family 
     const reason = ended[at]?.reason;
     const persona = started?.agent || ended[at]?.agent || text(task.agent);
     const state =
-      live?.status === "waiting_approval" ? "await" : live?.status === "running" || (started && !tool.result && !live) ? "busy" : reason === "completed" ? "done" : reason || !started ? (tool.result ? "failed" : "pending") : "done";
+      live?.status === "waiting_approval"
+        ? "await"
+        : live?.status === "running" || (started && !tool.result && !live) || (reason === "running" && live?.status !== "idle")
+          ? "busy"
+          : reason === "completed" || (reason === "running" && live?.status === "idle")
+            ? "done"
+            : reason || !started
+              ? tool.result
+                ? "failed"
+                : "pending"
+              : "done";
     return {
       name: started?.name ?? (text(task.name) || `子分身 ${at + 1}`),
       persona,
       route: [record?.provider ?? live?.provider ?? text(task.provider), record?.model ?? live?.model ?? text(task.model)].filter(Boolean).join(" / "),
       branch: record?.branch ?? (task.worktree === true ? "独立工作树" : ""),
       lead: task.allow_delegate === true,
+      resumed: record?.resumed === true || !!text(task.resume_session),
       task: record?.error ?? text(task.task),
       readOnly: task.read_only === true,
       session: started?.session ?? undefined,
@@ -662,7 +700,18 @@ export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family 
   });
   const STATES: Record<string, string> = { await: "候旨", busy: "运功中", done: "已回报", failed: "没办成", pending: "待出发" };
   const count = (state: string) => agents.filter((agent) => agent.state === state).length;
-  const outcome = tool.approval?.decision === "deny" ? "本尊驳回了" : !tool.result ? (count("await") ? `${count("await")} 个候旨` : "运功中") : `${count("done")} / ${agents.length} 已回报`;
+  const outcome =
+    tool.approval?.decision === "deny"
+      ? "本尊驳回了"
+      : !tool.result
+        ? count("await")
+          ? `${count("await")} 个候旨`
+          : "运功中"
+        : isBackground && (count("busy") > 0 || count("await") > 0)
+          ? count("await")
+            ? `后台运行 · ${count("await")} 个候旨`
+            : `后台运行中（${count("busy")} / ${agents.length}）`
+          : `${count("done")} / ${agents.length} 已回报`;
   // A call the model got wrong sets nobody off; what was wrong is all there is to show.
   const failure = tool.result?.isError && ended.length === 0 ? tool.result.content : undefined;
   return (
@@ -693,6 +742,7 @@ export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family 
                 {agent.route && <span className="chip kin">{agent.route}</span>}
                 {agent.branch && <span className="chip kin">{agent.branch}</span>}
                 {agent.lead && <span className="chip kin">可再委派</span>}
+                {agent.resumed && <span className="chip kin">续聊</span>}
                 {agent.readOnly && <span className="chip kin">只读</span>}
                 <span className="agent-task">{agent.task}</span>
               </button>

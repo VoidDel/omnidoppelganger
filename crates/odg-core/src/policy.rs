@@ -394,8 +394,9 @@ pub fn check(mode: Mode, tool: &str, input: &Value, workspace: &Path) -> Verdict
             }
         }
         // Known safe/internal built-in tools that never mutate external state without their own guards.
-        "delegate" | "command_output" | "stop_command" | "load_skill" | "update_todos" | "deliver_files"
-        | "list_mcp_resources" | "language_server" | "document_runtime" | "present_plan" | "ask_user" => Verdict::Allow,
+        "delegate" | "await_subagents" | "stop_subagent" | "command_output" | "stop_command" | "load_skill"
+        | "update_todos" | "deliver_files" | "list_mcp_resources" | "language_server" | "document_runtime"
+        | "present_plan" | "ask_user" => Verdict::Allow,
         // Fail closed on any unrecognized tool so newly added tools can never silently bypass approval.
         _ if mode == Mode::Plan => Verdict::Refuse("Unknown tool is not allowed in plan mode."),
         _ => {

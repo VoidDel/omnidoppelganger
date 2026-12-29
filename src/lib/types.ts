@@ -300,7 +300,9 @@ export interface ToolMeta {
   exit_code?: number | null;
   /** Whether the command ran in the sandbox: able to write only under the workspace and the temporary directories. */
   sandboxed?: boolean;
-  stopped?: string | null;
+  stopped?: string | boolean | null;
+  timed_out?: boolean;
+  session?: string;
   duration_ms?: number;
   output?: string;
   /** What `web_search` looked for, and how many results came back; with no GLM key, the provider that searched
