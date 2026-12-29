@@ -1,0 +1,142 @@
+/* ============================================================================
+ * Standalone "符箓" (Talisman) Theme — abstracted completely from the default
+ * Modern Omni-UI / Kettu shell. Active only when `<html data-ui-style="talisman">`.
+ * Restores brush typography (LXGW WenKai Lite), crisp 2px paper edges, classic
+ * cinnabar chops, yellow talisman approval sheets, and offset paper shadows.
+ * ============================================================================ */
+
+:root[data-ui-style="talisman"] {
+  --r-paper: 2px;
+  --r-control: 6px;
+  --r-card: 2px;
+  --brush: "LXGW WenKai Lite", "STKaiti", "KaiTi", serif;
+}
+
+/* Classic square cinnabar chop */
+:root[data-ui-style="talisman"] .seal {
+  border-radius: var(--r-paper);
+  border: 0;
+  background: var(--cinnabar);
+  color: var(--cinnabar-on);
+  font-family: var(--brush);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 24px;
+}
+
+:root[data-ui-style="talisman"] .seal.small {
+  width: 18px;
+  height: 18px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+/* User message card on moon-white paper with yellow talisman paper peeking underneath */
+:root[data-ui-style="talisman"] .original {
+  background: var(--sheet);
+  border: 1px solid var(--ink);
+  border-radius: var(--r-paper);
+  box-shadow: 6px 6px 0 var(--talisman-under);
+}
+
+/* Yellow talisman approval & question sheet with double cinnabar rules, sheen sweep, and ember pulse */
+:root[data-ui-style="talisman"] .sign-sheet {
+  border: 1px solid var(--cinnabar);
+  border-left-width: 1px;
+  border-radius: var(--r-paper);
+  background: var(--talisman);
+  color: var(--ink);
+  box-shadow:
+    inset 0 0 0 3px var(--talisman),
+    inset 0 0 0 4px var(--cinnabar-soft),
+    0 14px 34px -16px color-mix(in srgb, var(--cinnabar) 60%, transparent);
+  animation: unroll 620ms var(--ease-out) backwards;
+}
+
+:root[data-ui-style="talisman"][data-theme="dark"] .sign-sheet {
+  --ink: #1b2a2b;
+  --ink-2: #57533c;
+  --sheet: #fbf6df;
+  --bg: #f3ecd0;
+  --line: #d9c98a;
+  --line-strong: #9c8a4a;
+  --jade: #1f6f64;
+  --cinnabar: #b8322a;
+  --cinnabar-on: #ffffff;
+  --cinnabar-ink: #8c2019;
+  --cinnabar-tint: #f9e2dc;
+  --cinnabar-soft: #dba093;
+  --added: #dcebe3;
+  --added-ink: #17564d;
+  --removed: #e9e2c6;
+  box-shadow:
+    inset 0 0 0 3px var(--talisman),
+    inset 0 0 0 4px var(--cinnabar-soft),
+    0 0 44px -10px color-mix(in srgb, var(--talisman) 55%, transparent);
+}
+
+:root[data-ui-style="talisman"] .sign-sheet::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 42%, rgb(255 255 255 / 0.7) 50%, transparent 58%) 130% 0 / 260% 100% no-repeat;
+  animation: sheen 1100ms ease-out 380ms backwards;
+  pointer-events: none;
+}
+
+:root[data-ui-style="talisman"] .sign-sheet::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  box-shadow:
+    0 0 0 1px var(--cinnabar),
+    0 0 26px 3px color-mix(in srgb, var(--cinnabar) 55%, transparent);
+  opacity: 0;
+  animation: ember 2.6s ease-in-out 700ms infinite alternate;
+  pointer-events: none;
+}
+
+:root[data-ui-style="talisman"] .sign-sheet.frozen::after {
+  animation: none;
+}
+
+/* Classic paper modals, confirm bubbles, popovers, and jump palette with offset talisman slab shadow */
+:root[data-ui-style="talisman"] .dialog,
+:root[data-ui-style="talisman"] .handoff-modal,
+:root[data-ui-style="talisman"] .confirm-bubble,
+:root[data-ui-style="talisman"] .remote-modal,
+:root[data-ui-style="talisman"] dialog.paste-viewer {
+  border: 1px solid var(--ink);
+  border-radius: var(--r-paper);
+  box-shadow: 8px 8px 0 var(--talisman-under);
+}
+
+:root[data-ui-style="talisman"] .info-note,
+:root[data-ui-style="talisman"] .port-fwd-popover {
+  border: 1px solid var(--ink);
+  border-radius: var(--r-paper);
+  box-shadow: 4px 4px 0 var(--talisman-under);
+}
+
+:root[data-ui-style="talisman"] .composer-box {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  box-shadow: none;
+}
+
+:root[data-ui-style="talisman"] .composer-box:focus-within {
+  border-color: var(--jade);
+  box-shadow: none;
+}
+
+:root[data-ui-style="talisman"] .settings-modal {
+  border: 1px solid var(--ink);
+  border-radius: var(--r-paper);
+  box-shadow: 8px 8px 0 var(--talisman-under);
+}
+
+:root[data-ui-style="talisman"] .composer-frame {
+  border-radius: var(--r-paper);
+  box-shadow: none;
+}

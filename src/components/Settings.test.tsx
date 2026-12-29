@@ -191,12 +191,18 @@ describe("SettingsPage component (P1-15 & P2-14)", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "外观" }));
+    fireEvent.click(screen.getByLabelText(/传统符箓/));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ ui_style: "talisman" }));
     fireEvent.click(screen.getByRole("radio", { name: "暗色" }));
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ theme: "dark" }));
     fireEvent.click(screen.getByLabelText(/墨韵/));
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ dark_theme: "one-dark-pro" }));
     fireEvent.click(screen.getByLabelText(/素雪/));
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ light_theme: "pure-white" }));
+    fireEvent.click(screen.getByLabelText(/石墨/));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ dark_theme: "graphite" }));
+    fireEvent.click(screen.getByLabelText(/纸张/));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ light_theme: "paper" }));
 
     fireEvent.click(screen.getByRole("button", { name: "禁制" }));
     fireEvent.click(screen.getByRole("radio", { name: /放手施为/ }));
@@ -384,5 +390,38 @@ describe("SettingsPage component (P1-15 & P2-14)", () => {
     await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith(hash, null));
     expect(await screen.findByText("已清除该洞府的铭碑。")).toBeTruthy();
     expect(screen.getByText(/暂无洞府铭碑/)).toBeTruthy();
+  });
+
+  it("filters grouped settings tabs via search input and closes via button or Escape", () => {
+    const onClose = vi.fn();
+    render(
+      <SettingsPage
+        view={makeMockSettingsView()}
+        listModels={vi.fn().mockResolvedValue([])}
+        onRefresh={vi.fn()}
+        onRevoke={vi.fn()}
+        onSave={vi.fn()}
+        onSaveKey={vi.fn()}
+        onAddProvider={vi.fn()}
+        onRemoveProvider={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    const search = screen.getByRole("searchbox", { name: "搜索设置" });
+    fireEvent.change(search, { target: { value: "外观" } });
+    expect(screen.getByRole("button", { name: "外观" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "通用" })).toBeNull();
+
+    // First Escape clears active search filter; second Escape closes the Settings modal
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "通用" })).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭设置" }));
+    expect(onClose).toHaveBeenCalledTimes(2);
   });
 });

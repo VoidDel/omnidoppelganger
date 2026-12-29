@@ -1068,71 +1068,21 @@
 
 /* ---------- the talisman: a request awaiting the vermilion reply ---------- */
 
-/* The one sheet of yellow paper on the page, written and ruled in cinnabar. It lies across the thread:
-   the work stops here until 本尊 answers. */
+/* Approval & question card — modern Omni-UI / Kettu elevated surface by default;
+   standalone Talisman theme (`theme-talisman.css`) restores the classic yellow paper + cinnabar sheen. */
 .sign-sheet {
   position: relative;
   margin-left: calc(-1 * var(--gutter));
-  padding: 20px var(--s-5);
-  border: 1px solid var(--cinnabar);
-  border-radius: var(--r-paper);
-  background: var(--talisman);
+  padding: 18px 22px;
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--cinnabar);
+  border-radius: var(--r-card);
+  background: var(--sheet);
   color: var(--ink);
-  box-shadow:
-    inset 0 0 0 3px var(--talisman),
-    inset 0 0 0 4px var(--cinnabar-soft),
-    0 14px 34px -16px color-mix(in srgb, var(--cinnabar) 60%, transparent);
+  box-shadow: var(--shadow-1);
   display: flex;
   flex-direction: column;
   gap: 10px;
-  animation: unroll 620ms var(--ease-out) backwards;
-}
-
-/* In the dark it is still lit paper: everything written on it keeps the inks of day. */
-:root[data-theme="dark"] .sign-sheet {
-  --ink: #1b2a2b;
-  --ink-2: #57533c;
-  --sheet: #fbf6df;
-  --bg: #f3ecd0;
-  --line: #d9c98a;
-  --line-strong: #9c8a4a;
-  --jade: #1f6f64;
-  --cinnabar: #b8322a;
-  --cinnabar-on: #ffffff;
-  --cinnabar-ink: #8c2019;
-  --cinnabar-tint: #f9e2dc;
-  --cinnabar-soft: #dba093;
-  --added: #dcebe3;
-  --added-ink: #17564d;
-  --removed: #e9e2c6;
-  box-shadow:
-    inset 0 0 0 3px var(--talisman),
-    inset 0 0 0 4px var(--cinnabar-soft),
-    0 0 44px -10px color-mix(in srgb, var(--talisman) 55%, transparent);
-}
-
-/* It comes onto the page unrolled from its top edge, and light passes over it once. */
-.sign-sheet::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(105deg, transparent 42%, rgb(255 255 255 / 0.7) 50%, transparent 58%) 130% 0 / 260% 100% no-repeat;
-  animation: sheen 1100ms ease-out 380ms backwards;
-  pointer-events: none;
-}
-
-/* Waiting, its cinnabar edge glows and dims, slowly, as an ember does. */
-.sign-sheet::after {
-  content: "";
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  box-shadow:
-    0 0 0 1px var(--cinnabar),
-    0 0 26px 3px color-mix(in srgb, var(--cinnabar) 55%, transparent);
-  opacity: 0;
-  animation: ember 2.6s ease-in-out 700ms infinite alternate;
-  pointer-events: none;
 }
 
 .sign-sheet.frozen::after {

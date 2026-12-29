@@ -78,13 +78,15 @@ if (typeof window !== "undefined") {
   }
 }
 
-function setTheme(next: "light" | "dark", palette: string | null, spread: boolean) {
+function setTheme(next: "light" | "dark", palette: string | null, uiStyle: "modern" | "talisman", spread: boolean) {
   const root = document.documentElement;
   const currentPalette = root.dataset.palette ?? null;
-  if (root.dataset.theme === next && currentPalette === palette) return;
+  const currentStyle = root.dataset.uiStyle ?? "modern";
+  if (root.dataset.theme === next && currentPalette === palette && currentStyle === uiStyle) return;
   const still = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const swap = () => {
     root.dataset.theme = next;
+    root.dataset.uiStyle = uiStyle;
     if (palette) {
       root.dataset.palette = palette;
     } else {
@@ -105,17 +107,21 @@ export function useTheme(
   theme: Settings["theme"] | undefined,
   lightTheme?: Settings["light_theme"],
   darkTheme?: Settings["dark_theme"],
+  uiStyle?: Settings["ui_style"],
 ) {
   const read = useRef(false);
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const system = window.matchMedia("(prefers-color-scheme: dark)");
+    const resolvedStyle: "modern" | "talisman" = uiStyle === "talisman" ? "talisman" : "modern";
     const apply = (spread: boolean) => {
       const isDark = theme === "dark" || (theme !== "light" && system.matches);
       if (isDark) {
-        setTheme("dark", darkTheme === "one-dark-pro" ? "one-dark-pro" : null, spread);
+        const darkPalette = darkTheme && darkTheme !== "midnight" ? darkTheme : null;
+        setTheme("dark", darkPalette, resolvedStyle, spread);
       } else {
-        setTheme("light", lightTheme === "pure-white" ? "pure-white" : null, spread);
+        const lightPalette = lightTheme && lightTheme !== "aurora" ? lightTheme : null;
+        setTheme("light", lightPalette, resolvedStyle, spread);
       }
       if ("__TAURI_INTERNALS__" in window) {
         const nativeTheme = theme === "light" || theme === "dark" ? theme : null;
@@ -127,7 +133,7 @@ export function useTheme(
     const follow = () => apply(true);
     system.addEventListener("change", follow);
     return () => system.removeEventListener("change", follow);
-  }, [theme, lightTheme, darkTheme]);
+  }, [theme, lightTheme, darkTheme, uiStyle]);
 }
 
 export interface UseGlobalShortcutsOptions {

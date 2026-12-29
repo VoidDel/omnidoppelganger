@@ -1149,6 +1149,51 @@ export const zhCN = {
   "header.branchEmpty": "没有匹配的分支",
   "header.branchLocked": "已在其他工作树检出",
   "header.branchSwitchedNote": "已切换到分支 {branch}。",
+
+  // Provider / Model Setup GUI polish
+  "sect.catAll": "全部",
+  "sect.catCloud": "云端 API",
+  "sect.catCli": "本机 CLI",
+  "sect.catLocal": "本地服务",
+  "sect.activeCount": "已启用 {on}/{total}",
+  "sect.setDefault": "设为默认",
+  "sect.testBtn": "测试",
+  "sect.testingBtn": "测试中…",
+  "sect.testOk": "连通 · {count} 门心法",
+  "sect.testOkEmpty": "连通正常",
+  "sect.catalogTitle": "快速接入其他宗门",
+  "sect.catalogHint": "点击下方任一宗门卡片即可快速填入密钥或地址，支持同宗门添加多个账号/代理。",
+  "sect.catalogExpand": "展开全部 ({count})",
+  "sect.catalogCollapse": "收起",
+  "sect.badgeOauth": "支持 OAuth",
+  "sect.badgeLocal": "本地免密",
+  "sect.badgeCli": "复用本机登录",
+  "sect.badgeAdded": "已接入",
+  "sect.showKey": "显示密钥",
+  "sect.hideKey": "隐藏密钥",
+
+  // Kettu-style Settings modal & grouped navigation
+  "settings.searchPlaceholder": "搜索设置",
+  "settings.groupApp": "应用设置",
+  "settings.groupModel": "模型与扩展",
+  "settings.closeAria": "关闭设置",
+  "settings.aboutTagline": "本地优先的多模型编码分身桌面工作台",
+  "settings.openLinkBtn": "前往查看",
+
+  // UI Style & Omni-UI built-in themes
+  "settings.uiStyleLegend": "界面风格",
+  "settings.styleModern": "现代简约（Omni / Kettu）",
+  "settings.styleModernHint": "Omni-UI 现代无衬线排版、圆角卡片、柔和阴影与清爽审批流",
+  "settings.styleTalisman": "传统符箓（独立主题）",
+  "settings.styleTalismanHint": "霞鹜文楷标题、朱砂方印、黄纸符箓审批单与宣纸直角卡片",
+  "settings.themeAurora": "晨光",
+  "settings.themeAuroraHint": "Omni-UI 默认浅色 · 清爽淡蓝灰底与纯白浮层",
+  "settings.themePaper": "纸张",
+  "settings.themePaperHint": "Omni-UI 暖纸 · 柔和米白底与琥珀主色",
+  "settings.themeMidnight": "午夜",
+  "settings.themeMidnightHint": "Omni-UI 默认深色 · 深邃夜空底与澄蓝高光",
+  "settings.themeGraphite": "石墨",
+  "settings.themeGraphiteHint": "Omni-UI 中性碳灰 · 低眩光深色工作台",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

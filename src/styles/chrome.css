@@ -48,11 +48,11 @@
   width: max-content;
   max-width: min(380px, calc(100vw - 24px));
   padding: 10px 14px;
-  border: 1px solid var(--ink);
-  border-radius: var(--r-paper);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
   background: var(--sheet);
   color: var(--ink);
-  box-shadow: 4px 4px 0 var(--talisman-under);
+  box-shadow: var(--shadow-2);
   font-family: var(--text);
   font-size: var(--t-small);
   font-weight: 400;

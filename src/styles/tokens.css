@@ -45,9 +45,12 @@
   --t-title: 21px;
   --t-display: 38px;
   --t-code: 13px;
-  /* Corners: paper is cut nearly square, controls are rounded to the hand. */
-  --r-paper: 2px;
-  --r-control: 6px;
+  /* Corners: modern Omni-UI rounded geometry by default; the standalone Talisman theme restores 2px paper edges. */
+  --r-paper: 8px;
+  --r-control: 8px;
+  --r-card: 12px;
+  --shadow-1: 0 2px 8px rgba(20, 30, 50, 0.08);
+  --shadow-2: 0 16px 48px rgba(20, 30, 50, 0.16);
   /* Space, in steps of four. */
   --s-1: 4px;
   --s-2: 8px;
@@ -77,55 +80,99 @@
   --side-rail-w: 46px;
   --panel-content-w: 334px;
   --rail-edge: calc(var(--rail) - 6px);
-  --bg: #eff3ef;
-  --bg-side: #e3eae5;
-  --panel: #f7f9f6;
-  --sheet: #fbfcfa;
-  --well: #f2f6f3;
-  --wash: rgba(27, 42, 43, 0.05);
-  --ink: #1b2a2b;
-  --ink-2: #4f6162;
-  --line: #cbd6cf;
-  --line-strong: #8fa39b;
-  --control: #eff3ef;
-  --jade: #1f6f64;
+  /* Default Light Palette — Omni-UI Aurora (晨光): clean slate-tinted canvas, pure white surfaces, crisp Omni blue accent. */
+  --bg: #f5f7fb;
+  --bg-side: #eef2f8;
+  --panel: #ffffff;
+  --sheet: #ffffff;
+  --well: #f0f2f6;
+  --wash: rgba(27, 34, 48, 0.05);
+  --ink: #1b2230;
+  --ink-2: #5b6577;
+  --line: #dce2ec;
+  --line-strong: #b9c2d1;
+  --control: #f0f2f6;
+  --jade: #2f6fed;
   --jade-ink: #ffffff;
-  --jade-tint: #d8eae4;
-  --jade-tint-ink: #17564d;
-  --jade-soft: #e4f0ec;
-  --jade-line: #7eb8ae;
-  --talisman: #f6e7a8;
-  --talisman-line: #d9bc55;
-  --talisman-under: #e8c84a;
-  /* Gold as ink on the page itself, where the talisman's own ink would be too dark or too light. */
-  --amber-ink: #6b5200;
-  --added: #dcebe3;
-  --added-ink: #17564d;
-  --cinnabar: #b8322a;
+  --jade-tint: rgba(47, 111, 237, 0.14);
+  --jade-tint-ink: #1e52bd;
+  --jade-soft: rgba(47, 111, 237, 0.08);
+  --jade-line: rgba(47, 111, 237, 0.36);
+  --talisman: #fef3c7;
+  --talisman-line: #f59e0b;
+  --talisman-under: #fcd34d;
+  --amber-ink: #92400e;
+  --added: rgba(30, 158, 99, 0.13);
+  --added-ink: #147a4b;
+  --cinnabar: #d8434e;
   --cinnabar-on: #ffffff;
-  --cinnabar-ink: #8c2019;
-  --cinnabar-tint: #f9e2dc;
-  --cinnabar-soft: #e3a79f;
-  --gold: #b8892b;
-  --gold-soft: #e4d3a6;
-  --removed: #e4eae6;
-  --seal-gold: #f6dc8a;
-  --mist-far: #dce6e0;
-  --mist-mid: #c9d8d0;
-  --mist-near: #b4c8bf;
-  --chart-1: #1f6f64;
-  --chart-2: #3b78b5;
-  --chart-3: #c79a3b;
-  --chart-4: #c65447;
-  --chart-5: #7c5cc4;
-  --chart-6: #5d7375;
-  /* Two hands. What is written with a brush (headings, seals, the words on a talisman) is LXGW WenKai Lite, a
-     regular-script face. What is read (the conversation, labels, everything a control says) is Noto Sans SC with
-     system Chinese sans fallbacks, holding cleanly at small sizes across platforms. Code is JetBrains Mono. */
-  --brush: "LXGW WenKai Lite", "STKaiti", "KaiTi", serif;
-  --han: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei";
+  --cinnabar-ink: #b32934;
+  --cinnabar-tint: rgba(216, 67, 78, 0.12);
+  --cinnabar-soft: rgba(216, 67, 78, 0.38);
+  --gold: #d98a0b;
+  --gold-soft: rgba(217, 138, 11, 0.18);
+  --removed: #eef1f6;
+  --seal-gold: #fde68a;
+  --mist-far: #eef2f8;
+  --mist-mid: #e2e8f2;
+  --mist-near: #d4dce9;
+  --chart-1: #2f6fed;
+  --chart-2: #1e9e63;
+  --chart-3: #d98a0b;
+  --chart-4: #d8434e;
+  --chart-5: #7a5af8;
+  --chart-6: #5b6577;
+  /* Modern Omni-UI typography by default (`--brush` aliases `--text`; Talisman theme restores LXGW WenKai Lite). */
+  --han: "Segoe UI Variable Text", "Segoe UI", -apple-system, "SF Pro Text", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei";
   --text: var(--han), system-ui, sans-serif;
+  --brush: var(--text);
   --mono: "JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font", "JetBrains Mono", var(--han), ui-monospace, Consolas, monospace;
+  color-scheme: light;
+}
+
+/* Omni-UI Paper (纸张): warm editorial off-white paper surfaces with refined amber accent. */
+:root[data-theme="light"][data-palette="paper"] {
+  --bg: #f7f3ec;
+  --bg-side: #f0eae0;
+  --panel: #fffdf9;
+  --sheet: #fffdf9;
+  --well: #f2ece2;
+  --wash: rgba(43, 38, 32, 0.05);
+  --ink: #2b2620;
+  --ink-2: #6b6259;
+  --line: #e3dbce;
+  --line-strong: #c8bca8;
+  --control: #f2ece2;
+  --jade: #b8641b;
+  --jade-ink: #ffffff;
+  --jade-tint: rgba(184, 100, 27, 0.14);
+  --jade-tint-ink: #8f4b10;
+  --jade-soft: rgba(184, 100, 27, 0.08);
+  --jade-line: rgba(184, 100, 27, 0.36);
+  --talisman: #faecd1;
+  --talisman-line: #d4a03a;
+  --talisman-under: #e5be6a;
+  --amber-ink: #7a4b00;
+  --added: rgba(78, 143, 74, 0.14);
+  --added-ink: #356c32;
+  --cinnabar: #c04a3f;
+  --cinnabar-on: #ffffff;
+  --cinnabar-ink: #963228;
+  --cinnabar-tint: rgba(192, 74, 63, 0.12);
+  --cinnabar-soft: rgba(192, 74, 63, 0.38);
+  --gold: #c48a12;
+  --gold-soft: rgba(196, 138, 18, 0.18);
+  --removed: #ede6da;
+  --seal-gold: #f5db9b;
+  --mist-far: #f0eae0;
+  --mist-mid: #e6ddd0;
+  --mist-near: #d9cebe;
+  --chart-1: #b8641b;
+  --chart-2: #4e8f4a;
+  --chart-3: #c48a12;
+  --chart-4: #c04a3f;
+  --chart-5: #3c78a8;
+  --chart-6: #6b6259;
   color-scheme: light;
 }
 
@@ -175,50 +222,143 @@
   color-scheme: light;
 }
 
+/* 青宣 (Talisman Light / 白昼): classic celadon paper palette with jade and cinnabar seals. */
+:root[data-theme="light"][data-palette="light"] {
+  --bg: #eff3ef;
+  --bg-side: #e3eae5;
+  --panel: #f7f9f6;
+  --sheet: #fbfcfa;
+  --well: #f2f6f3;
+  --wash: rgba(27, 42, 43, 0.05);
+  --ink: #1b2a2b;
+  --ink-2: #4f6162;
+  --line: #cbd6cf;
+  --line-strong: #8fa39b;
+  --control: #eff3ef;
+  --jade: #1f6f64;
+  --jade-ink: #ffffff;
+  --jade-tint: #d8eae4;
+  --jade-tint-ink: #17564d;
+  --jade-soft: #e4f0ec;
+  --jade-line: #7eb8ae;
+  --talisman: #f6e7a8;
+  --talisman-line: #d9bc55;
+  --talisman-under: #e8c84a;
+  --amber-ink: #6b5200;
+  --added: #dcebe3;
+  --added-ink: #17564d;
+  --cinnabar: #b8322a;
+  --cinnabar-on: #ffffff;
+  --cinnabar-ink: #8c2019;
+  --cinnabar-tint: #f9e2dc;
+  --cinnabar-soft: #e3a79f;
+  --gold: #b8892b;
+  --gold-soft: #e4d3a6;
+  --removed: #e4eae6;
+  --seal-gold: #f6dc8a;
+  --mist-far: #dce6e0;
+  --mist-mid: #c9d8d0;
+  --mist-near: #b4c8bf;
+  --chart-1: #1f6f64;
+  --chart-2: #3b78b5;
+  --chart-3: #c79a3b;
+  --chart-4: #c65447;
+  --chart-5: #7c5cc4;
+  --chart-6: #5d7375;
+  color-scheme: light;
+}
+
+/* Default Dark Palette — Omni-UI Midnight (午夜): deep obsidian canvas with elevated navy surfaces & luminous blue accent. */
 :root[data-theme="dark"] {
-  --bg: #101b1d;
-  --bg-side: #0b1416;
-  --panel: #0b1416;
-  --sheet: #1a2a2c;
-  --well: #132123;
-  --wash: rgba(230, 238, 234, 0.06);
-  --ink: #e6eeea;
-  --ink-2: #9fb3ae;
-  --line: #243638;
-  --line-strong: #3c5557;
-  --control: #101b1d;
-  --jade: #6fd0be;
-  --jade-ink: #0b1416;
-  --jade-tint: #1b3f3b;
-  --jade-tint-ink: #bfede3;
-  --jade-soft: #163330;
-  --jade-line: #2f6c63;
-  /* In the dark the talisman is still yellow paper, lit: the one bright thing on the desk. Its ink is dark. */
+  --shadow-1: 0 2px 10px rgba(0, 0, 0, 0.32);
+  --shadow-2: 0 18px 52px rgba(0, 0, 0, 0.52);
+  --bg: #0f1115;
+  --bg-side: #12151c;
+  --panel: #141821;
+  --sheet: #161922;
+  --well: #1c2029;
+  --wash: rgba(230, 232, 238, 0.06);
+  --ink: #e6e8ee;
+  --ink-2: #a3a9b7;
+  --line: #2a3040;
+  --line-strong: #3e475c;
+  --control: #1c2029;
+  --jade: #5b8cff;
+  --jade-ink: #0c1220;
+  --jade-tint: rgba(91, 140, 255, 0.18);
+  --jade-tint-ink: #b9d0ff;
+  --jade-soft: rgba(91, 140, 255, 0.11);
+  --jade-line: rgba(91, 140, 255, 0.42);
   --talisman: #ecd88c;
   --talisman-line: #b8962e;
   --talisman-under: #c9a62c;
-  --amber-ink: #f0dc94;
-  --added: #173a36;
-  --added-ink: #bfede3;
-  /* A seal is red with a pale character, in the dark as in the light. */
-  --cinnabar: #cf4a40;
-  --cinnabar-on: #fff5ef;
-  --cinnabar-ink: #ffb4ab;
-  --cinnabar-tint: #3d1c19;
-  --cinnabar-soft: #7a342e;
-  --gold: #e0b85a;
-  --gold-soft: #4a3c17;
-  --removed: #17282a;
-  --seal-gold: #ffe9a8;
-  --mist-far: #15262a;
-  --mist-mid: #1a2f33;
-  --mist-near: #20393d;
-  --chart-1: #6fd0be;
-  --chart-2: #6eb5f2;
-  --chart-3: #e0b85a;
-  --chart-4: #e07268;
-  --chart-5: #b294f2;
-  --chart-6: #8aa3a0;
+  --amber-ink: #f5b544;
+  --added: rgba(61, 214, 140, 0.15);
+  --added-ink: #6ee7b7;
+  --cinnabar: #ff6b6b;
+  --cinnabar-on: #161013;
+  --cinnabar-ink: #ffa8a8;
+  --cinnabar-tint: rgba(255, 107, 107, 0.16);
+  --cinnabar-soft: rgba(255, 107, 107, 0.42);
+  --gold: #f5b544;
+  --gold-soft: rgba(245, 181, 68, 0.16);
+  --removed: #1a1e28;
+  --seal-gold: #fde68a;
+  --mist-far: #131722;
+  --mist-mid: #171c29;
+  --mist-near: #1c2232;
+  --chart-1: #5b8cff;
+  --chart-2: #3dd68c;
+  --chart-3: #f5b544;
+  --chart-4: #ff6b6b;
+  --chart-5: #a78bfa;
+  --chart-6: #a3a9b7;
+  color-scheme: dark;
+}
+
+/* Omni-UI Graphite (石墨): neutral low-glare carbon surfaces with soft Google-blue accent. */
+:root[data-theme="dark"][data-palette="graphite"] {
+  --bg: #121212;
+  --bg-side: #161616;
+  --panel: #181818;
+  --sheet: #1a1a1a;
+  --well: #222222;
+  --wash: rgba(237, 237, 237, 0.06);
+  --ink: #ededed;
+  --ink-2: #a8a8a8;
+  --line: #2c2c2c;
+  --line-strong: #424242;
+  --control: #222222;
+  --jade: #8ab4f8;
+  --jade-ink: #12161f;
+  --jade-tint: rgba(138, 180, 248, 0.18);
+  --jade-tint-ink: #c6dcff;
+  --jade-soft: rgba(138, 180, 248, 0.1);
+  --jade-line: rgba(138, 180, 248, 0.4);
+  --talisman: #e8c97a;
+  --talisman-line: #b5923e;
+  --talisman-under: #c9a44c;
+  --amber-ink: #e8b64a;
+  --added: rgba(108, 203, 139, 0.15);
+  --added-ink: #86df9f;
+  --cinnabar: #f28b82;
+  --cinnabar-on: #1a1212;
+  --cinnabar-ink: #f7b5af;
+  --cinnabar-tint: rgba(242, 139, 130, 0.16);
+  --cinnabar-soft: rgba(242, 139, 130, 0.4);
+  --gold: #e8b64a;
+  --gold-soft: rgba(232, 182, 74, 0.16);
+  --removed: #1e1e1e;
+  --seal-gold: #f5df9e;
+  --mist-far: #171717;
+  --mist-mid: #1d1d1d;
+  --mist-near: #242424;
+  --chart-1: #8ab4f8;
+  --chart-2: #6ccb8b;
+  --chart-3: #e8b64a;
+  --chart-4: #f28b82;
+  --chart-5: #c58af9;
+  --chart-6: #a8a8a8;
   color-scheme: dark;
 }
 
@@ -265,6 +405,52 @@
   --chart-4: #e06c75;
   --chart-5: #c678dd;
   --chart-6: #8c95a6;
+  color-scheme: dark;
+}
+
+/* 玄夜 (Talisman Dark): classic deep celadon-night palette with jade and cinnabar accents. */
+:root[data-theme="dark"][data-palette="dark"] {
+  --bg: #101b1d;
+  --bg-side: #0b1416;
+  --panel: #0b1416;
+  --sheet: #1a2a2c;
+  --well: #132123;
+  --wash: rgba(230, 238, 234, 0.06);
+  --ink: #e6eeea;
+  --ink-2: #9fb3ae;
+  --line: #243638;
+  --line-strong: #3c5557;
+  --control: #101b1d;
+  --jade: #6fd0be;
+  --jade-ink: #0b1416;
+  --jade-tint: #1b3f3b;
+  --jade-tint-ink: #bfede3;
+  --jade-soft: #163330;
+  --jade-line: #2f6c63;
+  --talisman: #ecd88c;
+  --talisman-line: #b8962e;
+  --talisman-under: #c9a62c;
+  --amber-ink: #f0dc94;
+  --added: #173a36;
+  --added-ink: #bfede3;
+  --cinnabar: #cf4a40;
+  --cinnabar-on: #fff5ef;
+  --cinnabar-ink: #ffb4ab;
+  --cinnabar-tint: #3d1c19;
+  --cinnabar-soft: #7a342e;
+  --gold: #e0b85a;
+  --gold-soft: #4a3c17;
+  --removed: #17282a;
+  --seal-gold: #ffe9a8;
+  --mist-far: #15262a;
+  --mist-mid: #1a2f33;
+  --mist-near: #20393d;
+  --chart-1: #6fd0be;
+  --chart-2: #6eb5f2;
+  --chart-3: #e0b85a;
+  --chart-4: #e07268;
+  --chart-5: #b294f2;
+  --chart-6: #8aa3a0;
   color-scheme: dark;
 }
 
@@ -388,25 +574,26 @@ pre,
   white-space: nowrap;
 }
 
-/* A cinnabar seal: one character stamped in red. It marks what kind of act a card records. */
+/* Modern rounded badge by default; standalone Talisman theme restores the classic square cinnabar brush chop. */
 .seal {
   flex: 0 0 auto;
   width: 24px;
   height: 24px;
-  border-radius: var(--r-paper);
-  background: var(--cinnabar);
-  color: var(--cinnabar-on);
+  border-radius: 6px;
+  background: var(--jade-tint);
+  color: var(--jade-tint-ink);
+  border: 1px solid var(--jade-line);
   font-family: var(--brush);
-  font-size: 16px;
-  font-weight: 700;
-  line-height: 24px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 22px;
   text-align: center;
 }
 
 .seal.small {
-  width: 18px;
-  height: 18px;
-  font-size: 13px;
+  width: 20px;
+  height: 20px;
+  font-size: 11px;
   line-height: 18px;
 }
 

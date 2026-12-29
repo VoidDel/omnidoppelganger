@@ -362,14 +362,13 @@
   max-height: 72px;
 }
 
-/* 本尊's order on moon-white paper, with the 分身's talisman paper showing underneath. */
+/* User prompt card — clean Omni-UI / Kettu rounded surface by default; Talisman theme restores paper slab shadow. */
 .original {
   background: var(--sheet);
-  border: 1px solid var(--ink);
-  border-radius: var(--r-paper);
-  box-shadow: 6px 6px 0 var(--talisman-under);
-  /* Laid out as the 分身's cards are: the seal at the left, then the words, and when at the top right. */
-  padding: 8px 12px 8px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-1);
+  padding: 10px 14px 10px 10px;
   display: flex;
   align-items: flex-start;
   gap: 10px;

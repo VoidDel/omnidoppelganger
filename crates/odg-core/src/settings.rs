@@ -25,9 +25,10 @@ use crate::sync_ext::MutexExt;
 use crate::web::{INTERNATIONAL_ENGINE, SEARCH_ENGINES, SearchConfig};
 
 pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+pub const UI_STYLES: &[&str] = &["modern", "talisman"];
 pub const THEMES: &[&str] = &["system", "light", "dark"];
-pub const LIGHT_THEMES: &[&str] = &["light", "pure-white"];
-pub const DARK_THEMES: &[&str] = &["dark", "one-dark-pro"];
+pub const LIGHT_THEMES: &[&str] = &["aurora", "paper", "pure-white", "light"];
+pub const DARK_THEMES: &[&str] = &["midnight", "graphite", "one-dark-pro", "dark"];
 pub const LOCALES: &[&str] = &["zh-CN", "zh-plain", "en"];
 pub const DEFAULT_LOCALE: &str = "zh-CN";
 /// Most models here hold a million tokens, but every request sends the whole
@@ -83,12 +84,16 @@ fn default_painter() -> String {
     crate::imagegen::PAINTER_OFF.to_string()
 }
 
+fn default_ui_style() -> String {
+    "modern".to_string()
+}
+
 fn default_light_theme() -> String {
-    "light".to_string()
+    "aurora".to_string()
 }
 
 fn default_dark_theme() -> String {
-    "dark".to_string()
+    "midnight".to_string()
 }
 
 fn default_locale() -> String {
@@ -137,10 +142,13 @@ pub struct Settings {
     pub painter: String,
     /// `system`, `light`, or `dark`.
     pub theme: String,
-    /// Selected light palette: `light` (白昼) or `pure-white` (素雪).
+    /// Visual design style: `modern` (Omni-UI / Kettu) or `talisman` (classic 符箓 paper & seal).
+    #[serde(default = "default_ui_style")]
+    pub ui_style: String,
+    /// Selected light palette: `aurora`, `paper`, `pure-white`, or `light`.
     #[serde(default = "default_light_theme")]
     pub light_theme: String,
-    /// Selected dark palette: `dark` (玄夜) or `one-dark-pro` (墨韵).
+    /// Selected dark palette: `midnight`, `graphite`, `one-dark-pro`, or `dark`.
     #[serde(default = "default_dark_theme")]
     pub dark_theme: String,
     /// Addresses that replace a provider's default, by provider id; for an
@@ -216,6 +224,7 @@ impl Default for Settings {
             search_engine: default_search_engine(),
             painter: default_painter(),
             theme: "system".to_string(),
+            ui_style: default_ui_style(),
             light_theme: default_light_theme(),
             dark_theme: default_dark_theme(),
             base_urls: BTreeMap::new(),
@@ -279,6 +288,9 @@ impl Settings {
         }
         if !THEMES.contains(&self.theme.as_str()) {
             self.theme = default.theme;
+        }
+        if !UI_STYLES.contains(&self.ui_style.as_str()) {
+            self.ui_style = default.ui_style;
         }
         if !LIGHT_THEMES.contains(&self.light_theme.as_str()) {
             self.light_theme = default.light_theme;

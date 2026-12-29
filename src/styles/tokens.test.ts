@@ -125,7 +125,7 @@ describe("Design tokens & zero undefined CSS custom properties (P3-3)", () => {
     expect(studioCss).not.toMatch(/\bcolor\s*:\s*white\b/);
   });
 
-  it("defines chart palette tokens across all four palettes and avoids raw font-family bypasses", async () => {
+  it("defines chart palette tokens across all eight palettes and avoids raw font-family bypasses", async () => {
     const { fs, path, thisDir } = await loadNodeModules();
     const tokensCss = fs.readFileSync(path.join(thisDir, "tokens.css"), "utf8");
     const pagesCss = fs.readFileSync(path.join(thisDir, "pages.css"), "utf8");
@@ -134,7 +134,7 @@ describe("Design tokens & zero undefined CSS custom properties (P3-3)", () => {
 
     for (let i = 1; i <= 6; i++) {
       const matches = tokensCss.match(new RegExp(`--chart-${i}\\s*:`, "g")) ?? [];
-      expect(matches.length).toBe(4);
+      expect(matches.length).toBe(8);
     }
     expect(tokensCss).toMatch(/--t-tiny\s*:/);
     expect(pagesCss).toMatch(/\.settings\s*\{[^}]*font-family:\s*var\(--text\)/);

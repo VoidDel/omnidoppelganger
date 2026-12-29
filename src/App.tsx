@@ -42,6 +42,9 @@ const HandoffModal = lazyWithRetry(() =>
 const WorkflowLauncher = lazyWithRetry(() =>
   import("./components/WorkflowLauncher").then((m) => ({ default: m.WorkflowLauncher })),
 );
+const SettingsPage = lazyWithRetry(() =>
+  import("./components/Settings").then((m) => ({ default: m.SettingsPage })),
+);
 
 export default function App() {
   const ctl = useSessionController();
@@ -53,6 +56,7 @@ export default function App() {
   const openHandoffModal = useCallback(() => setHandoffOpen(true), []);
   const [workflowOpen, setWorkflowOpen] = useState(false);
   const openWorkflowModal = useCallback(() => setWorkflowOpen(true), []);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("model");
   const [capabilitiesTab, setCapabilitiesTab] = useState<CapabilitiesTab>("all");
   const locale = resolveLocale(state.settings?.settings.locale);
@@ -60,6 +64,7 @@ export default function App() {
     state.settings?.settings.theme,
     state.settings?.settings.light_theme,
     state.settings?.settings.dark_theme,
+    state.settings?.settings.ui_style,
   );
 
   useEffect(() => {
@@ -330,21 +335,24 @@ export default function App() {
   });
 
   const toOverview = useCallback(() => {
+    setSettingsOpen(false);
     refresh();
     dispatch({ type: "page", page: "overview" });
   }, [refresh, dispatch]);
   const toSchedules = useCallback(() => {
+    setSettingsOpen(false);
     api.listSchedules().then((schedules) => dispatch({ type: "schedules", schedules }), fail);
     dispatch({ type: "page", page: "schedules" });
   }, [dispatch, fail]);
-  const toSettings = useCallback(() => (refreshSettings(), dispatch({ type: "page", page: "settings" })), [refreshSettings, dispatch]);
-  const toCapabilities = useCallback(() => (setCapabilitiesTab("all"), refreshSettings(), dispatch({ type: "page", page: "capabilities" })), [refreshSettings, dispatch]);
-  const toMemory = useCallback(() => (setSettingsTab("memory"), refreshSettings(), dispatch({ type: "page", page: "settings" })), [refreshSettings, dispatch]);
-  const toPlugins = useCallback(() => (setCapabilitiesTab("plugins"), refreshSettings(), dispatch({ type: "page", page: "capabilities" })), [refreshSettings, dispatch]);
-  const toMcp = useCallback(() => (setCapabilitiesTab("mcp"), refreshSettings(), dispatch({ type: "page", page: "capabilities" })), [refreshSettings, dispatch]);
-  const toSkills = useCallback(() => (setCapabilitiesTab("skills"), refreshSettings(), dispatch({ type: "page", page: "capabilities" })), [refreshSettings, dispatch]);
+  const toSettings = useCallback(() => (refreshSettings(), setSettingsOpen(true)), [refreshSettings]);
+  const toCapabilities = useCallback(() => (setSettingsOpen(false), setCapabilitiesTab("all"), refreshSettings(), dispatch({ type: "page", page: "capabilities" })), [refreshSettings, dispatch]);
+  const toMemory = useCallback(() => (setSettingsTab("memory"), refreshSettings(), setSettingsOpen(true)), [refreshSettings]);
+  const toPlugins = useCallback(() => (setSettingsOpen(false), setCapabilitiesTab("plugins"), refreshSettings(), dispatch({ type: "page", page: "capabilities" })), [refreshSettings, dispatch]);
+  const toMcp = useCallback(() => (setSettingsOpen(false), setCapabilitiesTab("mcp"), refreshSettings(), dispatch({ type: "page", page: "capabilities" })), [refreshSettings, dispatch]);
+  const toSkills = useCallback(() => (setSettingsOpen(false), setCapabilitiesTab("skills"), refreshSettings(), dispatch({ type: "page", page: "capabilities" })), [refreshSettings, dispatch]);
   const usePluginPrompt = useCallback(
     (prompt: string) => {
+      setSettingsOpen(false);
       if (active) {
         dispatch({ type: "page", page: "chat" });
         if (wb.showWorkbench) wb.setInWorkbench(false);
@@ -461,7 +469,7 @@ export default function App() {
             openingId={state.openingId}
             isProjectSession={isProjectSession}
             canAside={canAside}
-            page={state.page}
+            page={settingsOpen ? "settings" : state.page}
             tab={leftTab}
             onTab={setLeftTab}
             width={sidebar.width}
@@ -633,7 +641,7 @@ export default function App() {
               onCreate={ctl.create}
               onRemote={openRemoteModal}
               onChat={ctl.chat}
-              onOpenSettings={() => dispatch({ type: "page", page: "settings" })}
+              onOpenSettings={toSettings}
               onOpenSession={ctl.open}
               onOpenSchedules={toSchedules}
             />
@@ -698,6 +706,44 @@ export default function App() {
               />
             </Suspense>
           </Guard>
+        )}
+        {settingsOpen && state.settings && (
+          <div className="settings-scrim" role="presentation" onClick={() => setSettingsOpen(false)}>
+            <div
+              className="settings-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-label={formatMessage(locale, "nav.settings")}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <Guard name={formatMessage(locale, "guard.settings")} className="fill" resetKey="settings-modal" onDismiss={() => setSettingsOpen(false)}>
+                <Suspense fallback={<div className="viewer-placeholder muted">…</div>}>
+                  <SettingsPage
+                    view={state.settings}
+                    onSave={(s) => saved(api.saveSettings(s))}
+                    onSaveKey={(provider, key) => saved(api.saveApiKey(provider, key))}
+                    onAddProvider={(kind, name) =>
+                      api.addProvider(kind, name).then(
+                        (added) => (dispatch({ type: "settings", settings: added.view }), added),
+                        (e) => (fail(e), null),
+                      )
+                    }
+                    onRemoveProvider={(provider) => saved(api.removeProvider(provider))}
+                    onRevoke={(workspace, grant) => saved(api.revokeGrant(workspace, grant))}
+                    onSaveMcp={(cfg) => api.saveMcpConfig(cfg).then((s) => (dispatch({ type: "settings", settings: s }), null), (e) => String(e))}
+                    initialTab={settingsTab}
+                    onTabChange={setSettingsTab}
+                    onRefresh={refreshSettings}
+                    listModels={api.listModels}
+                    activeSessionId={active?.id ?? null}
+                    canInstallProject={isProjectSession && Boolean(active?.project_trusted)}
+                    onUsePrompt={usePluginPrompt}
+                    onClose={() => setSettingsOpen(false)}
+                  />
+                </Suspense>
+              </Guard>
+            </div>
+          </div>
         )}
         {ctl.sshPrompts.length > 0 && (
           <Guard name={formatMessage(locale, "guard.remote")} resetKey={ctl.sshPrompts[0].id} onDismiss={() => ctl.dismissSshPrompt(ctl.sshPrompts[0].id)}>

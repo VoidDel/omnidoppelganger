@@ -1,4 +1,4 @@
-/* The core "符箓" shell stylesheets, loaded synchronously on startup; workbench/panel/composer/pages split lazily. */
+/* Core shell stylesheets (Omni-UI / Kettu modern default + standalone Talisman theme); feature panes split lazily. */
 @import "./styles/tokens.css";
 @import "./styles/sidebar.css";
 @import "./styles/conversation.css";
@@ -6,3 +6,4 @@
 @import "./styles/home.css";
 @import "./styles/chrome.css";
 @import "./styles/remote.css";
+@import "./styles/theme-talisman.css";

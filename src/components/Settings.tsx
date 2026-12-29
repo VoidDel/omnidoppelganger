@@ -7,10 +7,11 @@ import { localizeBackendError } from "../lib/errorCode";
 import { mcpTool, shortCount } from "../lib/fold";
 import { modesFor } from "../lib/modes";
 import { formatResetIn, quotaWindowLabel, useAntigravityQuota, useKimiQuota } from "../lib/modelUsage";
-import { CLI_INFO, cliOf, enabledProviders, setUp } from "../lib/providers";
-import type { DaemonStatus, KeyStatus, KimiOAuthStart, KimiRegion, MemorySnapshot, Provider, RawListedModel, Settings, SettingsView, UpdateStatus } from "../lib/types";
+import { cliOf, enabledProviders } from "../lib/providers";
+import type { DaemonStatus, MemorySnapshot, RawListedModel, Settings, SettingsView, UpdateStatus } from "../lib/types";
 import { Combo } from "./Combo";
 import { AcpSettingsSection } from "./AcpSettingsSection";
+import { Logo } from "./Backdrop";
 import { ChannelsSettingsSection } from "./ChannelsSettingsSection";
 import { ConfirmBubble } from "./ConfirmBubble";
 import { lazyWithRetry } from "./Guard";
@@ -19,6 +20,7 @@ import { Icon } from "./Icon";
 import { LanguageServersSection } from "./LanguageServers";
 import { MemoryViewer } from "./MemoryEditor";
 import { normalizeListedModel } from "./Pickers";
+import { type AddedProvider as Added, ProvidersSection } from "./ProvidersSection";
 import { RuntimeSection } from "./Runtime";
 import { UsagePricingSection } from "./UsagePricingSection";
 
@@ -64,534 +66,6 @@ function useDraft(value: string, save: (value: string) => void) {
     onBlur: commit,
     onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => event.key === "Enter" && commit(),
   };
-}
-
-function KeyLine({ provider, status }: { provider: { key_env: string | null; protocol?: Provider["protocol"] }; status: KeyStatus }) {
-  const cli = cliOf(provider);
-  const cliBin = cli ? CLI_INFO[cli].bin : null;
-  return (
-    <>
-      {status.source === "saved" && <span className="muted">{status.plaintext ? "密钥存在本机的明文文件里，只显示开头和结尾" : "密钥已存进系统凭据管理器，只显示开头和结尾"}</span>}
-      {status.source === "env" && <span className="muted">正在用环境变量 {provider.key_env} 里的密钥</span>}
-      {status.source === "cli" && <span className="muted">复用本机 {cliBin ?? "CLI"} 登录凭据（无需 API 密钥）</span>}
-      {status.source === "oauth" && <span className="muted">已通过 Kimi OAuth 账号登录（自动刷新令牌）</span>}
-      {status.source === "none" && (
-        <span className="muted">
-          {cliBin
-            ? `未检测到本机 ${cliBin} CLI，请先安装并在终端运行 ${cliBin} 完成登录`
-            : `还没有密钥${provider.key_env ? `，也可以在启动前设置环境变量 ${provider.key_env}` : ""}`}
-        </span>
-      )}
-      {status.preview && <span className="mono">{status.preview}</span>}
-    </>
-  );
-}
-
-const NO_KEY: KeyStatus = { source: "none", preview: null, plaintext: false };
-
-/** A provider put in the list, and the settings as they are after, or null when it could not be. */
-type Added = { id: string; view: SettingsView } | null;
-
-interface KeyDialogProps {
-  /** The provider whose name, key and address are set; null to add one. */
-  provider: Provider | null;
-  view: SettingsView;
-  onSavePatch: (patch: Partial<Settings>, baseOverride?: Settings) => unknown;
-  onSaveKey: (provider: string, key: string) => unknown;
-  onAdd: (kind: string, name: string) => Promise<Added>;
-  onRefresh: () => void;
-  onClose: () => void;
-}
-
-/**
- * Whether the first provider of `kind` is not set up yet (no key, no address, not the default, not named), so that
- * adding one of the kind puts that one in the list rather than another beside it. As the core decides it.
- */
-function firstFree(view: SettingsView, kind: string): boolean {
-  const { settings } = view;
-  return (view.keys[kind] ?? NO_KEY).source === "none" && !settings.base_urls[kind] && settings.provider !== kind && !settings.provider_names[kind];
-}
-
-/**
- * The window that takes a provider's name, key and address: to add one, of any kind, as many of a kind as wanted,
- * or to change one in the list.
- */
-function KeyDialog({ provider, view, onSavePatch, onSaveKey, onAdd, onRefresh, onClose }: KeyDialogProps) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  // Shown as a modal, which keeps the keyboard inside it and closes on Escape.
-  useEffect(() => {
-    dialog.current?.showModal();
-    // The window gives the keyboard to its first field, which would open that field's list. The key is what is typed here.
-    dialog.current?.querySelector<HTMLInputElement>("#key-value")?.focus();
-  }, []);
-  const { settings } = view;
-  const [picked, setPicked] = useState(provider?.kind ?? view.kinds[0]?.id ?? "");
-  const kind = view.kinds.find((one) => one.id === (provider?.kind ?? picked));
-  const [name, setName] = useState(provider?.name ?? "");
-  const [key, setKey] = useState("");
-  const [address, setAddress] = useState(provider ? (settings.base_urls[provider.id] ?? "") : "");
-  const [wrong, setWrong] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [kimiRegion, setKimiRegion] = useState<KimiRegion>(() =>
-    (provider ? (settings.base_urls[provider.id] ?? "") : "").includes(".ai") ? "global" : "mainland-cn",
-  );
-  const [oauthFlow, setOauthFlow] = useState<KimiOAuthStart | null>(null);
-  const [oauthBusy, setOauthBusy] = useState(false);
-  const [oauthMsg, setOauthMsg] = useState<string | null>(null);
-  const activeFlowRef = useRef<string | null>(null);
-  activeFlowRef.current = oauthFlow?.flow_id ?? null;
-
-  useEffect(() => {
-    return () => {
-      if (activeFlowRef.current) {
-        void api.kimiOAuthCancel(activeFlowRef.current);
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!oauthFlow) return;
-    let cancelled = false;
-    let timer: number | undefined;
-    const schedule = (delaySec: number) => {
-      timer = window.setTimeout(async () => {
-        if (cancelled) return;
-        try {
-          const res = await api.kimiOAuthPoll(oauthFlow.flow_id);
-          if (cancelled) return;
-          if (res.authenticated) {
-            setOauthFlow(null);
-            setOauthMsg(res.nickname ? `已登录 Kimi 账号：${res.nickname}` : "Kimi OAuth 登录成功");
-            onRefresh();
-            onClose();
-            return;
-          }
-          if (res.ended) {
-            setOauthFlow(null);
-            setWrong(
-              res.ended === "expired"
-                ? "授权码已过期，请重新点击登录。"
-                : res.ended === "denied"
-                  ? "已在浏览器中取消 Kimi 授权。"
-                  : null,
-            );
-            return;
-          }
-          schedule(Math.max(res.interval || oauthFlow.interval || 5, 2));
-        } catch (err) {
-          if (!cancelled) {
-            setOauthFlow(null);
-            setWrong(String(err));
-          }
-        }
-      }, delaySec * 1000);
-    };
-    schedule(Math.max(oauthFlow.interval || 5, 2));
-    return () => {
-      cancelled = true;
-      if (timer !== undefined) window.clearTimeout(timer);
-    };
-  }, [oauthFlow, onRefresh, onClose]);
-
-  if (!kind) return null;
-  // The provider this window sets: the one changed, or the one adding will make, the first of its kind while that is free.
-  const target = provider?.id ?? (firstFree(view, kind.id) ? kind.id : null);
-  const status = target ? (view.keys[target] ?? NO_KEY) : NO_KEY;
-  // Local CLI backends (`agy`, `codex`, `claude`, `cursor-agent`, `grok`) reuse their own CLI login and need neither an API key nor an HTTP base URL.
-  const cli = cliOf(kind);
-  const isCli = cli !== null;
-  const isKimi = kind.id === "moonshot";
-  const isLocalGateway = kind.id === "magpie" || kind.id === "cpa" || kind.id === "ollama";
-  const takesAddress = target !== "anthropic" && !isCli;
-
-  const startKimiOAuth = async () => {
-    setWrong(null);
-    setOauthMsg(null);
-    setOauthBusy(true);
-    try {
-      const started = await api.kimiOAuthStart(kimiRegion, provider?.id ?? null, name.trim() || null);
-      setOauthFlow(started);
-      void api.openExternal(started.verification_uri).catch(() => {
-        window.open(started.verification_uri, "_blank", "noopener,noreferrer");
-      });
-    } catch (err) {
-      setWrong(String(err));
-    } finally {
-      setOauthBusy(false);
-    }
-  };
-
-  const cancelKimiOAuth = async () => {
-    const id = oauthFlow?.flow_id ?? null;
-    setOauthFlow(null);
-    if (id) {
-      await api.kimiOAuthCancel(id).catch(() => {});
-    }
-  };
-
-  const logoutKimiOAuth = async () => {
-    if (!target) return;
-    setOauthBusy(true);
-    setWrong(null);
-    try {
-      await api.kimiOAuthLogout(target);
-      onRefresh();
-    } catch (err) {
-      setWrong(String(err));
-    } finally {
-      setOauthBusy(false);
-    }
-  };
-  const save = async () => {
-    const url = takesAddress ? address.trim() : "";
-    if (!isCli && !isLocalGateway && !key.trim() && status.source === "none") return setWrong("先把密钥粘贴进来。");
-    if (cli && status.source === "none") return setWrong(`未检测到本机 ${CLI_INFO[cli].bin} CLI，请先安装并在终端运行 ${CLI_INFO[cli].bin} 完成登录。`);
-    if (takesAddress && !kind.base_url && !url) return setWrong("这个宗门没有默认的接口地址，要填上。");
-    setBusy(true);
-    let id = provider?.id;
-    let base = settings;
-    if (!id) {
-      const added = await onAdd(kind.id, name.trim());
-      if (!added) return setBusy(false);
-      ({ id } = added);
-      base = added.view.settings;
-    }
-    // One after the other: each answer carries the whole of the settings, and the last one to arrive is what is shown.
-    if (key.trim()) await onSaveKey(id, key);
-    const { [id]: _url, ...otherUrls } = base.base_urls;
-    const { [id]: _name, ...otherNames } = base.provider_names;
-    const renamed = provider && name.trim() && name.trim() !== provider.name;
-    // A name the same as its kind's is no name of its own, except for one added, which keeps the name it has.
-    const names = renamed ? (name.trim() === kind.name && id === kind.id ? otherNames : { ...otherNames, [id]: name.trim() }) : base.provider_names;
-    // For local loopback gateways (Magpie), persist the default URL when left blank so it appears in the configured 宗门 list without requiring an API key.
-    const effectiveUrl = url || (isLocalGateway && !key.trim() && status.source === "none" ? kind.base_url : "");
-    const urls = effectiveUrl ? { ...otherUrls, [id]: effectiveUrl } : otherUrls;
-    if (effectiveUrl !== (base.base_urls[id] ?? "") || names !== base.provider_names) {
-      await onSavePatch({ base_urls: urls, provider_names: names }, id === provider?.id ? undefined : base);
-    }
-    setBusy(false);
-    onClose();
-  };
-  return (
-    <dialog ref={dialog} className="dialog" aria-labelledby="key-dialog-title" onClose={onClose}>
-      <form
-        method="dialog"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void save();
-        }}
-      >
-        <h2 id="key-dialog-title">{provider ? `修改「${provider.name}」` : "新增宗门"}</h2>
-        {!provider && (
-          <div className="field">
-            <label htmlFor="key-provider">哪种宗门</label>
-            <Combo
-              id="key-provider"
-              value={picked}
-              options={view.kinds.map((one) => ({ value: one.id, text: one.name, note: firstFree(view, one.id) ? "" : "再加一个" }))}
-              editable={false}
-              onSave={(id) => {
-                setPicked(id);
-                setAddress("");
-                setWrong(null);
-              }}
-            />
-          </div>
-        )}
-        <div className="field">
-          <div className="label-line">
-            <label htmlFor="key-name">名字</label>
-            <Info>在宗门列表和心法菜单里显示的名字。同一种宗门加了几个时，靠它分清；不填就用「{kind.name}」{target === kind.id ? "" : "加上编号"}。</Info>
-          </div>
-          <input id="key-name" className="input" placeholder={kind.name} value={name} onChange={(event) => setName(event.target.value)} />
-        </div>
-        {isKimi && (
-          <div className="field">
-            <div className="label-line">
-              <label htmlFor="kimi-oauth-region">Kimi 账号 OAuth 登录（免填 API 密钥，支持自动刷新与订阅额度）</label>
-            </div>
-            <div className="inline">
-              <Combo
-                id="kimi-oauth-region"
-                value={kimiRegion}
-                options={[
-                  { value: "mainland-cn", text: "中国大陆站", note: "kimi.com" },
-                  { value: "global", text: "国际站", note: "kimi.ai" },
-                ]}
-                editable={false}
-                onSave={(v) => setKimiRegion(v === "global" ? "global" : "mainland-cn")}
-              />
-              {!oauthFlow ? (
-                <button
-                  type="button"
-                  className="button primary compact"
-                  disabled={oauthBusy || busy}
-                  onClick={() => void startKimiOAuth()}
-                >
-                  {oauthBusy ? "请求授权中…" : status.source === "oauth" ? "重新 OAuth 登录" : "OAuth 账号登录"}
-                </button>
-              ) : (
-                <button type="button" className="button text compact" onClick={() => void cancelKimiOAuth()}>
-                  取消授权
-                </button>
-              )}
-              {status.source === "oauth" && !oauthFlow && (
-                <button type="button" className="button text compact" disabled={oauthBusy} onClick={() => void logoutKimiOAuth()}>
-                  退出登录
-                </button>
-              )}
-            </div>
-            {oauthFlow && (
-              <div className="hint" role="status">
-                <span>
-                  设备验证码：<strong className="mono">{oauthFlow.user_code}</strong>{" "}
-                </span>
-                <button
-                  type="button"
-                  className="inline-link"
-                  onClick={() =>
-                    void api.openExternal(oauthFlow.verification_uri).catch(() => {
-                      window.open(oauthFlow.verification_uri, "_blank", "noopener,noreferrer");
-                    })
-                  }
-                >
-                  打开浏览器授权
-                </button>
-                <span className="muted">（等待浏览器确认授权…）</span>
-              </div>
-            )}
-            {oauthMsg && <p className="hint">{oauthMsg}</p>}
-          </div>
-        )}
-        <div className="field">
-          {!isCli && (
-            <>
-              <label htmlFor="key-value">
-                {status.source === "saved"
-                  ? "换一个密钥（不换就留空）"
-                  : isKimi
-                    ? "或使用 API 密钥（可选）"
-                    : isLocalGateway
-                      ? "API 密钥（可选，本机服务默认免密）"
-                      : "API 密钥"}
-              </label>
-              <input
-                id="key-value"
-                className="input"
-                type="password"
-                autoComplete="off"
-                autoFocus
-                placeholder={isLocalGateway ? "留空即可；若开启了鉴权再填写" : "粘贴密钥"}
-                value={key}
-                onChange={(event) => setKey(event.target.value)}
-              />
-            </>
-          )}
-          <p className="hint key-line">
-            <KeyLine provider={{ ...kind, key_env: target === kind.id ? kind.key_env : null }} status={status} />
-          </p>
-        </div>
-        {takesAddress && (
-          <div className="field">
-            <label htmlFor="key-address">{kind.base_url ? "接口地址（留空用默认）" : "接口地址（必填）"}</label>
-            {kind.other_urls.length > 0 ? (
-              <Combo
-                id="key-address"
-                value={address}
-                options={[
-                  ...(kind.base_url ? [{ value: kind.base_url, text: kind.base_url, note: "默认" }] : []),
-                  ...kind.other_urls.map(([url, what]) => ({ value: url, text: url, note: what })),
-                ]}
-                editable={true}
-                mono
-                placeholder={kind.base_url || (kind.protocol === "anthropic" ? "https://example.com/anthropic" : "https://example.com/v1")}
-                onSave={(v) => setAddress(v)}
-                onDraftChange={(v) => setAddress(v)}
-              />
-            ) : (
-              <input
-                id="key-address"
-                className="input mono"
-                placeholder={kind.base_url || (kind.protocol === "anthropic" ? "https://example.com/anthropic" : "https://example.com/v1")}
-                value={address}
-                onChange={(event) => setAddress(event.target.value)}
-              />
-            )}
-            {kind.protocol === "anthropic" && !kind.base_url && <p className="hint">填到 /v1 之前为止，请求会发到「地址/v1/messages」，和 ANTHROPIC_BASE_URL 的写法一样。</p>}
-          </div>
-        )}
-        {wrong && (
-          <p className="hint failed" role="alert">
-            {wrong}
-          </p>
-        )}
-        <div className="actions">
-          <button type="submit" className="button primary" disabled={busy}>
-            保存
-          </button>
-          <button type="button" className="button text" onClick={onClose}>
-            算了
-          </button>
-        </div>
-      </form>
-    </dialog>
-  );
-}
-
-interface KeyListProps {
-  view: SettingsView;
-  onSavePatch: (patch: Partial<Settings>, baseOverride?: Settings) => unknown;
-  onSaveKey: (provider: string, key: string) => unknown;
-  onAdd: (kind: string, name: string) => Promise<Added>;
-  onRemove: (provider: string) => unknown;
-  onRefresh: () => void;
-}
-
-/**
- * The providers that are set up, one to a line: which has a key, and where its requests go. One is added, or
- * changed, in a window of its own. The provider new 分身 use is always listed, so a missing key shows.
- */
-function KeyList({ view, onSavePatch, onSaveKey, onAdd, onRemove, onRefresh }: KeyListProps) {
-  const { settings } = view;
-  /** The window that is open: for the provider with this id, or `new` to add one. */
-  const [editing, setEditing] = useState<string | null>(null);
-  const [removing, setRemoving] = useState<string | null>(null);
-  const statusOf = (provider: Provider) => view.keys[provider.id] ?? NO_KEY;
-  const listed = setUp(view);
-  /** Take a provider out of the list: its saved key, its address and its name. A key from the environment is not ours to remove. */
-  const remove = async (provider: Provider) => {
-    setRemoving(null);
-    await onRemove(provider.id);
-  };
-  const toggle = (provider: Provider, on: boolean) => {
-    const current = settings.disabled_providers ?? [];
-    const next = on ? current.filter((id) => id !== provider.id) : current.includes(provider.id) ? current : [...current, provider.id];
-    void onSavePatch({ disabled_providers: next });
-  };
-  return (
-    <section>
-      <div className="section-head">
-        <h2>
-          宗门
-          <Info>
-            宗门是模型供应商。密钥存进系统的凭据管理器（Windows 凭据管理器、macOS 钥匙串、Linux 的 Secret Service），只显示开头和结尾；凭据管理器用不了时，才退回 {view.home} 目录里的明文文件。
-          </Info>
-        </h2>
-        <span className="spacer" />
-        <button type="button" className="button primary compact" title="添一个宗门（模型供应商），填上它的密钥；同一种可以加好几个" onClick={() => setEditing("new")}>
-          <Icon name="plus-lg" size={13} />
-          新增宗门
-        </button>
-      </div>
-      <ul className="key-list">
-        {listed.map((provider) => {
-          const status = statusOf(provider);
-          const cli = cliOf(provider);
-          const isDefault = provider.id === settings.provider;
-          const enabled = isDefault || !(settings.disabled_providers ?? []).includes(provider.id);
-          const address = settings.base_urls[provider.id];
-          const removable = status.source === "saved" || status.source === "oauth" || !!address || provider.id !== provider.kind || !!settings.provider_names[provider.id];
-          // Where its requests go, when that can be set: the first Anthropic provider's address comes from the environment, and local CLIs have no HTTP URL.
-          const presetLabel = address
-            ? address === provider.base_url
-              ? "默认地址"
-              : (provider.other_urls.find(([u]) => u === address)?.[1] ?? address)
-            : provider.base_url
-              ? "默认地址"
-              : "未填地址";
-          const shown = provider.id === "anthropic" || cli ? "" : presetLabel;
-          const shownIsUrl = shown.startsWith("http://") || shown.startsWith("https://");
-          return (
-            <li key={provider.id} className={enabled ? "" : "off"}>
-              <div className="key-who">
-                <strong>{provider.name}</strong>
-                {isDefault && (
-                  <span className="chip busy" title="默认分身出自这个宗门，在下面「默认分身」里换">
-                    默认
-                  </span>
-                )}
-              </div>
-              <div className={`key-what ${status.source === "none" ? "missing" : ""} ${shown ? "" : "wide"}`}>
-                {status.source === "saved" && <span className="mono">{status.preview}</span>}
-                {status.source === "env" && (
-                  <>
-                    环境变量 <span className="mono">{provider.key_env}</span>
-                  </>
-                )}
-                {status.source === "cli" && (
-                  <>
-                    本机 CLI <span className="mono">{status.preview}</span>
-                  </>
-                )}
-                {status.source === "oauth" && (
-                  <>
-                    OAuth{status.preview ? <> · <span className="mono">{status.preview}</span></> : ""}
-                  </>
-                )}
-                {status.source === "none" && (cli ? `未装 ${CLI_INFO[cli].bin}` : "未填密钥")}
-              </div>
-              {shown && (
-                <div className={`key-where ${shownIsUrl ? "mono" : ""}`} title={address || provider.base_url || undefined}>
-                  {shown}
-                </div>
-              )}
-              <span className="key-acts">
-                  <label
-                    className="mcp-switch"
-                    title={
-                      isDefault
-                        ? "当前默认宗门不能直接停用；先在下面「默认分身」里换一家再停用"
-                        : enabled
-                          ? `停用 ${provider.name}：保留密钥或 CLI，不在心法菜单中列出`
-                          : `启用 ${provider.name}`
-                    }
-                  >
-                    <input type="checkbox" role="switch" checked={enabled} disabled={isDefault} onChange={(event) => toggle(provider, event.target.checked)} />
-                    <span className="track" aria-hidden="true" />
-                    <span className="sr-only">
-                      {enabled ? "停用" : "启用"} {provider.name}
-                    </span>
-                  </label>
-                  <button type="button" className="icon-button" title={`改 ${provider.name} 的密钥或地址`} onClick={() => setEditing(provider.id)}>
-                    <Icon name="pencil" size={15} />
-                    <span className="sr-only">改 {provider.name}</span>
-                  </button>
-                  <span className="bubble-anchor">
-                    <button
-                      type="button"
-                      className="icon-button danger"
-                      disabled={!removable}
-                      aria-expanded={removing === provider.id}
-                      title={removable ? `删掉 ${provider.name}：存着的密钥、地址和名字` : status.source === "env" ? "密钥来自环境变量，这里删不了" : "没有可删的"}
-                      onClick={() => setRemoving(removing === provider.id ? null : provider.id)}
-                    >
-                      <Icon name="trash3" size={15} />
-                      <span className="sr-only">删除 {provider.name}</span>
-                    </button>
-                    {removing === provider.id && (
-                      <ConfirmBubble label={`删掉 ${provider.name}`} confirm="确认删除" onConfirm={() => void remove(provider)} onCancel={() => setRemoving(null)}>
-                        <p>{provider.name} 存着的密钥、地址和名字都会删掉。</p>
-                      </ConfirmBubble>
-                    )}
-                  </span>
-                </span>
-            </li>
-          );
-        })}
-      </ul>
-      {editing && (
-        <KeyDialog
-          provider={editing === "new" ? null : (view.providers.find((provider) => provider.id === editing) ?? null)}
-          view={view}
-          onSavePatch={onSavePatch}
-          onSaveKey={onSaveKey}
-          onAdd={onAdd}
-          onRefresh={onRefresh}
-          onClose={() => setEditing(null)}
-        />
-      )}
-    </section>
-  );
 }
 
 /** A kept grant as the user reads it: a command's opening words, or an MCP server's tool. */
@@ -1113,44 +587,54 @@ function UpdateSection({ version }: { version?: string }) {
   };
 
   return (
-    <section>
-      <div className="usage-head">
-        <h2>
-          {t("settings.updateHeading")}
-          <Info>{t("settings.updateCheckHint").replace(/^\s*·\s*/, "")}</Info>
-        </h2>
-        <div className="usage-actions">
-          <button type="button" className="button outline small" disabled={checking || installing} onClick={checkNow}>
-            {checking ? t("settings.updateChecking") : t("settings.updateCheckBtn")}
-          </button>
-        </div>
-      </div>
-      <div className="provider-card">
-        <div className="who">
-          <span>
-            {t("settings.updateCurrent")} <strong className="mono">v{shownVersion}</strong>
-          </span>
-          {status && !status.has_update && (
-            <span className="muted">{t("settings.updateUpToDate", { version: status.latest_version })}</span>
-          )}
-          {status?.has_update && (
-            <span className="muted">
-              {t("settings.updateAvailable")} <strong className="mono">v{status.latest_version}</strong>
-              {status.published_at
-                ? ` (${new Date(status.published_at).toLocaleDateString(locale === "en" ? "en-US" : "zh-CN")})`
-                : ""}
+    <section className="about-section">
+      <div className="about-hero-card">
+        <div className="about-hero-top">
+          <div className="about-hero-brand">
+            <span className="about-hero-logo" aria-hidden="true">
+              <Logo size={42} />
             </span>
-          )}
+            <div className="about-hero-meta">
+              <strong className="about-hero-name">OmniDoppelganger</strong>
+              <p className="muted about-hero-desc">{t("settings.aboutTagline")}</p>
+              <div className="who about-hero-version">
+                <span>
+                  {t("settings.updateCurrent")} <strong className="mono">v{shownVersion}</strong>
+                </span>
+                {status && !status.has_update && (
+                  <span className="muted">· {t("settings.updateUpToDate", { version: status.latest_version })}</span>
+                )}
+                {status?.has_update && (
+                  <span className="muted">
+                    · {t("settings.updateAvailable")} <strong className="mono">v{status.latest_version}</strong>
+                    {status.published_at
+                      ? ` (${new Date(status.published_at).toLocaleDateString(locale === "en" ? "en-US" : "zh-CN")})`
+                      : ""}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="about-hero-actions">
+            <button type="button" className="button outline small" onClick={() => void api.openExternal(REPO_URL)}>
+              <Icon name="box-arrow-up-right" size={12} />
+              GitHub
+            </button>
+            <button type="button" className="button outline small" disabled={checking || installing} onClick={checkNow}>
+              <Icon name="arrow-repeat" size={12} />
+              {checking ? t("settings.updateChecking") : t("settings.updateCheckBtn")}
+            </button>
+          </div>
         </div>
         {error && (
-          <p className="hint failed" style={{ marginTop: "8px" }}>
+          <p className="hint failed" style={{ marginTop: "10px" }}>
             {error}
           </p>
         )}
         {status?.has_update && (
-          <>
+          <div className="about-update-box">
             {status.notes && (
-              <pre className="mono muted" style={{ whiteSpace: "pre-wrap", fontSize: "12px", margin: "8px 0", maxHeight: "180px", overflowY: "auto" }}>
+              <pre className="mono muted about-update-notes">
                 {status.notes}
               </pre>
             )}
@@ -1164,7 +648,7 @@ function UpdateSection({ version }: { version?: string }) {
                 {t("settings.updateDownloadBtn", { version: status.latest_version })}
               </button>
             </div>
-          </>
+          </div>
         )}
       </div>
     </section>
@@ -1182,25 +666,28 @@ function HelpSection() {
     { label: t("settings.helpIssues"), hint: t("settings.helpIssuesHint"), url: `${REPO_URL}/issues/new/choose` },
   ];
   return (
-    <section>
+    <section className="about-links-section">
       <h2>
         {t("settings.helpHeading")}
         <Info>{t("settings.helpLead")}</Info>
       </h2>
-      <div className="provider-card">
-        <div className="actions" style={{ flexWrap: "wrap" }}>
-          {links.map((item) => (
+      <div className="settings-group-card">
+        {links.map((item) => (
+          <div key={item.url} className="settings-group-row">
+            <div className="settings-group-copy">
+              <strong>{item.label}</strong>
+              <p className="muted">{item.hint}</p>
+            </div>
             <button
-              key={item.url}
               type="button"
               className="button outline small"
-              title={item.hint}
               onClick={() => void api.openExternal(item.url)}
             >
-              {item.label}
+              <Icon name="box-arrow-up-right" size={12} />
+              <span>{t("settings.openLinkBtn")}</span>
             </button>
-          ))}
-        </div>
+          </div>
+        ))}
       </div>
     </section>
   );
@@ -1222,6 +709,8 @@ interface Props {
   activeSessionId?: string | null;
   canInstallProject?: boolean;
   onUsePrompt?: (prompt: string) => void;
+  /** Optional close handler when Settings is rendered as a Kettu-style floating modal. */
+  onClose?: () => void;
 }
 
 export function SettingsPage({
@@ -1239,13 +728,34 @@ export function SettingsPage({
   activeSessionId = null,
   canInstallProject = false,
   onUsePrompt,
+  onClose,
 }: Props) {
   const { locale, setLocale, t } = useI18n();
   const [tab, setTabState] = useState<SettingsTab>(initialTab ?? "model");
   const [ledgerTab, setLedgerTab] = useState<"usage" | "pricing" | "subscription">("usage");
+  const [navQuery, setNavQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (initialTab) setTabState(initialTab);
   }, [initialTab]);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      } else if (event.key === "Escape" && onClose && !document.querySelector("dialog[open]")) {
+        if (navQuery) {
+          setNavQuery("");
+        } else {
+          event.preventDefault();
+          onClose();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, navQuery]);
   const setTab = (next: SettingsTab) => {
     setTabState(next);
     onTabChange?.(next);
@@ -1346,29 +856,96 @@ export function SettingsPage({
     if (Number.isFinite(tokens)) savePatch({ context_limit: tokens });
   });
 
-  const tabs: { id: SettingsTab; name: string; hint: string; icon: string }[] = [
-    { id: "model", name: t("settings.tabModel"), hint: t("settings.tabModelHint"), icon: "journal-text" },
-    { id: "ledger", name: t("settings.tabLedger"), hint: t("settings.tabLedgerHint"), icon: "bar-chart-fill" },
-    { id: "memory", name: "识海", hint: "跨会话长期记忆：全局偏好与各洞府约定", icon: "brain" },
-    { id: "plugins", name: t("nav.plugins"), hint: t("nav.pluginsTitle"), icon: "box-seam" },
-    { id: "skills", name: t("nav.skills"), hint: t("nav.skillsTitle"), icon: "book" },
-    { id: "mcp", name: t("nav.mcp"), hint: t("nav.mcpTitle"), icon: "bell" },
-    { id: "rules", name: t("settings.tabRules"), hint: t("settings.tabRulesHint"), icon: "shield-check" },
-    { id: "tools", name: t("settings.tabTools"), hint: t("settings.tabToolsHint"), icon: "plug" },
-    { id: "general", name: "通用", hint: "后台驻留、系统托盘、功课守护、独立后台任务与命令行工具", icon: "gear" },
-    { id: "look", name: t("settings.tabLook"), hint: t("settings.tabLookHint"), icon: "circle-half" },
-    { id: "about", name: t("settings.tabAbout"), hint: t("settings.tabAboutHint"), icon: "info-circle" },
+  const tabs: { id: SettingsTab; group: "app" | "model"; name: string; hint: string; icon: string }[] = [
+    { id: "general", group: "app", name: "通用", hint: "后台驻留、系统托盘、功课守护、独立后台任务与命令行工具", icon: "gear" },
+    { id: "look", group: "app", name: t("settings.tabLook"), hint: t("settings.tabLookHint"), icon: "circle-half" },
+    { id: "rules", group: "app", name: t("settings.tabRules"), hint: t("settings.tabRulesHint"), icon: "shield-check" },
+    { id: "about", group: "app", name: t("settings.tabAbout"), hint: t("settings.tabAboutHint"), icon: "info-circle" },
+    { id: "model", group: "model", name: t("settings.tabModel"), hint: t("settings.tabModelHint"), icon: "journal-text" },
+    { id: "ledger", group: "model", name: t("settings.tabLedger"), hint: t("settings.tabLedgerHint"), icon: "bar-chart-fill" },
+    { id: "memory", group: "model", name: "识海", hint: "跨会话长期记忆：全局偏好与各洞府约定", icon: "brain" },
+    { id: "plugins", group: "model", name: t("nav.plugins"), hint: t("nav.pluginsTitle"), icon: "box-seam" },
+    { id: "skills", group: "model", name: t("nav.skills"), hint: t("nav.skillsTitle"), icon: "book" },
+    { id: "mcp", group: "model", name: t("nav.mcp"), hint: t("nav.mcpTitle"), icon: "bell" },
+    { id: "tools", group: "model", name: t("settings.tabTools"), hint: t("settings.tabToolsHint"), icon: "plug" },
   ];
-  const lightPapers: { value: NonNullable<Settings["light_theme"]>; name: string; hint: string; swatches: [string, string][] }[] = [
-    { value: "light", name: t("settings.themeLight"), hint: t("settings.themeLightHint"), swatches: [["#FBFCFA", "#1B2A2B"], ["#F6E7A8", "#D9BC55"], ["#B8322A", "#B8322A"]] },
-    { value: "pure-white", name: t("settings.themePureWhite"), hint: t("settings.themePureWhiteHint"), swatches: [["#FFFFFF", "#111827"], ["#2563EB", "#93C5FD"], ["#DC2626", "#DC2626"]] },
+  const navNeedle = navQuery.trim().toLowerCase();
+  const filteredTabs = navNeedle
+    ? tabs.filter(
+        (item) =>
+          item.name.toLowerCase().includes(navNeedle) ||
+          item.hint.toLowerCase().includes(navNeedle) ||
+          item.id.toLowerCase().includes(navNeedle),
+      )
+    : tabs;
+  const appTabs = filteredTabs.filter((item) => item.group === "app");
+  const modelTabs = filteredTabs.filter((item) => item.group === "model");
+  const activeTabMeta = tabs.find((item) => item.id === tab) ?? tabs[0];
+  const lightPapers: {
+    value: NonNullable<Settings["light_theme"]>;
+    name: string;
+    hint: string;
+    preview: { side: string; bg: string; card: string; accent: string; line: string };
+  }[] = [
+    {
+      value: "aurora",
+      name: t("settings.themeAurora"),
+      hint: t("settings.themeAuroraHint"),
+      preview: { side: "#EEF2F8", bg: "#F5F7FB", card: "#FFFFFF", accent: "#2F6FED", line: "#DCE2EC" },
+    },
+    {
+      value: "paper",
+      name: t("settings.themePaper"),
+      hint: t("settings.themePaperHint"),
+      preview: { side: "#F0EAE0", bg: "#F7F3EC", card: "#FFFDF9", accent: "#B8641B", line: "#E3DBCE" },
+    },
+    {
+      value: "pure-white",
+      name: t("settings.themePureWhite"),
+      hint: t("settings.themePureWhiteHint"),
+      preview: { side: "#F7F8FA", bg: "#FFFFFF", card: "#FFFFFF", accent: "#2563EB", line: "#E5E7EB" },
+    },
+    {
+      value: "light",
+      name: t("settings.themeLight"),
+      hint: t("settings.themeLightHint"),
+      preview: { side: "#E3EAE5", bg: "#EFF3EF", card: "#FBFCFA", accent: "#1F6F64", line: "#CBD6CF" },
+    },
   ];
-  const darkPapers: { value: NonNullable<Settings["dark_theme"]>; name: string; hint: string; swatches: [string, string][] }[] = [
-    { value: "dark", name: t("settings.themeDark"), hint: t("settings.themeDarkHint"), swatches: [["#1A2A2C", "#E6EEEA"], ["#ECD88C", "#B8962E"], ["#E0584E", "#E0584E"]] },
-    { value: "one-dark-pro", name: t("settings.themeOneDarkPro"), hint: t("settings.themeOneDarkProHint"), swatches: [["#282C34", "#ABB2BF"], ["#61AFEF", "#3E6B94"], ["#E06C75", "#E06C75"]] },
+  const darkPapers: {
+    value: NonNullable<Settings["dark_theme"]>;
+    name: string;
+    hint: string;
+    preview: { side: string; bg: string; card: string; accent: string; line: string };
+  }[] = [
+    {
+      value: "midnight",
+      name: t("settings.themeMidnight"),
+      hint: t("settings.themeMidnightHint"),
+      preview: { side: "#12151C", bg: "#0F1115", card: "#161922", accent: "#5B8CFF", line: "#2A3040" },
+    },
+    {
+      value: "graphite",
+      name: t("settings.themeGraphite"),
+      hint: t("settings.themeGraphiteHint"),
+      preview: { side: "#161616", bg: "#121212", card: "#1A1A1A", accent: "#8AB4F8", line: "#2C2C2C" },
+    },
+    {
+      value: "one-dark-pro",
+      name: t("settings.themeOneDarkPro"),
+      hint: t("settings.themeOneDarkProHint"),
+      preview: { side: "#21252B", bg: "#282C34", card: "#2C313C", accent: "#61AFEF", line: "#343A46" },
+    },
+    {
+      value: "dark",
+      name: t("settings.themeDark"),
+      hint: t("settings.themeDarkHint"),
+      preview: { side: "#0B1416", bg: "#101B1D", card: "#1A2A2C", accent: "#6FD0BE", line: "#243638" },
+    },
   ];
-  const activeLightTheme = settings.light_theme ?? "light";
-  const activeDarkTheme = settings.dark_theme ?? "dark";
+  const activeUiStyle: NonNullable<Settings["ui_style"]> = settings.ui_style === "talisman" ? "talisman" : "modern";
+  const activeLightTheme = settings.light_theme ?? "aurora";
+  const activeDarkTheme = settings.dark_theme ?? "midnight";
   const modeOptions = modesFor(locale);
   const currentLocale = resolveLocale(settings.locale ?? locale);
   const localeCards = LOCALE_OPTIONS.map((opt) => ({
@@ -1389,26 +966,102 @@ export function SettingsPage({
 
   return (
     <div className="settings settings-shell">
-      <aside className="settings-nav" aria-label={t("nav.settings")} data-tauri-drag-region>
-        <div className="settings-nav-list">
-          {tabs.map((item) => (
-            <button type="button" className="tab" key={item.id} aria-pressed={tab === item.id} title={item.hint} onClick={() => setTab(item.id)}>
-              <Icon name={item.icon} size={15} />
-              <span>{item.name}</span>
-            </button>
-          ))}
+      <aside className="settings-nav" aria-label={t("nav.settings")}>
+        <div className="settings-nav-head">
+          <h2 className="settings-nav-title">{t("nav.settings")}</h2>
+          <div className="settings-nav-search">
+            <Icon name="search" size={13} />
+            <input
+              ref={searchInputRef}
+              type="search"
+              className="settings-nav-search-input"
+              value={navQuery}
+              placeholder={t("settings.searchPlaceholder")}
+              aria-label={t("settings.searchPlaceholder")}
+              onChange={(e) => setNavQuery(e.target.value)}
+            />
+            {!navQuery && <kbd className="settings-search-kbd">⌘F</kbd>}
+          </div>
+        </div>
+        <div className="settings-nav-scroll">
+          {appTabs.length > 0 && (
+            <div className="settings-nav-group">
+              <span className="settings-nav-group-label">{t("settings.groupApp")}</span>
+              <div className="settings-nav-list">
+                {appTabs.map((item) => (
+                  <button
+                    type="button"
+                    className="tab"
+                    key={item.id}
+                    aria-pressed={tab === item.id}
+                    title={item.hint}
+                    onClick={() => setTab(item.id)}
+                  >
+                    <Icon name={item.icon} size={15} />
+                    <span>{item.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {modelTabs.length > 0 && (
+            <div className="settings-nav-group">
+              <span className="settings-nav-group-label">{t("settings.groupModel")}</span>
+              <div className="settings-nav-list">
+                {modelTabs.map((item) => (
+                  <button
+                    type="button"
+                    className="tab"
+                    key={item.id}
+                    aria-pressed={tab === item.id}
+                    title={item.hint}
+                    onClick={() => setTab(item.id)}
+                  >
+                    <Icon name={item.icon} size={15} />
+                    <span>{item.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </aside>
       <div className={tab === "ledger" ? "settings-content no-scroll" : "settings-content"}>
+        {onClose && (
+          <button
+            type="button"
+            className="icon-button small settings-close-btn"
+            title={`${t("settings.closeAria")} (Esc)`}
+            aria-label={t("settings.closeAria")}
+            onClick={onClose}
+          >
+            <Icon name="x-lg" size={15} />
+          </button>
+        )}
       <div className="settings-inner">
+        {tab !== "plugins" && tab !== "skills" && tab !== "mcp" && (
+          <header className="settings-page-head">
+            <h1>{activeTabMeta.name}</h1>
+            <p className="muted">{activeTabMeta.hint}</p>
+          </header>
+        )}
         {tab === "model" && (
           <>
-        <KeyList view={view} onSavePatch={savePatch} onSaveKey={onSaveKey} onAdd={onAddProvider} onRemove={onRemoveProvider} onRefresh={onRefresh} />
-        <section>
+        <ProvidersSection
+          view={view}
+          listModels={listModels}
+          onSavePatch={savePatch}
+          onSaveKey={onSaveKey}
+          onAdd={onAddProvider}
+          onRemove={onRemoveProvider}
+          onRefresh={onRefresh}
+        />
+        <section className="settings-card">
           <h2>
             默认分身
             <Info>新化出的分身照这里的来。已经化出的不受影响，要换心法在它输入框下方换。</Info>
           </h2>
+          <div className="settings-card-grid">
           <div className="field">
             <div className="label-line">
               <label htmlFor="default-provider">宗门（模型供应商）</label>
@@ -1478,6 +1131,7 @@ export function SettingsPage({
               )}
             </p>
           </div>
+          </div>
           {editingWindow && (
             <div className="field">
               <div className="label-line">
@@ -1520,7 +1174,7 @@ export function SettingsPage({
           </fieldset>
         </section>
 
-        <section>
+        <section className="settings-card">
           <h2>灵石</h2>
           <div className="field">
             <div className="label-line">
@@ -1641,7 +1295,7 @@ export function SettingsPage({
         )}
         {tab === "rules" && (
           <>
-        <section>
+        <section className="settings-card">
           <h2>
             禁制
             <Info>已经化出的分身，在输入框下方或按 Shift+Tab 随时换禁制。无论哪种禁制，碰洞府之外的东西、改 .git 里的文件都要请示。</Info>
@@ -1660,7 +1314,7 @@ export function SettingsPage({
           </fieldset>
         </section>
 
-        <section>
+        <section className="settings-card">
           <h2>结界（沙箱）</h2>
           <div className="label-line">
             <label className="check">
@@ -1701,7 +1355,7 @@ export function SettingsPage({
           </div>
         </section>
 
-        <section>
+        <section className="settings-card">
           <h2>护法（模型审核）</h2>
           <div className="label-line">
             <label className="check">
@@ -1826,11 +1480,50 @@ export function SettingsPage({
         )}
         {tab === "look" && (
           <>
-        <section>
+        <section className="settings-card">
           <h2>
             {t("settings.appearance")}
             <Info>{t("settings.themeSystemHint")}</Info>
           </h2>
+          <fieldset className="papers pairs">
+            <legend>{t("settings.uiStyleLegend")}</legend>
+            <label className="paper">
+              <span className="name">
+                <input
+                  type="radio"
+                  name="ui-style"
+                  checked={activeUiStyle === "modern"}
+                  onChange={() =>
+                    savePatch({
+                      ui_style: "modern",
+                      ...(activeLightTheme === "light" ? { light_theme: "aurora" } : {}),
+                      ...(activeDarkTheme === "dark" ? { dark_theme: "midnight" } : {}),
+                    })
+                  }
+                />
+                {t("settings.styleModern")}
+              </span>
+              <span className="muted">{t("settings.styleModernHint")}</span>
+            </label>
+            <label className="paper">
+              <span className="name">
+                <input
+                  type="radio"
+                  name="ui-style"
+                  checked={activeUiStyle === "talisman"}
+                  onChange={() =>
+                    savePatch({
+                      ui_style: "talisman",
+                      ...(activeLightTheme === "aurora" || activeLightTheme === "paper" ? { light_theme: "light" } : {}),
+                      ...(activeDarkTheme === "midnight" || activeDarkTheme === "graphite" ? { dark_theme: "dark" } : {}),
+                    })
+                  }
+                />
+                {t("settings.styleTalisman")}
+              </span>
+              <span className="muted">{t("settings.styleTalismanHint")}</span>
+            </label>
+          </fieldset>
           <div className="field">
             <span className="label-line">{t("settings.themeLegend")}</span>
             <div className="segmented" role="radiogroup" aria-label={t("settings.themeLegend")}>
@@ -1854,52 +1547,76 @@ export function SettingsPage({
               ))}
             </div>
           </div>
-          <fieldset className="papers theme-grid">
+          <fieldset className="tcard-fieldset">
             <legend>{t("settings.themeLightGroup")}</legend>
-            {lightPapers.map((paper) => (
-              <label className="paper" key={paper.value}>
-                <span className="name">
+            <div className="tcard-grid">
+              {lightPapers.map((paper) => (
+                <label className={`tcard ${activeLightTheme === paper.value ? "active" : ""}`} key={paper.value} title={paper.hint}>
                   <input
+                    className="sr-only"
                     type="radio"
                     name="light-paper"
                     checked={activeLightTheme === paper.value}
                     onChange={() => savePatch({ light_theme: paper.value })}
                   />
-                  {paper.name}
-                </span>
-                <span className="swatches" aria-hidden="true">
-                  {paper.swatches.map(([fill, border], index) => (
-                    <span key={index} style={{ background: fill, borderColor: border }} />
-                  ))}
-                </span>
-                <span className="muted">{paper.hint}</span>
-              </label>
-            ))}
+                  <span className="tcard-prev" aria-hidden="true" style={{ background: paper.preview.bg, borderBottomColor: paper.preview.line }}>
+                    <span className="tcard-prev-side" style={{ background: paper.preview.side, borderRightColor: paper.preview.line }}>
+                      <i style={{ background: paper.preview.accent, width: "70%" }} />
+                      <i style={{ background: paper.preview.line, width: "85%" }} />
+                      <i style={{ background: paper.preview.line, width: "60%" }} />
+                    </span>
+                    <span className="tcard-prev-main">
+                      <span className="tcard-prev-card" style={{ background: paper.preview.card, borderColor: paper.preview.line }}>
+                        <i style={{ background: paper.preview.accent, width: "42%" }} />
+                        <i style={{ background: paper.preview.line, width: "80%" }} />
+                      </span>
+                      <i style={{ background: paper.preview.line, width: "64%" }} />
+                    </span>
+                  </span>
+                  <span className="tcard-foot">
+                    <strong>{paper.name}</strong>
+                    <span className="muted">{paper.hint}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
           </fieldset>
-          <fieldset className="papers theme-grid">
+          <fieldset className="tcard-fieldset">
             <legend>{t("settings.themeDarkGroup")}</legend>
-            {darkPapers.map((paper) => (
-              <label className="paper" key={paper.value}>
-                <span className="name">
+            <div className="tcard-grid">
+              {darkPapers.map((paper) => (
+                <label className={`tcard ${activeDarkTheme === paper.value ? "active" : ""}`} key={paper.value} title={paper.hint}>
                   <input
+                    className="sr-only"
                     type="radio"
                     name="dark-paper"
                     checked={activeDarkTheme === paper.value}
                     onChange={() => savePatch({ dark_theme: paper.value })}
                   />
-                  {paper.name}
-                </span>
-                <span className="swatches" aria-hidden="true">
-                  {paper.swatches.map(([fill, border], index) => (
-                    <span key={index} style={{ background: fill, borderColor: border }} />
-                  ))}
-                </span>
-                <span className="muted">{paper.hint}</span>
-              </label>
-            ))}
+                  <span className="tcard-prev" aria-hidden="true" style={{ background: paper.preview.bg, borderBottomColor: paper.preview.line }}>
+                    <span className="tcard-prev-side" style={{ background: paper.preview.side, borderRightColor: paper.preview.line }}>
+                      <i style={{ background: paper.preview.accent, width: "70%" }} />
+                      <i style={{ background: paper.preview.line, width: "85%" }} />
+                      <i style={{ background: paper.preview.line, width: "60%" }} />
+                    </span>
+                    <span className="tcard-prev-main">
+                      <span className="tcard-prev-card" style={{ background: paper.preview.card, borderColor: paper.preview.line }}>
+                        <i style={{ background: paper.preview.accent, width: "42%" }} />
+                        <i style={{ background: paper.preview.line, width: "80%" }} />
+                      </span>
+                      <i style={{ background: paper.preview.line, width: "64%" }} />
+                    </span>
+                  </span>
+                  <span className="tcard-foot">
+                    <strong>{paper.name}</strong>
+                    <span className="muted">{paper.hint}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
           </fieldset>
         </section>
-        <section>
+        <section className="settings-card">
           <h2>{t("settings.languageHeading")}</h2>
           <fieldset className="papers">
             <legend>{t("settings.languageLegend")}</legend>

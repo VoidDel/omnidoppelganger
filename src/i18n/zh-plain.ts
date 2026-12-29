@@ -656,4 +656,12 @@ export const zhPlain: Messages = {
   // Header branch switcher
   "header.branchBusyTitle": "会话正在运行或等待审批，暂不能切换分支",
   "header.branchWorktreeTitle": "独立工作树的专属分支：不能直接切换，请在主工作区会话切换分支",
+
+  // Provider / Model Setup GUI polish
+  "sect.testOk": "连通 · {count} 个模型",
+  "sect.catalogTitle": "快速接入其他模型供应商",
+  "sect.catalogHint": "点击下方任一供应商即可快速配置密钥或接口地址，支持同一供应商添加多个账号或代理。",
+
+  // Kettu-style Settings modal
+  "settings.aboutTagline": "本地优先的多模型 AI 编码桌面工作台",
 };

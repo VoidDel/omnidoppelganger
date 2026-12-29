@@ -251,11 +251,11 @@
   z-index: 45;
   width: min(360px, calc(100vw - 24px));
   padding: var(--s-3);
-  border: 1px solid var(--ink);
-  border-radius: var(--r-paper);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
   background: var(--sheet);
   color: var(--ink);
-  box-shadow: 4px 4px 0 var(--talisman-under);
+  box-shadow: var(--shadow-2);
   display: flex;
   flex-direction: column;
   gap: var(--s-2);

@@ -308,11 +308,11 @@
   width: min(560px, 100%);
   max-height: 85vh;
   overflow: hidden;
-  border: 1px solid var(--ink);
-  border-radius: var(--r-paper);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-card);
   background: var(--sheet);
   color: var(--ink);
-  box-shadow: 8px 8px 0 var(--talisman-under);
+  box-shadow: var(--shadow-2);
   padding: 0;
   display: flex;
   flex-direction: column;
