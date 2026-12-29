@@ -14,7 +14,6 @@ import { FormDialog } from "./FormDialog";
 import { Guard, lazyWithRetry } from "./Guard";
 import { Info } from "./Hint";
 import { Icon } from "./Icon";
-import { Light } from "./Light";
 import type { SidebarTab } from "./Sidebar";
 import type { SettingsTab } from "./Settings";
 import type { CapabilitiesTab } from "./CapabilitiesHubPage";
@@ -301,9 +300,21 @@ export function OpeningSessionStage({ target, onCancel }: OpeningSessionStagePro
           <div className={`opening-seal ${isRemote ? "remote" : ""}`} aria-hidden="true">
             <span className="opening-ripple" />
             <span className="opening-ripple delay" />
+            <svg className="opening-orbit" viewBox="0 0 68 68">
+              <circle className="opening-orbit-track" cx="34" cy="34" r="30" fill="none" strokeWidth="1.75" />
+              <circle
+                className="opening-orbit-arc"
+                cx="34"
+                cy="34"
+                r="30"
+                fill="none"
+                strokeWidth="2.25"
+                strokeLinecap="round"
+                strokeDasharray="52 140"
+              />
+            </svg>
             <span className="opening-core">
-              <Light />
-              {isRemote ? <Icon name="plug" size={20} /> : <Logo size={26} />}
+              {isRemote ? <Icon name="plug" size={20} className="opening-icon" /> : <Logo size={26} />}
             </span>
           </div>
           <div className="opening-heading">

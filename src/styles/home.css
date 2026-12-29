@@ -795,11 +795,13 @@
 
 .opening-card {
   width: min(440px, 100%);
-  padding: 28px 26px 24px;
+  padding: 30px 28px 24px;
   border: 1px solid var(--line);
-  border-radius: var(--r-paper);
-  background: color-mix(in srgb, var(--sheet) 92%, transparent);
-  box-shadow: 0 12px 32px color-mix(in srgb, var(--ink) 8%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--sheet) 94%, transparent);
+  box-shadow:
+    0 14px 36px color-mix(in srgb, var(--ink) 8%, transparent),
+    0 2px 8px color-mix(in srgb, var(--ink) 4%, transparent);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -808,49 +810,98 @@
   animation: unfold var(--d-move) var(--ease-out);
 }
 
+:root[data-ui-style="talisman"] .opening-card {
+  border-radius: var(--r-paper);
+}
+
 .opening-seal {
   position: relative;
-  width: 60px;
-  height: 60px;
+  width: 72px;
+  height: 72px;
   display: grid;
   place-items: center;
   margin-bottom: 4px;
 }
 
+.opening-orbit {
+  position: absolute;
+  inset: 2px;
+  width: calc(100% - 4px);
+  height: calc(100% - 4px);
+  overflow: visible;
+  pointer-events: none;
+}
+
+.opening-orbit-track {
+  stroke: color-mix(in srgb, var(--jade) 18%, var(--line));
+}
+
+.opening-orbit-arc {
+  stroke: var(--jade);
+  transform-origin: 34px 34px;
+  animation: opening-spin 1.35s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
 .opening-core {
   position: relative;
-  isolation: isolate;
-  --seal-ground: var(--sheet);
+  z-index: 1;
   width: 48px;
   height: 48px;
-  border-radius: 14px;
-  border: 1px solid var(--jade-line);
-  background: var(--sheet);
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--jade) 24%, var(--line));
+  background: radial-gradient(
+    circle at 35% 30%,
+    color-mix(in srgb, var(--jade) 14%, var(--sheet)),
+    color-mix(in srgb, var(--jade) 5%, var(--sheet))
+  );
   color: var(--jade);
   display: grid;
   place-items: center;
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--jade) 14%, transparent);
+}
+
+.opening-icon {
+  animation: opening-breathe 2.2s ease-in-out infinite;
 }
 
 .opening-ripple {
   position: absolute;
-  inset: 4px;
-  border-radius: 16px;
-  border: 1.5px solid var(--jade);
+  inset: 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--jade) 55%, transparent);
   opacity: 0;
-  animation: opening-ripple 2.1s var(--ease-out) infinite;
+  animation: opening-ripple 2.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
 .opening-ripple.delay {
-  animation-delay: 1.05s;
+  animation-delay: 1.2s;
+}
+
+@keyframes opening-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes opening-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.88;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
 }
 
 @keyframes opening-ripple {
   0% {
-    transform: scale(0.92);
-    opacity: 0.55;
+    transform: scale(0.86);
+    opacity: 0.45;
   }
   100% {
-    transform: scale(1.42);
+    transform: scale(1.48);
     opacity: 0;
   }
 }
@@ -949,8 +1000,13 @@
 @media (prefers-reduced-motion: reduce) {
   .mote-rise,
   .streak,
-  .opening-ripple {
+  .opening-ripple,
+  .opening-orbit-arc {
     display: none;
+  }
+
+  .opening-icon {
+    animation: none;
   }
 
   .opening-progress-bar {
