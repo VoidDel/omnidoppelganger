@@ -190,4 +190,32 @@ describe("ToolCard, PlanCard, SignSheet, and tool metadata helpers", () => {
     fireEvent.click(screen.getByRole("button", { name: /一键并回全部工作树/ }));
     expect(onLandBatch).toHaveBeenCalledWith(["s-api", "s-ui"]);
   });
+
+  it("renders syntax-highlighted edit diff header with +/- stats inside SignSheet", () => {
+    const onDecide = vi.fn();
+    const pendingEdit = makeTool({
+      id: "tu-edit",
+      name: "edit_file",
+      input: {
+        path: "src/app.ts",
+        old_string: "const a = 1;",
+        new_string: "const a = 2;\nconst b = 3;",
+      },
+      approval: {
+        reason: "edit",
+        detail: "src/app.ts",
+        grant: "edit",
+      },
+    });
+
+    const { container } = render(
+      <I18nProvider locale="zh-CN">
+        <SignSheet tool={pendingEdit} mode="manual" frozen={false} onDecide={onDecide} />
+      </I18nProvider>,
+    );
+
+    expect(screen.getByText("+2")).toBeTruthy();
+    expect(screen.getByText("−1")).toBeTruthy();
+    expect(container.querySelector(".diff .hljs")).toBeTruthy();
+  });
 });

@@ -23,7 +23,7 @@ export interface SidebarProps {
   /** Session currently being opened/reconnected (shows instant connecting animation in its row). */
   openingId?: string | null;
   /** What the main area shows: a conversation, or one of the pages reached from the foot of this list. */
-  page: "chat" | "settings" | "schedules" | "mcp" | "skills" | "plugins";
+  page: "chat" | "overview" | "settings" | "schedules" | "mcp" | "skills" | "plugins";
   /** Optional mode switcher when a project 洞府 is active (`分身 | 文件 | Git`). */
   tab?: SidebarTab;
   onTab?: (tab: SidebarTab) => void;
@@ -35,6 +35,8 @@ export interface SidebarProps {
   inert?: boolean;
   /** Back to the home screen: no 分身 open. */
   onHome: () => void;
+  /** Open the full-width global Overview & inline approvals inbox. */
+  onOverview?: () => void;
   onMcp: () => void;
   onSkills: () => void;
   onSchedules: () => void;
@@ -70,6 +72,53 @@ function useNow(every: number): Date {
 
 const FOLDED_KEY = "odg.folded";
 const SUBTREE_FOLD_KEY = "odg.subtrees.fold";
+const PINNED_KEY = "odg.pinned";
+const COMPACT_KEY = "odg.sidebar.compact";
+
+/** Globally pinned session IDs displayed at the top of the sidebar regardless of workspace folding. */
+function usePinnedSessions() {
+  const [pinned, setPinned] = useState<string[]>(() => {
+    try {
+      const kept = JSON.parse(localStorage.getItem(PINNED_KEY) ?? "[]");
+      return Array.isArray(kept) ? kept.filter((item) => typeof item === "string") : [];
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(PINNED_KEY, JSON.stringify(pinned));
+    } catch {
+      // ignore storage errors
+    }
+  }, [pinned]);
+  const togglePin = (id: string) =>
+    setPinned((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [id, ...prev]));
+  return [pinned, togglePin] as const;
+}
+
+/** Compact single-line sidebar row mode (Kettu-style high density). */
+function useCompactSidebar() {
+  const [compact, setCompact] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(COMPACT_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleCompact = () => {
+    setCompact((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(COMPACT_KEY, next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+  return [compact, toggleCompact] as const;
+}
 
 /** Per-parent manual expand/collapse override (`"open"` or `"closed"`). */
 function useSubtreeFold() {
@@ -131,6 +180,7 @@ export function Sidebar({
   onResize,
   inert,
   onHome,
+  onOverview,
   onMcp: _onMcp,
   onSkills: _onSkills,
   onSchedules,
@@ -154,6 +204,8 @@ export function Sidebar({
   const now = useNow(30_000);
   const [folded, toggleFolded] = useFolded();
   const [subtreeFold, toggleSubtreeFold] = useSubtreeFold();
+  const [pinnedIds, togglePin] = usePinnedSessions();
+  const [compact, toggleCompact] = useCompactSidebar();
   const [query, setQuery] = useState("");
   const [dragging, setDragging] = useState(false);
   const held = useRef(false);
@@ -259,7 +311,19 @@ export function Sidebar({
     : 0;
   const titleOf = (session: SessionItem) =>
     session.title || (session.parent ? t("nav.childDefault") : t("nav.sessionDefault"));
+  const totalWaiting = sessions.filter((session) => session.status === "waiting_approval").length;
+  const totalRunning = sessions.filter((session) => session.status === "running").length;
   const waiting = sessions.filter((session) => session.status === "waiting_approval" && !(page === "chat" && session.id === activeId));
+  const pinnedSessions = useMemo(
+    () =>
+      found
+        ? []
+        : pinnedIds
+            .map((id) => sessions.find((s) => s.id === id))
+            .filter((s): s is SessionItem => !!s && !s.aside),
+    [found, pinnedIds, sessions],
+  );
+  const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   const showSwitcher = page === "chat" && !!filesPane && !!onTab;
   const activeTab: SidebarTab = showSwitcher ? (tab === "git" && !gitPane ? "sessions" : tab) : "sessions";
 
@@ -364,13 +428,44 @@ export function Sidebar({
           {t("nav.chat")}
         </button>
       </div>
+      {onOverview && (
+        <button
+          type="button"
+          className="row-button sidebar-overview-btn"
+          aria-current={page === "overview" ? "page" : undefined}
+          title={t("nav.overviewTitle")}
+          onClick={onOverview}
+        >
+          <Icon name="layout-grid" size={15} />
+          <span className="sidebar-overview-label">{t("nav.overview")}</span>
+          {totalWaiting > 0 ? (
+            <span className="overview-badge await" title={`${totalWaiting} 个候旨`}>
+              {totalWaiting}
+            </span>
+          ) : totalRunning > 0 ? (
+            <span className="overview-badge busy" title={`${totalRunning} 个运功中`}>
+              {totalRunning}
+            </span>
+          ) : null}
+        </button>
+      )}
       {sessions.length > 0 && (
-        <>
+        <div className="sidebar-search-row">
           <label htmlFor="session-search" className="sr-only">
             {t("nav.searchSessions")}
           </label>
           <input id="session-search" className="input" type="search" placeholder={t("nav.searchPlaceholder")} value={query} onChange={(event) => setQuery(event.target.value)} />
-        </>
+          <button
+            type="button"
+            className={`icon-button sidebar-density-btn ${compact ? "active" : ""}`}
+            aria-pressed={compact}
+            aria-label={t("nav.compactToggle")}
+            title={t("nav.compactToggle")}
+            onClick={toggleCompact}
+          >
+            <Icon name="rows" size={14} />
+          </button>
+        </div>
       )}
       {waiting.length > 0 && (
         <div className="awaiting" role="group" aria-label="候本尊定夺的分身">
@@ -386,8 +481,71 @@ export function Sidebar({
           ))}
         </div>
       )}
-      <div className="sidebar-scroll">
+      <div className={`sidebar-scroll ${compact ? "compact" : ""}`}>
         {found && shown.length === 0 && <p className="muted">没有哪个分身提过这个。</p>}
+        {pinnedSessions.length > 0 && (
+          <div className="group pinned-group">
+            <div className="group-head pinned-head">
+              <span className="pinned-title">
+                <Icon name="pin" size={12} />
+                {t("nav.pinnedHeading")}
+              </span>
+              <span className="group-count">{pinnedSessions.length}</span>
+            </div>
+            {pinnedSessions.map((session) => {
+              const isOpening = session.id === openingId;
+              const state = isOpening
+                ? "opening"
+                : session.status === "waiting_approval"
+                  ? "await"
+                  : session.status === "running"
+                    ? "busy"
+                    : "";
+              return (
+                <div className="session-slot pinned-slot" key={`pin-${session.id}`}>
+                  <button
+                    type="button"
+                    className={`row-button session compact-row ${state}`}
+                    aria-current={page === "chat" && (session.id === activeId || isOpening) ? "true" : undefined}
+                    aria-busy={isOpening || undefined}
+                    title={`${titleOf(session)} · ${baseName(homeOf(session))}`}
+                    onClick={() => onOpen(session.id)}
+                  >
+                    <span className={`row-seal ${state}`} aria-hidden={state ? undefined : "true"}>
+                      {(state === "busy" || state === "opening") && <Light />}
+                      {state === "opening"
+                        ? session.remote
+                          ? "连"
+                          : "启"
+                        : state === "await"
+                          ? "候"
+                          : state === "busy"
+                            ? "运"
+                            : ""}
+                    </span>
+                    <span className="row-text">
+                      <span className="row-title">{titleOf(session)}</span>
+                    </span>
+                    {session.worktree && <Icon name="diagram-2" size={12} className="pinned-hint-icon" />}
+                    {session.remote && <Icon name="plug" size={12} className="pinned-hint-icon" />}
+                  </button>
+                  <button
+                    type="button"
+                    className="session-more pinned-unpin"
+                    aria-label={t("nav.unpinSession")}
+                    title={t("nav.unpinSession")}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      togglePin(session.id);
+                    }}
+                  >
+                    <Icon name="pin-off" size={12} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
         {[...groups].map(([groupKey, entries]) => {
           const workspace = homeOf(entries[0].session);
           const groupRemote = entries[0]?.session.remote ?? null;
@@ -472,9 +630,10 @@ export function Sidebar({
                     <div className={`session-slot ${child ? `child ${depthClass}` : ""} ${menu?.sessionId === session.id ? "menu-open" : ""}`} key={session.id}>
                       <button
                         type="button"
-                        className={`row-button session ${child ? `child ${depthClass}` : ""} ${state}`}
+                        className={`row-button session ${child ? `child ${depthClass}` : compact ? "compact-row" : ""} ${state}`}
                         aria-current={page === "chat" && (session.id === activeId || isOpening) ? "true" : undefined}
                         aria-busy={isOpening || undefined}
+                        title={compact ? `${titleOf(session)} · ${new Date(session.updated_at).toLocaleString()}` : undefined}
                         onClick={() => onOpen(session.id)}
                         onContextMenu={
                           hasMenu
@@ -514,8 +673,8 @@ export function Sidebar({
                         </span>
                         <span className="row-text">
                           <span className="row-title">{titleOf(session)}</span>
-                          {/* Under the title, small: when it was last at work, and what kind of 分身 it is. A 子分身 keeps to one line. */}
-                          {!child && (
+                          {/* Under the title, small: when it was last at work, and what kind of 分身 it is. A 子分身 or compact row keeps to one line. */}
+                          {!child && !compact && (
                             <span className="row-meta">
                               <span className={`row-when ${isOpening ? "connecting" : ""}`} title={new Date(session.updated_at).toLocaleString()}>
                                 {isOpening
@@ -565,6 +724,34 @@ export function Sidebar({
                             </span>
                           )}
                         </span>
+                        {!child && compact && (
+                          <span className="compact-trailing">
+                            {session.worktree && <Icon name="diagram-2" size={12} className="pinned-hint-icon" />}
+                            {subStats && visibleChildCount > 0 && (
+                              <span
+                                role="button"
+                                tabIndex={0}
+                                className={`chip kin subtree-toggle ${subExpanded ? "expanded" : ""}`}
+                                title={t("subagent.foldToggle", { count: visibleChildCount })}
+                                aria-label={t("subagent.foldToggle", { count: visibleChildCount })}
+                                aria-expanded={subExpanded}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleSubtreeFold(session.id, subExpanded);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    toggleSubtreeFold(session.id, subExpanded);
+                                  }
+                                }}
+                              >
+                                {visibleChildCount}
+                              </span>
+                            )}
+                          </span>
+                        )}
                       </button>
                       {hasMenu && !child && (
                         <button
@@ -676,6 +863,17 @@ export function Sidebar({
             </div>
           ) : (
             <>
+              <button
+                type="button"
+                role="menuitem"
+                className="session-menu-item"
+                onClick={() => {
+                  togglePin(menuSession.id);
+                  setMenu(null);
+                }}
+              >
+                {pinnedSet.has(menuSession.id) ? t("nav.unpinSession") : t("nav.pinSession")}
+              </button>
               {onRenameSession && (
                 <button
                   type="button"

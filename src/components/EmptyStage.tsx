@@ -27,6 +27,7 @@ const McpPage = lazyWithRetry(() => import("./Mcp").then((m) => ({ default: m.Mc
 const SkillsPage = lazyWithRetry(() => import("./Skills").then((m) => ({ default: m.SkillsPage })));
 const PluginsPage = lazyWithRetry(() => import("./Plugins").then((m) => ({ default: m.PluginsPage })));
 const SchedulesPage = lazyWithRetry(() => import("./Schedules").then((m) => ({ default: m.SchedulesPage })));
+const OverviewPage = lazyWithRetry(() => import("./OverviewPage").then((m) => ({ default: m.OverviewPage })));
 
 export interface SecondaryPageStageProps {
   page: State["page"];
@@ -44,7 +45,9 @@ export interface SecondaryPageStageProps {
   onSettingsLoaded: (settings: SettingsView) => void;
   onSchedulesLoaded: (schedules: Schedule[]) => void;
   onOpenSession: (id: string) => void;
+  onLandSession?: (id: string) => void;
   onCleanSessions: (ids: string[]) => void;
+  onNote?: (note: string) => void;
   onError: (error: unknown) => void;
 }
 
@@ -64,10 +67,27 @@ export function SecondaryPageStage({
   onSettingsLoaded,
   onSchedulesLoaded,
   onOpenSession,
+  onLandSession,
   onCleanSessions,
+  onNote,
   onError,
 }: SecondaryPageStageProps) {
   const { t } = useI18n();
+  if (page === "overview") {
+    return (
+      <Guard name={t("overview.title")} className="fill" resetKey={page}>
+        <Suspense fallback={<div className="viewer-placeholder muted">…</div>}>
+          <OverviewPage
+            sessions={sessions}
+            onOpenSession={onOpenSession}
+            onLandSession={onLandSession}
+            onNote={onNote ?? (() => undefined)}
+            onError={onError}
+          />
+        </Suspense>
+      </Guard>
+    );
+  }
   if (page === "settings" && settings) {
     return (
       <Guard name={t("guard.settings")} className="fill" resetKey={page}>

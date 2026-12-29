@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findInLines, highlightLines, splitHighlightedHtmlByLine } from "./highlight";
+import { findInLines, highlightLines, languageFromPath, splitHighlightedHtmlByLine } from "./highlight";
 
 describe("highlight", () => {
   it("balances multi-line span tags across line boundaries", () => {
@@ -29,5 +29,12 @@ describe("highlight", () => {
       { line: 1, count: 1 },
       { line: 3, count: 2 },
     ]);
+  });
+
+  it("resolves languageFromPath for common extensions and filenames", () => {
+    expect(languageFromPath("src/components/ToolCard.tsx")).toBe("typescript");
+    expect(languageFromPath("crates/odg-core/src/policy.rs")).toBe("rust");
+    expect(languageFromPath("Dockerfile")).toBe("dockerfile");
+    expect(languageFromPath("notes.unknownext")).toBeNull();
   });
 });

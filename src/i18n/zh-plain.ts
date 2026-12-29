@@ -606,4 +606,22 @@ export const zhPlain: Messages = {
   "opening.localTitle": "正在打开会话",
   "opening.remoteHint": "正在通过 {target} 建立连接并同步会话记录，首次重连可能需要数秒…",
   "opening.localHint": "正在读取会话记录与上下文…",
+
+  // P0 GUI upgrades: Sidebar pinning/compact, Full-width Overview Inbox, Approval/Turn bar
+  "nav.overviewTitle": "全局总览与原地审批：一页查看所有待审批、运行中与近期会话",
+  "nav.pinSession": "置顶会话",
+  "overview.title": "会话总览",
+  "overview.subtitle": "一页查看所有待审批、运行中与近期会话，无需切换即可原地审批与回复。",
+  "overview.groupWaiting": "待你审批",
+  "overview.groupRunning": "运行中",
+  "overview.groupRecent": "近期会话",
+  "overview.selectHint": "点击左侧任一会话查看实时进展，或在待审批卡片上原地处理。",
+  "overview.openFull": "打开完整对话",
+  "overview.stopTurn": "停止运行",
+  "overview.emptyWaiting": "暂无待审批或运行中的会话。",
+  "overview.inlineResolved": "已处理，自动切换至下一项待审批。",
+  "overview.allClear": "所有待审批事项均已处理完毕。",
+  "overview.loadingDetail": "正在载入会话实时状态…",
+  "turnBar.running": "正在运行",
+  "turnBar.waiting": "等待审批或回复",
 };

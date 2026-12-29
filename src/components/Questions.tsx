@@ -47,15 +47,21 @@ function AskSheet({ tool, frozen, onAnswer }: Props) {
   const replies = questions.map((each, index) => replyOf(each, drafts[index]));
   const last = at === questions.length - 1;
   const locked = frozen || sent;
-  const update = (next: Draft) => setDrafts(drafts.map((known, index) => (index === at ? next : known)));
-  const pick = (label: string) => {
-    update(choose(question, draft, label));
-    // One choice made, the next question comes up by itself, a moment later so the choice is seen.
-    if (question.kind === "single" && !last) {
-      window.clearTimeout(advance.current);
-      advance.current = window.setTimeout(() => setAt(at + 1), 220);
-    }
-  };
+  const update = useCallback(
+    (next: Draft) => setDrafts((cur) => cur.map((known, index) => (index === at ? next : known))),
+    [at],
+  );
+  const pick = useCallback(
+    (label: string) => {
+      update(choose(question, draft, label));
+      // One choice made, the next question comes up by itself, a moment later so the choice is seen.
+      if (question.kind === "single" && !last) {
+        window.clearTimeout(advance.current);
+        advance.current = window.setTimeout(() => setAt(at + 1), 220);
+      }
+    },
+    [update, question, draft, last, at],
+  );
   const hand = (answers: Reply[] | null) => {
     setSent(true);
     onAnswer(tool.id, answers);
@@ -84,11 +90,22 @@ function AskSheet({ tool, frozen, onAnswer }: Props) {
       if (many && event.altKey && !mod && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         event.preventDefault();
         setAt((cur) => (cur + (event.key === "ArrowRight" ? 1 : questions.length - 1)) % questions.length);
+        return;
+      }
+      // Single-key numeric shortcuts (1-9) when focus is not inside any text field.
+      const inAnyField = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target?.isContentEditable;
+      if (!inAnyField && !mod && !event.altKey && !event.ctrlKey && /^[1-9]$/.test(event.key)) {
+        const idx = Number(event.key) - 1;
+        const opt = question.options?.[idx];
+        if (opt && question.kind !== "text") {
+          event.preventDefault();
+          pick(opt.label);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [locked, many, questions, drafts, onAnswer, tool.id]);
+  }, [locked, many, questions, drafts, onAnswer, tool.id, question, pick]);
   return (
     <div ref={sheetRef} className={`sign-sheet ask-sheet ${frozen ? "frozen" : ""}`}>
       <div className="sign-head">
@@ -138,7 +155,7 @@ function AskSheet({ tool, frozen, onAnswer }: Props) {
           />
         ) : (
           <div className="ask-options" role={question.kind === "single" ? "radiogroup" : "group"} aria-labelledby={`${tool.id}-question-${at}`}>
-            {(question.options ?? []).map((option) => {
+            {(question.options ?? []).map((option, optionIdx) => {
               const on = draft.chosen.includes(option.label) && !(question.kind === "single" && draft.other);
               return (
                 <label key={option.label} className={`ask-option ${on ? "on" : ""}`}>
@@ -149,6 +166,7 @@ function AskSheet({ tool, frozen, onAnswer }: Props) {
                     disabled={locked}
                     onChange={() => pick(option.label)}
                   />
+                  <span className="ask-num" data-num={optionIdx + 1} aria-hidden="true" />
                   <span className="ask-label">{option.label}</span>
                   {option.description && <span className="ask-description">{option.description}</span>}
                 </label>
@@ -185,19 +203,18 @@ function AskSheet({ tool, frozen, onAnswer }: Props) {
         ) : null}
         <button type="button" className="button solid" disabled={sent} onClick={() => hand(replies)}>
           {replies.every(isAnswered) ? "呈上答复" : many && replies.some(isAnswered) ? "呈上，没答的交给分身" : "呈上答复"}
+          <kbd className="sign-btn-kbd" aria-hidden="true">
+            {isMac ? "⌘↵" : "Ctrl+↵"}
+          </kbd>
         </button>
         <button type="button" className="button text" disabled={sent} onClick={() => hand(null)}>
           不答，交给分身自定
         </button>
-        <span className="sign-keys" aria-hidden="true">
-          <kbd>{isMac ? "⌘↵" : "Ctrl+Enter"}</kbd> 呈上
-          {many ? (
-            <>
-              {" · "}
-              <kbd>{isMac ? "⌥←/→" : "Alt+←/→"}</kbd> 切题
-            </>
-          ) : null}
-        </span>
+        {many && (
+          <span className="sign-keys" aria-hidden="true">
+            <kbd>{isMac ? "⌥←/→" : "Alt+←/→"}</kbd> 切题
+          </span>
+        )}
       </div>
     </div>
   );

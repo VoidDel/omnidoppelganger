@@ -1,8 +1,8 @@
-import { Fragment, type ReactNode, isValidElement, memo, useEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, isValidElement, memo, useEffect, useMemo, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "../lib/api";
-import { rehypeSharedHighlight } from "../lib/highlight";
+import { highlightLines, languageFromPath, rehypeSharedHighlight } from "../lib/highlight";
 import { normalizeMath } from "../lib/math";
 import type { DiffHunk } from "../lib/types";
 import { Icon } from "./Icon";
@@ -319,18 +319,44 @@ export const ModelText = memo(function ModelText({ text, onForward }: { text: st
   );
 });
 
-export function Diff({ hunk }: { hunk: DiffHunk }) {
+export function Diff({ hunk, filePath }: { hunk: DiffHunk; filePath?: string }) {
+  const highlighted = useMemo(() => {
+    const lang = languageFromPath(filePath);
+    if (!lang || hunk.lines.length === 0) return null;
+    const joined = hunk.lines.map((l) => l.text).join("\n");
+    const rendered = highlightLines(joined, lang);
+    return rendered.length === hunk.lines.length ? rendered : null;
+  }, [hunk.lines, filePath]);
+
+  const showLines = hunk.old_start > 0 || hunk.new_start > 0;
+  let oldLine = hunk.old_start;
+  let newLine = hunk.new_start;
+
   return (
-    <div className="diff">
-      {hunk.lines.map((line, index) => (
-        <div key={index} className={`diff-line ${line.kind === "+" ? "added" : line.kind === "-" ? "removed" : ""}`}>
-          <span className="sign">{line.kind === "-" ? "−" : line.kind}</span>
-          <span className="text">
-            {/^\s*/.exec(line.text)?.[0]}
-            <span className="words">{line.text.trimStart() || " "}</span>
-          </span>
-        </div>
-      ))}
+    <div className={`diff ${showLines ? "with-ln" : ""}`}>
+      {hunk.lines.map((line, index) => {
+        const lineNo =
+          line.kind === "-"
+            ? oldLine++
+            : line.kind === "+"
+              ? newLine++
+              : (oldLine++, newLine++);
+        const html = highlighted?.[index];
+        return (
+          <div key={index} className={`diff-line ${line.kind === "+" ? "added" : line.kind === "-" ? "removed" : ""}`}>
+            {showLines && <span className="diff-ln">{lineNo}</span>}
+            <span className="sign">{line.kind === "-" ? "−" : line.kind}</span>
+            {html !== undefined ? (
+              <span className="text hljs" dangerouslySetInnerHTML={{ __html: html || " " }} />
+            ) : (
+              <span className="text">
+                {/^\s*/.exec(line.text)?.[0]}
+                <span className="words">{line.text.trimStart() || " "}</span>
+              </span>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

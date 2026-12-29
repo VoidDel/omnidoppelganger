@@ -1043,6 +1043,30 @@ export const zhCN = {
   "opening.localHint": "正在读取分身对话与上下文…",
   "opening.elapsed": "已等待 {seconds} 秒",
   "opening.cancel": "取消等待",
+
+  // P0 GUI upgrades: Sidebar pinning/compact, Full-width Overview Inbox, Approval/Turn bar
+  "nav.overview": "总览",
+  "nav.overviewTitle": "全局总览与原地审批：一页查看所有候旨、运功与近期分身",
+  "nav.pinnedHeading": "置顶",
+  "nav.pinSession": "置顶分身",
+  "nav.unpinSession": "取消置顶",
+  "nav.compactToggle": "切换侧栏紧凑视图",
+  "overview.title": "分身总览",
+  "overview.subtitle": "一页纵览所有候旨、运功与近期分身，无需切走即可原地定夺与回复。",
+  "overview.groupWaiting": "候本尊定夺",
+  "overview.groupRunning": "正在运功",
+  "overview.groupRecent": "近期分身",
+  "overview.selectHint": "点击左侧任一分身查看实时进展，或在候旨卡片上原地定夺。",
+  "overview.openFull": "进入主对话",
+  "overview.stopTurn": "收回分身",
+  "overview.emptyWaiting": "暂无候旨或运行中的分身。",
+  "overview.inlineResolved": "已处理，自动切至下一项候旨。",
+  "overview.allClear": "所有候旨均已定夺。",
+  "overview.loadingDetail": "正在载入分身实时动态…",
+  "overview.recentActivity": "最近动态",
+  "turnBar.running": "分身运功中",
+  "turnBar.waiting": "候本尊定夺",
+  "turnBar.tokens": "{count} tokens",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

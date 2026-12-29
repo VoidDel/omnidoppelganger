@@ -136,6 +136,66 @@ export function splitHighlightedHtmlByLine(html: string): string[] {
   return out;
 }
 
+/** Map a file path's extension to a registered lowlight language name, or null if unknown. */
+export function languageFromPath(path?: string | null): string | null {
+  if (!path) return null;
+  const base = path.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+  if (base === "dockerfile") return "dockerfile";
+  if (base === "makefile") return "makefile";
+  const ext = base.includes(".") ? base.split(".").pop() ?? "" : "";
+  const map: Record<string, string> = {
+    ts: "typescript",
+    tsx: "typescript",
+    mts: "typescript",
+    cts: "typescript",
+    js: "javascript",
+    jsx: "javascript",
+    mjs: "javascript",
+    cjs: "javascript",
+    rs: "rust",
+    py: "python",
+    go: "go",
+    java: "java",
+    kt: "kotlin",
+    swift: "swift",
+    c: "c",
+    h: "c",
+    cc: "cpp",
+    cpp: "cpp",
+    cxx: "cpp",
+    hpp: "cpp",
+    cs: "csharp",
+    rb: "ruby",
+    php: "php",
+    sh: "bash",
+    bash: "bash",
+    zsh: "bash",
+    css: "css",
+    scss: "scss",
+    less: "less",
+    html: "xml",
+    htm: "xml",
+    xml: "xml",
+    svg: "xml",
+    vue: "xml",
+    svelte: "xml",
+    json: "json",
+    yaml: "yaml",
+    yml: "yaml",
+    toml: "ini",
+    ini: "ini",
+    md: "markdown",
+    sql: "sql",
+    graphql: "graphql",
+    gql: "graphql",
+    lua: "lua",
+    r: "r",
+    diff: "diff",
+    patch: "diff",
+  };
+  return map[ext] ?? null;
+}
+
 /** Highlight `code` into an array of per-line HTML strings. Falls back to plain escaped lines when huge or unknown. */
 export function highlightLines(code: string, language?: string | null): string[] {
   if (code.length === 0) return [];

@@ -326,6 +326,10 @@ export default function App() {
     summonBoard,
   });
 
+  const toOverview = useCallback(() => {
+    refresh();
+    dispatch({ type: "page", page: "overview" });
+  }, [refresh, dispatch]);
   const toSchedules = useCallback(() => {
     api.listSchedules().then((schedules) => dispatch({ type: "schedules", schedules }), fail);
     dispatch({ type: "page", page: "schedules" });
@@ -469,6 +473,7 @@ export default function App() {
             onRenamedPath={wb.handleRenamedWorkspacePath}
             onAskReview={() => (ctl.send(reviewTaskPrompt(locale)), wb.showWorkbench && wb.setInWorkbench(false))}
             onHome={ctl.goHome}
+            onOverview={toOverview}
             onMcp={toMcp}
             onSkills={toSkills}
             onSchedules={toSchedules}
@@ -509,7 +514,9 @@ export default function App() {
               onSettingsLoaded={(settings) => dispatch({ type: "settings", settings })}
               onSchedulesLoaded={(schedules) => dispatch({ type: "schedules", schedules })}
               onOpenSession={ctl.open}
+              onLandSession={handleLandSession}
               onCleanSessions={(ids) => void ctl.cleanScheduledSessions(ids)}
+              onNote={(note) => dispatch({ type: "note", note })}
               onError={fail}
             />
           ) : showOpeningStage && openingTarget ? (

@@ -1195,6 +1195,128 @@
   background: var(--sheet);
 }
 
+.sign-diff-wrap {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-paper);
+  background: var(--sheet);
+  overflow: hidden;
+}
+
+.sign-diff-wrap .diff {
+  border: 0;
+  border-radius: 0;
+}
+
+.sign-diff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--well) 70%, var(--sheet));
+  font-size: var(--t-tiny);
+  color: var(--ink-2);
+}
+
+.sign-diff-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.sign-diff-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-weight: 600;
+}
+
+.sign-diff-stats .stat-add {
+  color: var(--added-ink);
+}
+
+.sign-diff-stats .stat-del {
+  color: var(--cinnabar-ink);
+}
+
+.diff.with-ln .diff-line {
+  display: grid;
+  grid-template-columns: 3.4em 1.2em minmax(0, 1fr);
+}
+
+.diff-ln {
+  padding-right: 8px;
+  text-align: right;
+  color: var(--ink-2);
+  opacity: 0.65;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.sign-btn-kbd {
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.45;
+  opacity: 0.88;
+}
+
+.sign-btn-kbd.subtle {
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--sheet) 60%, transparent);
+  color: var(--ink-2);
+}
+
+.turn-live-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 760px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 4px var(--s-4) 0;
+  font-size: var(--t-tiny);
+  color: var(--ink-2);
+}
+
+.turn-live-bar.waiting {
+  color: var(--cinnabar-ink);
+}
+
+.turn-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.turn-live-dot.running {
+  background: var(--jade);
+  animation: breathe 1.2s ease-in-out infinite alternate;
+}
+
+.turn-live-dot.waiting {
+  background: var(--cinnabar);
+}
+
+.turn-live-sep {
+  opacity: 0.45;
+}
+
+.turn-live-stat {
+  font-variant-numeric: tabular-nums;
+}
+
 .sign-sheet .button.outline.red {
   background: color-mix(in srgb, var(--sheet) 55%, transparent);
 }
@@ -1408,18 +1530,43 @@
   gap: 6px;
 }
 
-/* One option: its mark, its name, and under the name what choosing it means. */
+/* One option: its mark, number badge, name, and under the name what choosing it means. */
 .ask-option {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: auto auto 1fr;
   align-items: baseline;
-  column-gap: 10px;
+  column-gap: 8px;
   padding: var(--s-2) var(--s-3);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-paper);
   background: var(--sheet);
   cursor: pointer;
   transition: border-color var(--d-quick) ease, box-shadow var(--d-quick) ease;
+}
+
+.ask-num {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--well);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  flex: none;
+}
+
+.ask-num::before {
+  content: attr(data-num);
+}
+
+.ask-option.on .ask-num {
+  border-color: var(--cinnabar);
+  background: var(--cinnabar);
+  color: var(--cinnabar-on);
 }
 
 .ask-option:hover {
@@ -1447,7 +1594,7 @@
 }
 
 .ask-description {
-  grid-column: 2;
+  grid-column: 3;
   font-size: var(--t-small);
   color: var(--ink-2);
 }

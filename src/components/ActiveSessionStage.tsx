@@ -6,13 +6,15 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
+  useState,
 } from "react";
 import type { useSessionController } from "../hooks/useSessionController";
 import type { useWorkbenchState } from "../hooks/useWorkbenchState";
 import { useI18n } from "../i18n";
 import { api } from "../lib/api";
-import type { Row, Usage } from "../lib/fold";
+import { type Row, type Usage, shortCount } from "../lib/fold";
 import { turnAt } from "../lib/replay";
 import { buildSessionTree } from "../lib/sessionTree";
 import { foldWorkflow } from "../lib/workflowView";
@@ -102,6 +104,59 @@ export interface ActiveSessionStageProps {
   onSend: ComponentProps<typeof Composer>["onSend"];
   onCancelQueued: (index: number) => void;
   onRecallQueued: (index: number, message: QueuedMessage) => void;
+}
+
+function formatTurnDuration(ms: number): string {
+  const totalSecs = Math.max(0, Math.floor(ms / 1000));
+  const mins = Math.floor(totalSecs / 60);
+  const secs = totalSecs % 60;
+  return mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+}
+
+function TurnLiveStatusBar({
+  status,
+  events,
+  spent,
+}: {
+  status: Status;
+  events: Envelope[];
+  spent: Usage;
+}) {
+  const { t } = useI18n();
+  const turnStartMs = useMemo(() => {
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i].type === "turn/start") {
+        const parsed = Date.parse(events[i].ts);
+        if (!Number.isNaN(parsed)) return parsed;
+      }
+    }
+    return null;
+  }, [events]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [turnStartMs, status]);
+
+  const elapsed = turnStartMs ? formatTurnDuration(nowMs - turnStartMs) : null;
+  const totalTokens = spent.spent.input + spent.spent.output;
+  const waiting = status === "waiting_approval";
+
+  return (
+    <div className={`turn-live-bar ${waiting ? "waiting" : "running"}`} role="status" aria-live="polite">
+      <span className={`turn-live-dot ${waiting ? "waiting" : "running"}`} aria-hidden="true" />
+      {elapsed && <span className="turn-live-stat mono">{elapsed}</span>}
+      {totalTokens > 0 && (
+        <>
+          {elapsed && <span className="turn-live-sep" aria-hidden="true">·</span>}
+          <span className="turn-live-stat mono">{t("turnBar.tokens", { count: shortCount(totalTokens) })}</span>
+        </>
+      )}
+      <span className="turn-live-sep" aria-hidden="true">·</span>
+      <span className="turn-live-label">{waiting ? t("turnBar.waiting") : t("turnBar.running")}</span>
+    </div>
+  );
 }
 
 export function ActiveSessionStage(props: ActiveSessionStageProps) {
@@ -301,6 +356,9 @@ export function ActiveSessionStage(props: ActiveSessionStageProps) {
               onSpeed={(s) => props.setReplay((now) => now && { ...now, speed: s })}
               onExit={() => props.setReplay(null)}
             />
+          )}
+          {!replay && props.status !== "idle" && (
+            <TurnLiveStatusBar status={props.status} events={props.events} spent={props.spent} />
           )}
           <div style={{ display: replay ? "none" : "contents" }}>
             <Guard name={t("guard.composer")} className="under" resetKey={active.id}>

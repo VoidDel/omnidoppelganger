@@ -897,7 +897,7 @@ function ChunkedPre({ text }: { text: string }) {
   );
 }
 
-function ChunkedToolDiffs({ hunks }: { hunks: DiffHunk[] }) {
+function ChunkedToolDiffs({ hunks, filePath }: { hunks: DiffHunk[]; filePath?: string }) {
   const { t } = useI18n();
   const totalLines = useMemo(() => hunks.reduce((sum, h) => sum + h.lines.length, 0), [hunks]);
   const [limit, setLimit] = useState(TOOL_INITIAL_LINES);
@@ -906,7 +906,7 @@ function ChunkedToolDiffs({ hunks }: { hunks: DiffHunk[] }) {
     return (
       <>
         {hunks.map((hunk, at) => (
-          <Diff key={at} hunk={hunk} />
+          <Diff key={at} hunk={hunk} filePath={filePath} />
         ))}
       </>
     );
@@ -929,7 +929,7 @@ function ChunkedToolDiffs({ hunks }: { hunks: DiffHunk[] }) {
   return (
     <>
       {slicedHunks.map((hunk, at) => (
-        <Diff key={at} hunk={hunk} />
+        <Diff key={at} hunk={hunk} filePath={filePath} />
       ))}
       {totalLines > limit && (
         <div className="tool-more-bar">
@@ -975,9 +975,10 @@ export function ToolCard({ tool }: { tool: ToolItem }) {
   const returned = (result?.meta?.mcp || ["web_search", "code_nav", "list_mcp_resources", "read_mcp_resource"].includes(tool.name)) && !result?.isError ? result?.content : undefined;
   const failure = result?.isError && !result.meta?.command && tool.approval?.decision !== "deny" && !result.meta?.refused ? result.content : undefined;
   const isCommandBody = hunks.length === 0 && !!output;
+  const diffPath = typeof tool.input.path === "string" ? tool.input.path : result?.meta?.path ?? result?.meta?.file;
   const body =
     hunks.length > 0 ? (
-      <ChunkedToolDiffs hunks={hunks} />
+      <ChunkedToolDiffs hunks={hunks} filePath={diffPath} />
     ) : output ? (
       <CommandOutput output={output} command={cmdText} cwd={cmdCwd} onOpenPath={files?.openSource} />
     ) : returned ? (
@@ -1181,7 +1182,10 @@ export function SignSheet({ tool, mode, frozen, onDecide }: SignSheetProps) {
   const doing = tool.name === "delete_file" ? "删除" : tool.name === "move_file" ? "挪动" : null;
   const ask = doing ? { ...asked, title: asked.title.replace("要改", `要${doing}`) } : asked;
   const oneByOne = approval.reason === "command" && !approval.grant;
-  const change = approval.reason === "edit" ? proposed(tool) : null;
+  const change = approval.reason === "edit" || approval.reason === "outside_write" ? proposed(tool) : null;
+  const editFilePath = typeof tool.input.path === "string" ? tool.input.path : undefined;
+  const addedCount = change ? change.lines.filter((l) => l.kind === "+").length : 0;
+  const removedCount = change ? change.lines.filter((l) => l.kind === "-").length : 0;
   const why =
     ask.note +
     (approval.reason === "command" && mode === "auto" ? "放手施为只自行放行只读、构建、测试类且不碰洞府之外的命令，这条不在其列。" : "") +
@@ -1217,11 +1221,29 @@ export function SignSheet({ tool, mode, frozen, onDecide }: SignSheetProps) {
           {tool.review.failed ? `护法没能审这一条（${tool.review.reason}），所以请本尊定夺。` : `护法没有放行${tool.review.reason ? `：${tool.review.reason}` : "。"}`}
         </p>
       )}
-      {change && <Diff hunk={change} />}
+      {change && (
+        <div className="sign-diff-wrap">
+          {editFilePath && (
+            <div className="sign-diff-head mono">
+              <span className="sign-diff-path" title={editFilePath}>
+                {editFilePath}
+              </span>
+              <span className="sign-diff-stats">
+                {addedCount > 0 && <span className="stat-add">+{addedCount}</span>}
+                {removedCount > 0 && <span className="stat-del">−{removedCount}</span>}
+              </span>
+            </div>
+          )}
+          <Diff hunk={change} filePath={editFilePath} />
+        </div>
+      )}
       {frozen && <p className="muted">当时分身停在这里，候本尊定夺。</p>}
       <div className="actions" hidden={frozen}>
         <button type="button" className="button solid" onClick={() => onDecide(tool.id, "allow_once")}>
           准这一次
+          <kbd className="sign-btn-kbd" aria-hidden="true">
+            {isMac ? "⌘↵" : "Ctrl+↵"}
+          </kbd>
         </button>
         {approval.grant && (
           <button type="button" className="button outline red" onClick={() => onDecide(tool.id, "allow_session")}>
@@ -1235,18 +1257,10 @@ export function SignSheet({ tool, mode, frozen, onDecide }: SignSheetProps) {
         )}
         <button type="button" className="button text" onClick={() => onDecide(tool.id, "deny")}>
           驳回
+          <kbd className="sign-btn-kbd subtle" aria-hidden="true">
+            {isMac ? "⌘⌫" : "Ctrl+⌫"}
+          </kbd>
         </button>
-        <span className="sign-keys" aria-hidden="true">
-          <kbd>{isMac ? "⌘↵" : "Ctrl+Enter"}</kbd> 准
-          {approval.grant ? (
-            <>
-              {" · "}
-              <kbd>{isMac ? "⌘⇧↵" : "Ctrl+Shift+Enter"}</kbd> 常准
-            </>
-          ) : null}
-          {" · "}
-          <kbd>{isMac ? "⌘⌫" : "Ctrl+Backspace"}</kbd> 驳
-        </span>
       </div>
     </div>
   );

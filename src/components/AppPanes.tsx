@@ -169,6 +169,7 @@ export interface AppLeftSidebarProps {
   onRenamedPath: (fromRel: string, toRel: string) => void;
   onAskReview: () => void;
   onHome: () => void;
+  onOverview?: () => void;
   onMcp: () => void;
   onSkills: () => void;
   onSchedules: () => void;
@@ -209,6 +210,7 @@ export function AppLeftSidebar(props: AppLeftSidebarProps) {
         onResize={props.onResize}
         gitCount={0}
         onHome={props.onHome}
+        onOverview={props.onOverview}
         onMcp={props.onMcp}
         onSkills={props.onSkills}
         onSchedules={props.onSchedules}
