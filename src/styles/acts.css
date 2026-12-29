@@ -1377,6 +1377,7 @@
   font-size: var(--t-micro);
   line-height: 1.35;
   color: var(--ink-2);
+  white-space: nowrap;
 }
 
 /* On a 子分身's page: where it came from, and the way back. */

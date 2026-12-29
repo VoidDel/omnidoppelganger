@@ -309,17 +309,30 @@
 }
 
 .header-remote-pill {
+  flex: none;
+  max-width: 220px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 1px 7px;
+  padding: 0 6px;
   border: 1px solid var(--jade-line);
   border-radius: var(--r-paper);
   background: var(--jade-soft);
   color: var(--jade-tint-ink);
   font-family: var(--text);
-  font-size: var(--t-micro);
-  line-height: 1.4;
+  font-size: var(--t-tiny);
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.header-remote-pill svg {
+  flex: none;
+}
+
+.header-remote-pill-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 button.header-remote-pill.offline {

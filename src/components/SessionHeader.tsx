@@ -125,12 +125,14 @@ export function SessionHeader({
                 onClick={onReconnectRemote}
               >
                 <Icon name="plug" size={11} />
-                {remoteBadgeLabel(session.remote)} · {t("remote.reconnectBtn")}
+                <span className="header-remote-pill-text">
+                  {remoteBadgeLabel(session.remote)} · {t("remote.reconnectBtn")}
+                </span>
               </button>
             ) : (
               <span className="header-remote-pill" title={remoteConnectionKey(session.remote)}>
                 <Icon name="plug" size={11} />
-                {remoteBadgeLabel(session.remote)}
+                <span className="header-remote-pill-text">{remoteBadgeLabel(session.remote)}</span>
               </span>
             )
           )}
