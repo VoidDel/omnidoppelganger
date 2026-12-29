@@ -158,10 +158,26 @@ export type SessionEvent =
         worktree?: Worktree;
         aside?: string;
         remote?: RemoteTarget | null;
+        subagent_persona?: string;
+        read_only?: boolean;
       };
     }
   | { type: "subagent/started"; data: { tool_use_id: string; session: string; name: string; agent?: string } }
+  | {
+      type: "subagent/finished";
+      data: {
+        tool_use_id: string;
+        session: string;
+        name: string;
+        reason: string;
+        summary?: string;
+        changed_files?: number;
+        branch?: string;
+        elapsed_ms?: number;
+      };
+    }
   | { type: "session/renamed"; data: { title: string } }
+  | { type: "session/archived"; data: { archived: boolean } }
   | { type: "model/changed"; data: { model: string; provider?: string } }
   | { type: "effort/changed"; data: { effort: string } }
   | { type: "instructions/loaded"; data: { path: string; content: string } }
@@ -347,7 +363,20 @@ export interface ToolMeta {
   width?: number | null;
   height?: number | null;
   /** The subagents a `delegate` call set off, and why each one's turn ended; `session` is null for one that could not start. */
-  agents?: { session: string | null; name: string; reason: string; agent?: string; provider?: string; model?: string; branch?: string; error?: string }[];
+  agents?: {
+    session: string | null;
+    name: string;
+    reason: string;
+    agent?: string;
+    provider?: string;
+    model?: string;
+    branch?: string;
+    summary?: string;
+    changed_files?: number;
+    elapsed_ms?: number;
+    resumed?: boolean;
+    error?: string;
+  }[];
 }
 
 /** Result of restoring a deliverable to one of its snapshotted versions. */
@@ -598,6 +627,14 @@ export interface SessionItem {
   /** Source session id when created via explicit cross-session handoff (`WS-3b`). */
   handoff_from?: string | null;
   handoff_from_title?: string | null;
+  /** True when soft-archived (hidden from default lists while keeping its event log). */
+  archived?: boolean;
+  /** Specialized subagent persona name recorded at creation. */
+  subagent_persona?: string | null;
+  /** True when permanently restricted to read-only inspection. */
+  read_only?: boolean;
+  /** Compact one-line summary of the latest assistant reply. */
+  last_summary?: string | null;
   workspace: string;
   /** Id of the model provider the session runs on now, and the model. */
   provider: string;

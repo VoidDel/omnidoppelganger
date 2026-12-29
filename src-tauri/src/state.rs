@@ -1110,6 +1110,94 @@ impl<L: Llm + 'static> AppCore<L> {
         Ok(())
     }
 
+    /// Collect all descendant subagent session ids under `parent_id` in BFS order (shallowest first).
+    pub fn descendant_subagents_blocking(&self, parent_id: &str) -> Vec<String> {
+        let live = self.all_live();
+        let all_ids = self.store.ids();
+        let mut seen = HashSet::from([parent_id.to_string()]);
+        let mut ordered = Vec::new();
+        loop {
+            let mut added = false;
+            for other in &all_ids {
+                if seen.contains(other) {
+                    continue;
+                }
+                let is_child = match live.get(other) {
+                    Some(session) => session.parent().is_some_and(|p| seen.contains(p)),
+                    None => self
+                        .store
+                        .peek_idle(other)
+                        .is_ok_and(|summary| summary.parent.as_deref().is_some_and(|p| seen.contains(p))),
+                };
+                if is_child {
+                    seen.insert(other.clone());
+                    ordered.push(other.clone());
+                    added = true;
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+        ordered
+    }
+
+    /// Soft-archive or restore all idle descendant subagents under `parent_id`.
+    /// Active (running or awaiting approval) subagents are skipped safely.
+    pub fn archive_subagents_blocking(&self, parent_id: &str, archived: bool) -> Result<Vec<String>, String> {
+        let live = self.all_live();
+        let descendants = self.descendant_subagents_blocking(parent_id);
+        let mut changed = Vec::new();
+        for sid in descendants {
+            if let Some(session) = live.get(&sid) {
+                if !session.is_idle_tree() {
+                    continue;
+                }
+                session.set_archived(archived)?;
+                changed.push(sid);
+            } else if self.store.set_archived(&sid, archived).is_ok() {
+                changed.push(sid);
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Permanently delete idle descendant subagents under `parent_id` that do not hold their own
+    /// independent Git worktree (preventing accidental loss of unmerged branches).
+    pub fn clean_subagents_blocking(&self, parent_id: &str) -> Result<Vec<String>, String> {
+        let live = self.all_live();
+        let parent_wt = match live.get(parent_id) {
+            Some(session) => session.worktree().cloned(),
+            None => self.store.peek_idle(parent_id).ok().and_then(|s| s.worktree),
+        };
+        let descendants = self.descendant_subagents_blocking(parent_id);
+        let mut deleted = Vec::new();
+        // Delete deepest leaves first so a parent subagent is only removed when its own leaves are gone.
+        for sid in descendants.into_iter().rev() {
+            if live.get(&sid).is_some_and(|s| !s.is_idle_tree()) {
+                continue;
+            }
+            let summary = match live.get(&sid) {
+                Some(s) => s.summary(),
+                None => match self.store.peek_idle(&sid) {
+                    Ok(s) => s,
+                    Err(_) => continue,
+                },
+            };
+            let owns_worktree = summary
+                .worktree
+                .as_ref()
+                .is_some_and(|wt| Some(wt) != parent_wt.as_ref());
+            if owns_worktree {
+                continue;
+            }
+            if self.delete_session_blocking(&sid).is_ok() {
+                deleted.push(sid);
+            }
+        }
+        Ok(deleted)
+    }
+
     pub async fn start_remote(
         self: &Arc<Self>,
         target: odg_core::remote::RemoteTarget,

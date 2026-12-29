@@ -498,6 +498,12 @@ pub enum Event {
         /// the local desktop filesystem. Since format 22.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         remote: Option<Box<crate::remote::RemoteTarget>>,
+        /// Specialized subagent persona name when this session was spawned via `delegate` with `agent`. Since format 25.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent_persona: Option<String>,
+        /// True when this session is permanently restricted to read-only inspection (e.g. read-only subagent). Since format 25.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        read_only: bool,
     },
     /// The project's own instructions for agents, read from a file at the
     /// top of the workspace when a turn started and found new or changed.
@@ -534,6 +540,9 @@ pub enum Event {
     /// The user named the session. Until then its title is the first message. Since format 3.
     #[serde(rename = "session/renamed")]
     SessionRenamed { title: String },
+    /// Soft-archive or restore a session (primarily completed subagents) without deleting its audit log. Since format 25.
+    #[serde(rename = "session/archived")]
+    SessionArchived { archived: bool },
     #[serde(rename = "turn/start")]
     TurnStart { turn: u64 },
     /// In a side conversation (旁聊): how the session it is beside was getting on when the user's next message
@@ -647,6 +656,23 @@ pub enum Event {
         /// Optional named subagent persona from an enabled plugin (`agents/<agent>.md`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,
+    },
+    /// A delegated subagent finished its turn, carrying a compact structured report for UI projection
+    /// without re-reading the child log. Since format 25.
+    #[serde(rename = "subagent/finished")]
+    SubagentFinished {
+        tool_use_id: String,
+        session: String,
+        name: String,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        changed_files: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        elapsed_ms: Option<u64>,
     },
     #[serde(rename = "approval/requested")]
     ApprovalRequested {

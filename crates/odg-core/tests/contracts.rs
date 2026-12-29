@@ -402,6 +402,8 @@ fn replays_deepseek_kimi_glm_and_openrouter_golden_fixtures_across_1_to_7_byte_b
                 fork: None,
                 aside: None,
                 remote: None,
+                subagent_persona: None,
+                read_only: false,
             },
         },
         Envelope {

@@ -253,6 +253,8 @@ mod tests {
             fork: None,
             aside: None,
             remote: None,
+            subagent_persona: None,
+            read_only: false,
         }
     }
 

@@ -974,6 +974,22 @@ pub async fn delete_session(app: State<'_, App>, id: String) -> Result<(), Strin
 }
 
 #[tauri::command]
+pub async fn archive_subagents(app: State<'_, App>, parent_id: String, archived: bool) -> Result<Vec<String>, String> {
+    let core = app.0.clone();
+    tokio::task::spawn_blocking(move || core.archive_subagents_blocking(&parent_id, archived))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn clean_subagents(app: State<'_, App>, parent_id: String) -> Result<Vec<String>, String> {
+    let core = app.0.clone();
+    tokio::task::spawn_blocking(move || core.clean_subagents_blocking(&parent_id))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 pub async fn search_sessions(app: State<'_, App>, query: String) -> Result<Vec<String>, String> {
     let core = app.0.clone();
     tokio::task::spawn_blocking(move || core.search_sessions_blocking(&query))

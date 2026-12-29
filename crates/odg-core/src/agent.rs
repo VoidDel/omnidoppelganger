@@ -641,6 +641,15 @@ impl<L: Llm> Session<L> {
         self.inner.append(Event::SessionRenamed { title })
     }
 
+    /// Soft-archive or restore this session without deleting its event log.
+    pub fn set_archived(&self, archived: bool) -> Result<(), String> {
+        let already = crate::session::is_archived(self.inner.log.lock_unpoisoned().events());
+        if already != archived {
+            self.inner.append(Event::SessionArchived { archived })?;
+        }
+        Ok(())
+    }
+
     /// Generate and persist a short AI title after the first turn if the session is still unnamed.
     pub async fn auto_title(&self) -> Result<Option<String>, String> {
         self.inner.auto_title().await

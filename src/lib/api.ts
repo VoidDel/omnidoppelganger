@@ -120,6 +120,9 @@ export const api = {
   renameSession: (id: string, title: string) => invoke<SessionItem>("rename_session", { id, title }),
   /** Remove the session and its file snapshots for good. Rejects while its agent is working. */
   deleteSession: (id: string) => invoke<void>("delete_session", { id }),
+  archiveSubagents: (parentId: string, archived: boolean) =>
+    invoke<string[]>("archive_subagents", { parentId, archived }),
+  cleanSubagents: (parentId: string) => invoke<string[]>("clean_subagents", { parentId }),
   /** Ids of the sessions whose title, folder, or conversation holds the text. */
   searchSessions: (query: string) => invoke<string[]>("search_sessions", { query }),
   /** Resolves true when the message was queued behind a running turn. */

@@ -40,7 +40,16 @@ export interface ToolItem {
   /** The user undid this edit. */
   undone?: boolean;
   /** The 子分身 a `delegate` call has set off so far, each a session of its own. */
-  agents?: { session: string; name: string; agent?: string }[];
+  agents?: {
+    session: string;
+    name: string;
+    agent?: string;
+    reason?: string;
+    summary?: string;
+    changed_files?: number;
+    branch?: string;
+    elapsed_ms?: number;
+  }[];
 }
 
 export type Item =
@@ -241,6 +250,29 @@ export function foldStep(state: FoldState, event: Envelope): void {
             ...(event.data.agent ? { agent: event.data.agent } : {}),
           },
         ];
+      }
+      break;
+    }
+    case "subagent/finished": {
+      const tool = ensureMutableTool(state, event.data.tool_use_id);
+      if (tool) {
+        const list = [...(tool.agents ?? [])];
+        const idx = list.findIndex((a) => a.session === event.data.session);
+        const patch = {
+          session: event.data.session,
+          name: event.data.name,
+          reason: event.data.reason,
+          ...(event.data.summary ? { summary: event.data.summary } : {}),
+          ...(event.data.changed_files !== undefined ? { changed_files: event.data.changed_files } : {}),
+          ...(event.data.branch ? { branch: event.data.branch } : {}),
+          ...(event.data.elapsed_ms !== undefined ? { elapsed_ms: event.data.elapsed_ms } : {}),
+        };
+        if (idx >= 0) {
+          list[idx] = { ...list[idx], ...patch };
+        } else {
+          list.push(patch);
+        }
+        tool.agents = list;
       }
       break;
     }

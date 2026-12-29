@@ -298,7 +298,12 @@ impl<L: Llm> Inner<L> {
             };
             let log = self
                 .store
-                .create_with_remote(new, self.remote.clone())
+                .create_subagent_with_remote(
+                    new,
+                    self.remote.clone(),
+                    persona.as_ref().map(|p| p.name.clone()),
+                    effective_read_only,
+                )
                 .map_err(|error| error.to_string())?;
             let root_user_messages: super::RootUserMessages = match &self.root_user_messages {
                 Some(existing) => existing.clone(),
@@ -603,6 +608,7 @@ impl<L: Llm> Inner<L> {
             });
         }
         // Prepare every checkout before any agent can modify the source or contact its peers.
+        let batch_started_at = std::time::Instant::now();
         for item in &mut started {
             if let Ok(child) = &item.child {
                 if !cancel.is_cancelled() {
@@ -669,7 +675,8 @@ impl<L: Llm> Inner<L> {
             match child {
                 Ok(child) if *sent => {
                     child.inner.team.lock_unpoisoned().take();
-                    let (said, reason, error) = crate::session::report(&child.snapshot());
+                    let child_events = child.snapshot();
+                    let (said, reason, error) = crate::session::report(&child_events);
                     let note = match reason.as_str() {
                         "completed" => {
                             finished += 1;
@@ -686,6 +693,47 @@ impl<L: Llm> Inner<L> {
                     } else {
                         said
                     };
+                    let summary_excerpt = {
+                        let compact = said.split_whitespace().collect::<Vec<_>>().join(" ");
+                        if compact.is_empty() || compact == "(it said nothing)" {
+                            None
+                        } else {
+                            let mut excerpt: String = compact.chars().take(220).collect();
+                            if compact.chars().count() > 220 {
+                                excerpt.push('…');
+                            }
+                            Some(excerpt)
+                        }
+                    };
+                    let changed_files = {
+                        let mut touched: std::collections::HashSet<String> = std::collections::HashSet::new();
+                        for env in &child_events {
+                            match &env.event {
+                                Event::FilesMade { files, .. } => {
+                                    for file in files {
+                                        touched.insert(file.clone());
+                                    }
+                                }
+                                Event::ToolResult {
+                                    is_error: false,
+                                    meta,
+                                    tool,
+                                    ..
+                                } if matches!(
+                                    tool.as_str(),
+                                    "edit_file" | "write_file" | "delete_file" | "move_file" | "generate_image"
+                                ) =>
+                                {
+                                    if let Some(file) = meta.get("file").and_then(Value::as_str) {
+                                        touched.insert(file.to_string());
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        touched.len()
+                    };
+                    let elapsed_ms = batch_started_at.elapsed().as_millis() as u64;
                     let attr = match agent_tag {
                         Some(a) => format!("name=\"{name}\" agent=\"{a}\""),
                         None => format!("name=\"{name}\""),
@@ -694,6 +742,17 @@ impl<L: Llm> Inner<L> {
                     let mut entry = json!({ "session": child.id(), "name": name, "reason": reason });
                     entry["provider"] = json!(child.inner.provider());
                     entry["model"] = json!(child.inner.model());
+                    entry["elapsed_ms"] = json!(elapsed_ms);
+                    if let Some(summary) = &summary_excerpt {
+                        entry["summary"] = json!(summary);
+                    }
+                    if changed_files > 0 {
+                        entry["changed_files"] = json!(changed_files);
+                    }
+                    let own_branch = child
+                        .worktree()
+                        .filter(|wt| Some(*wt) != self.worktree.as_ref())
+                        .map(|wt| wt.branch.clone());
                     if let Some(wt) = child.worktree().filter(|wt| Some(*wt) != self.worktree.as_ref()) {
                         entry["branch"] = json!(wt.branch);
                         parts.push(format!(
@@ -706,6 +765,16 @@ impl<L: Llm> Inner<L> {
                     if let Some(a) = agent_tag {
                         entry["agent"] = json!(a);
                     }
+                    let _ = self.append(Event::SubagentFinished {
+                        tool_use_id: tool_use_id.to_string(),
+                        session: child.id().to_string(),
+                        name: name.clone(),
+                        reason: reason.clone(),
+                        summary: summary_excerpt,
+                        changed_files: (changed_files > 0).then_some(changed_files),
+                        branch: own_branch,
+                        elapsed_ms: Some(elapsed_ms),
+                    });
                     agents.push(entry);
                 }
                 Ok(_) => {

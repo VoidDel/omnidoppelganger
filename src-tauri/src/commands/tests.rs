@@ -432,9 +432,11 @@ fn invoke_handler_registers_all_102_frontend_api_commands() {
 
     assert_eq!(
         frontend_cmds.len(),
-        171,
-        "expected 171 invoke commands in api.ts, got: {frontend_cmds:?}"
+        173,
+        "expected 173 invoke commands in api.ts, got: {frontend_cmds:?}"
     );
+    assert!(frontend_cmds.contains("archive_subagents"));
+    assert!(frontend_cmds.contains("clean_subagents"));
     assert!(frontend_cmds.contains("list_channels"));
     assert!(frontend_cmds.contains("save_channel"));
     assert!(frontend_cmds.contains("remove_channel"));

@@ -42,9 +42,11 @@ use crate::sync_ext::MutexExt;
 /// adds `session/handoff` for explicit cross-session handoffs and optional
 /// `source` audit metadata on `approval/resolved`. Format 24 adds
 /// `workflow/started`, `workflow/stage_updated`, and `workflow/finished` for
-/// declarative multi-stage workflows. A build from before a format refuses its
-/// sessions rather than misread them.
-pub const FORMAT_VERSION: u32 = 24;
+/// declarative multi-stage workflows. Format 25 adds `subagent/finished`,
+/// `session/archived`, and optional `subagent_persona`/`read_only` metadata on
+/// `session/created`. A build from before a format refuses its sessions rather
+/// than misread them.
+pub const FORMAT_VERSION: u32 = 25;
 const FILE_NAME: &str = "session.v1.jsonl";
 
 #[derive(Debug, thiserror::Error)]
@@ -94,6 +96,18 @@ pub struct SessionSummary {
     /// Source session title captured at handoff time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_from_title: Option<String>,
+    /// True when the session has been soft-archived (hidden from default lists while keeping its log).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+    /// Optional specialized subagent persona name recorded at creation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_persona: Option<String>,
+    /// True when this session is permanently restricted to read-only inspection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+    /// Compact one-line excerpt of the latest assistant reply (up to 220 chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_summary: Option<String>,
     /// The mode of the last message, which a reopened session resumes.
     pub mode: Mode,
     pub created_at: String,
@@ -199,6 +213,17 @@ impl SessionStore {
         new: NewSession,
         remote: Option<crate::remote::RemoteTarget>,
     ) -> Result<SessionLog, SessionError> {
+        self.create_subagent_with_remote(new, remote, None, false)
+    }
+
+    /// Create a session with optional remote target and subagent metadata recorded on its header.
+    pub fn create_subagent_with_remote(
+        &self,
+        new: NewSession,
+        remote: Option<crate::remote::RemoteTarget>,
+        subagent_persona: Option<String>,
+        read_only: bool,
+    ) -> Result<SessionLog, SessionError> {
         let NewSession {
             workspace,
             provider,
@@ -232,6 +257,8 @@ impl SessionStore {
             fork: None,
             aside: aside.map(str::to_string),
             remote: remote.map(Box::new),
+            subagent_persona,
+            read_only,
         })?;
         Ok(log)
     }
@@ -323,6 +350,8 @@ impl SessionStore {
             }),
             aside: None,
             remote: remote.clone(),
+            subagent_persona: None,
+            read_only: false,
         })?;
         for envelope in copied {
             log.append_at(envelope.ts.clone(), envelope.event.clone())?;
@@ -369,6 +398,17 @@ impl SessionStore {
             .to_path_buf();
         self.invalidate_cache(id);
         Ok(fs::remove_dir_all(directory)?)
+    }
+
+    /// Append a soft-archive toggle to a non-live session log and return its refreshed summary.
+    pub fn set_archived(&self, id: &str, archived: bool) -> Result<SessionSummary, SessionError> {
+        let mut log = self.open(id)?;
+        if is_archived(log.events()) != archived {
+            log.append(Event::SessionArchived { archived })?;
+        }
+        let summary = summarize(log.events());
+        self.invalidate_cache(id);
+        Ok(summary)
     }
 
     /// Whether the session's title, workspace, or anything the user or the
@@ -1318,6 +1358,59 @@ pub fn remote(events: &[Envelope]) -> Option<&crate::remote::RemoteTarget> {
     }
 }
 
+/// Optional specialized subagent persona recorded on creation.
+pub fn subagent_persona(events: &[Envelope]) -> Option<&str> {
+    match &events.first()?.event {
+        Event::SessionCreated { subagent_persona, .. } => subagent_persona.as_deref(),
+        _ => None,
+    }
+}
+
+/// True when the session was created in permanent read-only mode.
+pub fn is_read_only(events: &[Envelope]) -> bool {
+    matches!(
+        events.first().map(|e| &e.event),
+        Some(Event::SessionCreated { read_only: true, .. })
+    )
+}
+
+/// True when the latest `session/archived` event archived this session.
+pub fn is_archived(events: &[Envelope]) -> bool {
+    events
+        .iter()
+        .rev()
+        .find_map(|envelope| match envelope.event {
+            Event::SessionArchived { archived } => Some(archived),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+/// Compact one-line summary of the latest non-empty assistant text block (up to 220 chars).
+pub fn last_summary(events: &[Envelope]) -> Option<String> {
+    let raw = events.iter().rev().find_map(|envelope| match &envelope.event {
+        Event::AssistantMessage { content, .. } => {
+            let text: String = content
+                .iter()
+                .filter_map(|block| {
+                    (block.get("type").and_then(Value::as_str) == Some("text"))
+                        .then(|| block.get("text").and_then(Value::as_str))
+                        .flatten()
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            (!compact.is_empty()).then_some(compact)
+        }
+        _ => None,
+    })?;
+    let mut out: String = raw.chars().take(220).collect();
+    if raw.chars().count() > 220 {
+        out.push('…');
+    }
+    Some(out)
+}
+
 /// The briefing on the session a side conversation is beside that was logged last, if any.
 pub fn last_brief(events: &[Envelope]) -> Option<&str> {
     events.iter().rev().find_map(|envelope| match &envelope.event {
@@ -1899,6 +1992,10 @@ pub fn summarize(events: &[Envelope]) -> SessionSummary {
             remote: None,
             handoff_from: None,
             handoff_from_title: None,
+            archived: false,
+            subagent_persona: None,
+            read_only: false,
+            last_summary: None,
             mode: Mode::default(),
             created_at: String::new(),
             updated_at: String::new(),
@@ -1986,6 +2083,10 @@ pub fn summarize(events: &[Envelope]) -> SessionSummary {
         remote: remote(events).cloned(),
         handoff_from: handoff_origin.as_ref().map(|(s, _)| s.clone()),
         handoff_from_title: handoff_origin.map(|(_, t)| t),
+        archived: is_archived(events),
+        subagent_persona: subagent_persona(events).map(str::to_string),
+        read_only: is_read_only(events),
+        last_summary: last_summary(events),
         mode,
         created_at: first_ts.clone(),
         // A fork is new when it is made, though the last event copied into it is as old as it was.
@@ -3901,6 +4002,8 @@ Read a; it holds x."
                 fork: None,
                 aside: None,
                 remote: None,
+                subagent_persona: None,
+                read_only: false,
             },
         );
 
