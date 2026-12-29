@@ -33,7 +33,8 @@
 
 /* ---------- the home screen's backdrop ---------- */
 
-/* The whole of the home screen, behind its words: the sky, and at its foot the mountains. */
+/* The whole of the home screen, behind its words: the sky, and at its foot the mountains.
+   Only shown in the standalone Classic Talisman theme (`data-ui-style="talisman"`). */
 .scene {
   position: absolute;
   inset: 0;
@@ -41,6 +42,10 @@
   pointer-events: none;
   /* The sun is placed and sized by the sky it stands in. */
   container-type: size;
+}
+
+:root:not([data-ui-style="talisman"]) .scene {
+  display: none;
 }
 
 /* Far mountains in three washes of ink, with the golden core behind them: several drawings in one frame, one

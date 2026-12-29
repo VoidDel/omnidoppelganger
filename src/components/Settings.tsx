@@ -1026,18 +1026,18 @@ export function SettingsPage({
           )}
         </div>
       </aside>
+      {onClose && (
+        <button
+          type="button"
+          className="icon-button small settings-close-btn"
+          title={`${t("settings.closeAria")} (Esc)`}
+          aria-label={t("settings.closeAria")}
+          onClick={onClose}
+        >
+          <Icon name="x-lg" size={15} />
+        </button>
+      )}
       <div className={tab === "ledger" ? "settings-content no-scroll" : "settings-content"}>
-        {onClose && (
-          <button
-            type="button"
-            className="icon-button small settings-close-btn"
-            title={`${t("settings.closeAria")} (Esc)`}
-            aria-label={t("settings.closeAria")}
-            onClick={onClose}
-          >
-            <Icon name="x-lg" size={15} />
-          </button>
-        )}
       <div className="settings-inner">
         {tab !== "plugins" && tab !== "skills" && tab !== "mcp" && (
           <header className="settings-page-head">

@@ -30,6 +30,7 @@
 
 /* The settings: vertical side navigation on the left, and the active settings page scrolling on the right. */
 .settings.settings-shell {
+  position: relative;
   display: flex;
   flex-direction: row;
   overflow: hidden;
@@ -174,11 +175,10 @@
 }
 
 .settings-close-btn {
-  position: sticky;
+  position: absolute;
   top: 14px;
-  float: right;
-  margin: 14px 16px -34px 0;
-  z-index: 6;
+  right: 16px;
+  z-index: 8;
   background: var(--sheet);
   border: 1px solid var(--line);
 }
