@@ -478,3 +478,34 @@ it("keeps a failed delegation separate from the next agent and opens the right b
   fireEvent.click(screen.getByText("odg/test"));
   expect(props.onOpen).toHaveBeenCalledWith("worker");
 });
+
+it("collapses large made-files cards by default, defers image reads, and paginates expanded gallery items", () => {
+  const picture = vi.fn().mockResolvedValue({ media_type: "image/png", data: "AAAA" });
+  const files = Array.from({ length: 15 }, (_, i) => `/repo/icons/icon-${i + 1}.png`);
+  const row = makeRow({
+    items: [{ kind: "made", turn: 1, files }],
+  });
+  const { container } = renderTranscript({
+    rows: [row],
+    onOpenFile: vi.fn().mockResolvedValue("opened"),
+    onPicture: picture,
+  });
+
+  // Collapsed by default when > 3 files: zero image IPC reads until user expands.
+  const toggle = container.querySelector<HTMLButtonElement>(".made-toggle");
+  expect(toggle).toBeTruthy();
+  expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+  expect(container.querySelector(".made-gallery")).toBeNull();
+  expect(picture).not.toHaveBeenCalled();
+
+  // Expanding renders the compact gallery with first 12 items + "show remaining 3" button.
+  fireEvent.click(toggle!);
+  expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+  expect(container.querySelectorAll(".made-tile")).toHaveLength(12);
+  expect(picture).toHaveBeenCalledTimes(12);
+
+  const moreBtn = screen.getByRole("button", { name: "显示其余 3 个文件" });
+  fireEvent.click(moreBtn);
+  expect(container.querySelectorAll(".made-tile")).toHaveLength(15);
+  expect(picture).toHaveBeenCalledTimes(15);
+});

@@ -20,6 +20,7 @@ import {
   SignSheet,
   ToolCard,
   Written,
+  isPicturePath,
   presented,
   sealOf,
   useFresh,
@@ -176,21 +177,105 @@ function ItemView({ item, mode, family, frozen, onDecide, onAnswer, onForward }:
   }
 }
 
+const MADE_COLLAPSE_THRESHOLD = 3;
+const MADE_PAGE_SIZE = 12;
+
 function Made({ files, snapshots }: { files: string[]; snapshots?: Record<string, string> }) {
+  const collapsible = files.length > 1;
+  const [open, setOpen] = useState(() => files.length <= MADE_COLLAPSE_THRESHOLD);
+  const [showAll, setShowAll] = useState(false);
+
+  const visibleFiles = showAll || files.length <= MADE_PAGE_SIZE ? files : files.slice(0, MADE_PAGE_SIZE);
+  const remaining = files.length - visibleFiles.length;
+  const previewNames = useMemo(() => {
+    const names = files.slice(0, 3).map((p) => p.replace(/^.*[\\/]/, ""));
+    return files.length > 3 ? `${names.join("、")} 等` : names.join("、");
+  }, [files]);
+
+  const { plainFiles, imageFiles } = useMemo(() => {
+    const plain: string[] = [];
+    const images: string[] = [];
+    for (const path of visibleFiles) {
+      if (isPicturePath(path)) images.push(path);
+      else plain.push(path);
+    }
+    return { plainFiles: plain, imageFiles: images };
+  }, [visibleFiles]);
+
+  const useGallery = imageFiles.length > 1;
+
   return (
-    <div className="made">
-      <p className="made-head">这一轮在洞府里留下了 {files.length} 个文件</p>
-      {files.map((path) => {
-        const name = path.replace(/^.*[\\/]/, "");
-        return (
-          <div className="made-file" key={path}>
-            <span className="made-name mono" title={path}>
-              {name}
+    <div className={`made${open ? " open" : " collapsed"}`}>
+      {collapsible ? (
+        <button type="button" className="made-toggle" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+          <Icon name="chevron-right" size={13} className={open ? "made-caret open" : "made-caret"} />
+          <span className="made-summary">
+            这一轮在洞府里留下了 <strong>{files.length}</strong> 个文件
+          </span>
+          {!open && (
+            <span className="made-preview mono" title={previewNames}>
+              {previewNames}
             </span>
-            <Written path={path} name={name} snapshot={snapshots?.[path]} />
-          </div>
-        );
-      })}
+          )}
+          <span className="made-toggle-word">{open ? "收起" : "展开"}</span>
+        </button>
+      ) : (
+        <p className="made-head">这一轮在洞府里留下了 {files.length} 个文件</p>
+      )}
+      {open && (
+        <div className={`made-body${files.length > MADE_COLLAPSE_THRESHOLD ? " scrollable" : ""}`}>
+          {plainFiles.length > 0 && (
+            <div className="made-rows">
+              {plainFiles.map((path) => {
+                const name = path.replace(/^.*[\\/]/, "");
+                return (
+                  <div className="made-row" key={path}>
+                    <span className="made-name mono" title={path}>
+                      {name}
+                    </span>
+                    <Written path={path} name={name} snapshot={snapshots?.[path]} compact />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {imageFiles.length > 0 &&
+            (useGallery ? (
+              <div className="made-gallery">
+                {imageFiles.map((path) => {
+                  const name = path.replace(/^.*[\\/]/, "");
+                  return (
+                    <div className="made-tile" key={path}>
+                      <span className="made-name mono" title={path}>
+                        {name}
+                      </span>
+                      <Written path={path} name={name} snapshot={snapshots?.[path]} compact />
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              imageFiles.map((path) => {
+                const name = path.replace(/^.*[\\/]/, "");
+                return (
+                  <div className="made-file" key={path}>
+                    <span className="made-name mono" title={path}>
+                      {name}
+                    </span>
+                    <Written path={path} name={name} snapshot={snapshots?.[path]} />
+                  </div>
+                );
+              })
+            ))}
+          {remaining > 0 && (
+            <div className="made-more">
+              <button type="button" className="button text small" onClick={() => setShowAll(true)}>
+                显示其余 {remaining} 个文件
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

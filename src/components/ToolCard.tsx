@@ -34,11 +34,27 @@ export const FilesContext = createContext<Files | null>(null);
 /** Kinds of file shown as a picture under the act that wrote them. */
 const PICTURE_KINDS = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i;
 
+export function isPicturePath(path: string): boolean {
+  return PICTURE_KINDS.test(path);
+}
+
 /**
  * Under an act that wrote or delivered a file: the way to open it with the system's program for it and to its folder,
  * and for a picture, the picture itself (from the step's snapshot when available), which opens at full size when pressed.
  */
-export function Written({ path, name, snapshot, version }: { path: string; name: string; snapshot?: string; version?: number }) {
+export function Written({
+  path,
+  name,
+  snapshot,
+  version,
+  compact = false,
+}: {
+  path: string;
+  name: string;
+  snapshot?: string;
+  version?: number;
+  compact?: boolean;
+}) {
   const files = useContext(FilesContext);
   const resolvedVersion = version ?? files?.versionOf?.(path, snapshot);
   const picture = PICTURE_KINDS.test(path);
@@ -71,7 +87,7 @@ export function Written({ path, name, snapshot, version }: { path: string; name:
     );
   };
   return (
-    <div className="written">
+    <div className={compact ? "written compact" : "written"}>
       {image && (
         <button
           type="button"

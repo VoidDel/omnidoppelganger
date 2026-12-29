@@ -145,7 +145,24 @@
   border-left: 3px solid var(--jade);
 }
 .board-card.current {
+  border-color: var(--jade-line);
+  border-left: 3px solid var(--jade);
+  background: color-mix(in srgb, var(--jade-soft) 55%, var(--sheet));
+}
+.board-card.waiting.current {
+  border-color: var(--cinnabar-soft);
+  border-left-color: var(--cinnabar);
+  background: color-mix(in srgb, var(--cinnabar-tint) 35%, var(--sheet));
+}
+.studio .button.outline {
+  border-color: var(--line-strong);
+  background: var(--sheet);
+  color: var(--ink);
+}
+.studio .button.outline:hover:not(:disabled) {
   border-color: var(--jade);
+  background: var(--jade-soft);
+  color: var(--jade-tint-ink);
 }
 .board-card-head {
   display: flex;

@@ -201,7 +201,7 @@
    分身's own work is, each file by name with its ways to open. */
 .made {
   margin: var(--s-1) 0 var(--s-2);
-  padding: 8px 12px;
+  padding: 6px 10px;
   border: 1px solid var(--line);
   border-left: 3px solid var(--gold);
   border-radius: var(--r-paper);
@@ -217,10 +217,188 @@
   color: var(--ink-2);
 }
 
+.made-toggle {
+  width: 100%;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.made-toggle:hover {
+  color: var(--ink);
+}
+
+.made-caret {
+  flex: none;
+  color: var(--ink-2);
+  transition: transform var(--d-quick) var(--ease-out);
+}
+
+.made-caret.open {
+  transform: rotate(90deg);
+}
+
+.made-summary {
+  flex: none;
+}
+
+.made-summary strong {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.made-preview {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--t-tiny);
+  color: var(--ink-2);
+  opacity: 0.8;
+}
+
+.made-toggle-word {
+  flex: none;
+  margin-left: auto;
+  font-size: var(--t-tiny);
+  color: var(--jade);
+}
+
+.made-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.made-body.scrollable {
+  max-height: 360px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+}
+
+.made-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.made-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 2px 6px;
+  border-radius: var(--r-control);
+  min-width: 0;
+}
+
+.made-row:hover {
+  background: var(--wash);
+}
+
+.made-row .made-name {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.made-row .written.compact {
+  flex: none;
+  margin: 0;
+  flex-direction: row;
+  align-items: center;
+}
+
+.made-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
+  gap: 8px;
+}
+
+.made-tile {
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-paper);
+  background: var(--well);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.made-tile .made-name {
+  font-size: var(--t-tiny);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.made-tile .written.compact {
+  margin: 0;
+  width: 100%;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.made-tile .written-shot {
+  width: 100%;
+  height: 76px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-paper);
+  background: var(--sheet);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.made-tile .written-shot:hover {
+  border-color: var(--jade);
+}
+
+.made-tile .written-shot img {
+  max-width: 100%;
+  max-height: 66px;
+  border: 0;
+  background: transparent;
+  object-fit: contain;
+}
+
+.made-tile .written-acts {
+  justify-content: flex-start;
+  gap: 1px;
+}
+
+.made-tile .written-icon {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 4px;
+}
+
 .made-file {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  gap: 4px;
+}
+
+.made-file .written-shot img {
+  max-height: 180px;
 }
 
 .made-name {
@@ -230,6 +408,13 @@
 
 .made-file .written {
   margin: 0;
+}
+
+.made-more {
+  display: flex;
+  justify-content: center;
+  padding-top: 2px;
+  border-top: 1px dashed var(--line);
 }
 
 .did-body {
