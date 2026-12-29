@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useI18n } from "../i18n";
 import { api } from "../lib/api";
 import type { Status, WorkflowState } from "../lib/types";
+import { WorkflowGraph } from "./WorkflowGraph";
 
 export interface WorkflowTimelineProps {
   sessionId: string;
@@ -47,23 +48,14 @@ export function WorkflowTimeline({ sessionId, workflow, status, onOpenSession, o
         )}
       </div>
 
-      <ol className="workflow-steps">
-        {workflow.stages.map((stage, idx) => (
-          <li
-            key={stage.id}
-            className={[
-              "workflow-step",
-              stage.status,
-              idx === workflow.current_stage_index && active && "current",
-            ]
-              .filter(Boolean)
-              .join(" ")}
-          >
-            <span className="workflow-step-index">{idx + 1}</span>
-            <span className="workflow-step-title">{stage.title}</span>
-          </li>
-        ))}
-      </ol>
+      <WorkflowGraph
+        variant="live"
+        stages={workflow.stages}
+        currentIndex={workflow.current_stage_index}
+        active={active}
+        outcome={workflow.outcome}
+        onOpenSession={onOpenSession}
+      />
 
       {canGate && (
         <div className="workflow-gate">

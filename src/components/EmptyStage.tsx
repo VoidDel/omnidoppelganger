@@ -17,6 +17,7 @@ import { Icon } from "./Icon";
 import { Light } from "./Light";
 import type { SidebarTab } from "./Sidebar";
 import type { SettingsTab } from "./Settings";
+import type { CapabilitiesTab } from "./CapabilitiesHubPage";
 import { CHAT_ICON } from "./Sidebar";
 import { sameDiffView, sameFileView } from "../lib/refresh";
 
@@ -28,11 +29,16 @@ const SkillsPage = lazyWithRetry(() => import("./Skills").then((m) => ({ default
 const PluginsPage = lazyWithRetry(() => import("./Plugins").then((m) => ({ default: m.PluginsPage })));
 const SchedulesPage = lazyWithRetry(() => import("./Schedules").then((m) => ({ default: m.SchedulesPage })));
 const OverviewPage = lazyWithRetry(() => import("./OverviewPage").then((m) => ({ default: m.OverviewPage })));
+const CapabilitiesHubPage = lazyWithRetry(() =>
+  import("./CapabilitiesHubPage").then((m) => ({ default: m.CapabilitiesHubPage })),
+);
 
 export interface SecondaryPageStageProps {
   page: State["page"];
   settingsTab?: SettingsTab;
   onSettingsTabChange?: (tab: SettingsTab) => void;
+  capabilitiesTab?: CapabilitiesTab;
+  onCapabilitiesTabChange?: (tab: CapabilitiesTab) => void;
   settings: SettingsView | null;
   schedules: Schedule[];
   sessions: SessionItem[];
@@ -55,6 +61,8 @@ export function SecondaryPageStage({
   page,
   settingsTab,
   onSettingsTabChange,
+  capabilitiesTab,
+  onCapabilitiesTabChange,
   settings,
   schedules,
   sessions,
@@ -83,6 +91,24 @@ export function SecondaryPageStage({
             onLandSession={onLandSession}
             onNote={onNote ?? (() => undefined)}
             onError={onError}
+          />
+        </Suspense>
+      </Guard>
+    );
+  }
+  if (page === "capabilities") {
+    return (
+      <Guard name={t("cap.title")} className="fill" resetKey={page}>
+        <Suspense fallback={<div className="viewer-placeholder muted">…</div>}>
+          <CapabilitiesHubPage
+            initialTab={capabilitiesTab}
+            onTabChange={onCapabilitiesTabChange}
+            settings={settings}
+            activeSessionId={active?.id ?? null}
+            canInstallProject={isProjectSession && Boolean(active?.project_trusted)}
+            onUsePrompt={onUsePrompt}
+            onRefresh={refreshSettings}
+            onSaveMcp={(cfg) => api.saveMcpConfig(cfg).then((s) => (onSettingsLoaded(s), null), (e) => String(e))}
           />
         </Suspense>
       </Guard>

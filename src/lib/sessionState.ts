@@ -30,7 +30,7 @@ export interface State {
   status: Status;
   /** Messages sent during a turn that the agent has not picked up yet. */
   queued: QueuedMessage[];
-  page: "chat" | "overview" | "settings" | "schedules" | "mcp" | "skills" | "plugins";
+  page: "chat" | "overview" | "capabilities" | "settings" | "schedules" | "mcp" | "skills" | "plugins";
   settings: SettingsView | null;
   /** The 功课, read when the app starts and again whenever one comes due. */
   schedules: Schedule[];

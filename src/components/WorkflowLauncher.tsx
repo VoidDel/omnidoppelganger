@@ -4,6 +4,7 @@ import { useI18n } from "../i18n";
 import { api } from "../lib/api";
 import type { WorkflowDef } from "../lib/types";
 import { Icon } from "./Icon";
+import { WorkflowGraph } from "./WorkflowGraph";
 
 export interface WorkflowLauncherProps {
   sessionId: string;
@@ -75,7 +76,7 @@ export function WorkflowLauncher({ sessionId, onStarted, onClose, onError }: Wor
 
   return (
     <div className="modal-scrim" role="presentation" onClick={onClose}>
-      <dialog open className="handoff-modal" aria-label={t("workflow.title")} onClick={(e) => e.stopPropagation()}>
+      <dialog open className="handoff-modal workflow-modal" aria-label={t("workflow.title")} onClick={(e) => e.stopPropagation()}>
         <header className="handoff-head">
           <span className="seal" aria-hidden="true">
             {locale === "en" ? "WF" : "流"}
@@ -106,14 +107,7 @@ export function WorkflowLauncher({ sessionId, onStarted, onClose, onError }: Wor
             {current && (
               <>
                 <p className="muted">{current.description}</p>
-                <ol className="workflow-steps">
-                  {current.stages.map((s, idx) => (
-                    <li key={s.id} className="workflow-step pending">
-                      <span className="workflow-step-index">{idx + 1}</span>
-                      <span className="workflow-step-title">{s.title}</span>
-                    </li>
-                  ))}
-                </ol>
+                <WorkflowGraph variant="preview" stages={current.stages} useWorktree={current.use_worktree} />
                 {current.inputs.map((inp) => (
                   <label key={inp.key}>
                     <span>

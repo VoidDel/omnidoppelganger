@@ -567,3 +567,342 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+
+/* ---------- Visual Workflow Node Flowchart (P2) ---------- */
+
+.handoff-modal.workflow-modal {
+  width: min(780px, calc(100vw - 32px));
+}
+
+.wf-graph-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wf-canvas {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  padding: 14px 16px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background-color: var(--well);
+  background-image: radial-gradient(color-mix(in srgb, var(--line-strong) 45%, transparent) 1px, transparent 1px);
+  background-size: 14px 14px;
+}
+
+.wf-canvas.compact {
+  padding: 10px 12px;
+}
+
+.wf-stage-slot {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.wf-terminal {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--sheet);
+  color: var(--ink);
+  font-size: var(--t-micro);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.wf-terminal-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--jade);
+}
+
+.wf-terminal.end .wf-terminal-dot {
+  background: var(--line-strong);
+}
+
+.wf-terminal.end.completed {
+  border-color: var(--jade);
+  background: var(--jade-tint);
+  color: var(--jade-tint-ink);
+}
+
+.wf-terminal.end.completed .wf-terminal-dot {
+  background: var(--jade);
+}
+
+.wf-terminal.end.aborted {
+  border-color: var(--cinnabar);
+  background: var(--cinnabar-tint);
+  color: var(--cinnabar-ink);
+}
+
+.wf-terminal.end.aborted .wf-terminal-dot {
+  background: var(--cinnabar);
+}
+
+.wf-edge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  position: relative;
+  min-width: 28px;
+  padding: 0 2px;
+  color: var(--line-strong);
+}
+
+.wf-edge-line {
+  flex: 1 1 18px;
+  height: 1.5px;
+  background: currentColor;
+}
+
+.wf-edge-gate {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--sheet);
+  color: var(--ink-2);
+  font-size: var(--t-tiny);
+  white-space: nowrap;
+}
+
+.wf-edge-gate.human {
+  border-color: var(--talisman-line);
+  background: var(--talisman);
+  color: var(--amber-ink);
+  font-weight: 600;
+}
+
+.wf-edge.gated {
+  color: var(--gold);
+}
+
+.wf-edge-arrow {
+  flex: none;
+  margin-left: -1px;
+}
+
+.wf-node {
+  flex: none;
+  min-width: 136px;
+  max-width: 210px;
+  padding: 9px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  background: var(--sheet);
+  color: var(--ink);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  cursor: pointer;
+  transition: border-color var(--d-quick) ease, box-shadow var(--d-quick) ease, background var(--d-quick) ease;
+}
+
+.wf-node.live {
+  min-width: 118px;
+  padding: 7px 10px;
+  gap: 3px;
+}
+
+.wf-node:hover {
+  border-color: var(--jade);
+}
+
+.wf-node.selected {
+  border-color: var(--jade);
+  box-shadow: 0 0 0 2px var(--jade-tint);
+}
+
+.wf-node.current,
+.wf-node.running {
+  border-color: var(--jade);
+  background: color-mix(in srgb, var(--jade-soft) 70%, var(--sheet));
+}
+
+.wf-node.waiting_gate {
+  border-color: var(--cinnabar);
+  background: var(--cinnabar-tint);
+}
+
+.wf-node.passed {
+  border-color: var(--jade-line);
+  background: var(--jade-soft);
+}
+
+.wf-node.failed {
+  border-color: var(--cinnabar);
+  background: var(--cinnabar-tint);
+}
+
+.wf-node.skipped {
+  border-style: dashed;
+  opacity: 0.72;
+}
+
+.wf-node-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wf-node-num {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--well);
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+  font-size: var(--t-tiny);
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wf-node.passed .wf-node-num {
+  background: var(--jade);
+  border-color: var(--jade);
+  color: var(--jade-ink);
+}
+
+.wf-node.running .wf-node-num,
+.wf-node.current .wf-node-num {
+  background: var(--jade-tint);
+  border-color: var(--jade);
+  color: var(--jade-tint-ink);
+}
+
+.wf-node.waiting_gate .wf-node-num,
+.wf-node.failed .wf-node-num {
+  background: var(--cinnabar);
+  border-color: var(--cinnabar);
+  color: var(--cinnabar-on);
+}
+
+.wf-node-title {
+  font-size: var(--t-small);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wf-node-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.wf-node-status {
+  font-size: var(--t-tiny);
+  color: var(--ink-2);
+}
+
+.wf-mini-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--well);
+  color: var(--ink-2);
+  font-size: var(--t-tiny);
+  white-space: nowrap;
+}
+
+.wf-mini-chip.worktree {
+  border-color: var(--jade-line);
+  background: var(--jade-soft);
+  color: var(--jade-tint-ink);
+}
+
+.wf-mini-chip.human {
+  border-color: var(--talisman-line);
+  background: var(--talisman);
+  color: var(--amber-ink);
+}
+
+.wf-inspect-hint {
+  margin: 0;
+  font-size: var(--t-tiny);
+}
+
+.wf-inspector {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--sheet);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wf-inspector-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.wf-inspector-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.wf-prompt-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wf-prompt-label {
+  font-size: var(--t-tiny);
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+.wf-prompt-pre {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 140px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--well);
+  color: var(--ink);
+  font-size: var(--t-micro);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.wf-live-note {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.wf-live-note p {
+  margin: 0;
+  font-size: var(--t-small);
+  color: var(--ink);
+}
+
+.wf-live-note.error p {
+  color: var(--cinnabar-ink);
+}

@@ -170,6 +170,7 @@ export interface AppLeftSidebarProps {
   onAskReview: () => void;
   onHome: () => void;
   onOverview?: () => void;
+  onCapabilities?: () => void;
   onMcp: () => void;
   onSkills: () => void;
   onSchedules: () => void;
@@ -211,6 +212,7 @@ export function AppLeftSidebar(props: AppLeftSidebarProps) {
         gitCount={0}
         onHome={props.onHome}
         onOverview={props.onOverview}
+        onCapabilities={props.onCapabilities}
         onMcp={props.onMcp}
         onSkills={props.onSkills}
         onSchedules={props.onSchedules}

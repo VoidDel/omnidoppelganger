@@ -8,6 +8,7 @@ import type { PanelTab } from "./components/SidePanel";
 import type { StudioMode } from "./components/Studio";
 import type { SidebarTab } from "./components/Sidebar";
 import type { SettingsTab } from "./components/Settings";
+import type { CapabilitiesTab } from "./components/CapabilitiesHubPage";
 import { StatusBanners } from "./components/StatusBanners";
 import { WindowControls } from "./components/WindowControls";
 import { useCompactLayout, useGlobalShortcuts, usePanel, useSidebar, useTheme } from "./hooks/useGlobalShortcuts";
@@ -53,6 +54,7 @@ export default function App() {
   const [workflowOpen, setWorkflowOpen] = useState(false);
   const openWorkflowModal = useCallback(() => setWorkflowOpen(true), []);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("model");
+  const [capabilitiesTab, setCapabilitiesTab] = useState<CapabilitiesTab>("all");
   const locale = resolveLocale(state.settings?.settings.locale);
   useTheme(
     state.settings?.settings.theme,
@@ -336,10 +338,11 @@ export default function App() {
     dispatch({ type: "page", page: "schedules" });
   }, [dispatch, fail]);
   const toSettings = useCallback(() => (refreshSettings(), dispatch({ type: "page", page: "settings" })), [refreshSettings, dispatch]);
+  const toCapabilities = useCallback(() => (setCapabilitiesTab("all"), refreshSettings(), dispatch({ type: "page", page: "capabilities" })), [refreshSettings, dispatch]);
   const toMemory = useCallback(() => (setSettingsTab("memory"), refreshSettings(), dispatch({ type: "page", page: "settings" })), [refreshSettings, dispatch]);
-  const toPlugins = useCallback(() => (setSettingsTab("plugins"), refreshSettings(), dispatch({ type: "page", page: "settings" })), [refreshSettings, dispatch]);
-  const toMcp = useCallback(() => (setSettingsTab("mcp"), refreshSettings(), dispatch({ type: "page", page: "settings" })), [refreshSettings, dispatch]);
-  const toSkills = useCallback(() => (setSettingsTab("skills"), refreshSettings(), dispatch({ type: "page", page: "settings" })), [refreshSettings, dispatch]);
+  const toPlugins = useCallback(() => (setCapabilitiesTab("plugins"), refreshSettings(), dispatch({ type: "page", page: "capabilities" })), [refreshSettings, dispatch]);
+  const toMcp = useCallback(() => (setCapabilitiesTab("mcp"), refreshSettings(), dispatch({ type: "page", page: "capabilities" })), [refreshSettings, dispatch]);
+  const toSkills = useCallback(() => (setCapabilitiesTab("skills"), refreshSettings(), dispatch({ type: "page", page: "capabilities" })), [refreshSettings, dispatch]);
   const usePluginPrompt = useCallback(
     (prompt: string) => {
       if (active) {
@@ -482,6 +485,7 @@ export default function App() {
             onAskReview={() => (ctl.send(reviewTaskPrompt(locale)), wb.showWorkbench && wb.setInWorkbench(false))}
             onHome={ctl.goHome}
             onOverview={toOverview}
+            onCapabilities={toCapabilities}
             onMcp={toMcp}
             onSkills={toSkills}
             onSchedules={toSchedules}
@@ -510,6 +514,8 @@ export default function App() {
               page={state.page}
               settingsTab={settingsTab}
               onSettingsTabChange={setSettingsTab}
+              capabilitiesTab={capabilitiesTab}
+              onCapabilitiesTabChange={setCapabilitiesTab}
               settings={state.settings}
               schedules={state.schedules}
               sessions={state.sessions}

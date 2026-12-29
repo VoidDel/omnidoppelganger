@@ -23,7 +23,7 @@ export interface SidebarProps {
   /** Session currently being opened/reconnected (shows instant connecting animation in its row). */
   openingId?: string | null;
   /** What the main area shows: a conversation, or one of the pages reached from the foot of this list. */
-  page: "chat" | "overview" | "settings" | "schedules" | "mcp" | "skills" | "plugins";
+  page: "chat" | "overview" | "capabilities" | "settings" | "schedules" | "mcp" | "skills" | "plugins";
   /** Optional mode switcher when a project 洞府 is active (`分身 | 文件 | Git`). */
   tab?: SidebarTab;
   onTab?: (tab: SidebarTab) => void;
@@ -37,6 +37,8 @@ export interface SidebarProps {
   onHome: () => void;
   /** Open the full-width global Overview & inline approvals inbox. */
   onOverview?: () => void;
+  /** Open the unified Capabilities Hub (Plugins, Skills & MCP marketplace). */
+  onCapabilities?: () => void;
   onMcp: () => void;
   onSkills: () => void;
   onSchedules: () => void;
@@ -181,6 +183,7 @@ export function Sidebar({
   inert,
   onHome,
   onOverview,
+  onCapabilities,
   onMcp: _onMcp,
   onSkills: _onSkills,
   onSchedules,
@@ -784,6 +787,18 @@ export function Sidebar({
         </>
       )}
       <div className="sidebar-foot">
+        {onCapabilities && (
+          <button
+            type="button"
+            className="row-button"
+            aria-current={page === "capabilities" || page === "plugins" || page === "skills" || page === "mcp" ? "page" : undefined}
+            title={t("nav.capabilitiesTitle")}
+            onClick={onCapabilities}
+          >
+            <Icon name="box-seam" size={15} />
+            {t("nav.capabilities")}
+          </button>
+        )}
         <button type="button" className="row-button" aria-current={page === "schedules" ? "page" : undefined} title={t("nav.schedulesTitle")} onClick={onSchedules}>
           <Icon name="clock" size={15} />
           {t("nav.schedules")}

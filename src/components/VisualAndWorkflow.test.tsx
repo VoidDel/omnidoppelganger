@@ -183,4 +183,73 @@ describe("Declarative Multi-Stage Workflows (WS-5)", () => {
     await waitFor(() => expect(start).toHaveBeenCalledWith("s1", "bugfix-tdd", { symptom: "crash" }));
     expect(onStarted).toHaveBeenCalled();
   });
+
+  it("renders visual flowchart nodes in WorkflowLauncher and opens stage prompt inspector on click", async () => {
+    const defs: WorkflowDef[] = [
+      {
+        schema_version: 1,
+        id: "feature-dev",
+        name: "Feature Dev",
+        description: "Plan then build",
+        inputs: [],
+        use_worktree: true,
+        stages: [
+          {
+            id: "plan",
+            title: "Design Plan",
+            mode: "plan",
+            read_only: true,
+            fresh_session: false,
+            prompt: "Draft architecture plan carefully",
+            gate: "human_approval",
+          },
+          {
+            id: "impl",
+            title: "Implement",
+            mode: "edit",
+            read_only: false,
+            fresh_session: true,
+            prompt: "Write code and tests",
+            gate: "auto",
+          },
+        ],
+      },
+    ];
+    vi.spyOn(api, "listWorkflows").mockResolvedValue(defs);
+
+    const { container } = render(
+      <WorkflowLauncher sessionId="s1" onStarted={vi.fn()} onClose={vi.fn()} onError={vi.fn()} />,
+    );
+
+    const planNode = await screen.findByRole("button", { name: /Design Plan/ });
+    expect(container.querySelector(".wf-canvas")).toBeTruthy();
+    expect(container.textContent).toContain("独立工作树");
+    expect(container.textContent).toContain("人工放行");
+
+    fireEvent.click(planNode);
+    expect(container.querySelector(".wf-inspector")?.textContent).toContain("Draft architecture plan carefully");
+  });
+
+  it("renders live visual flowchart in WorkflowTimeline and opens stage sub-session from inspector", async () => {
+    const wf = {
+      workflow_id: "feature-dev",
+      name: "Feature Dev",
+      inputs: {},
+      current_stage_index: 1,
+      stages: [
+        { id: "plan", title: "Plan", status: "passed" as const, session_id: "sub-plan-1", summary: "Plan approved" },
+        { id: "impl", title: "Implement", status: "running" as const },
+      ],
+    };
+    const onOpenSession = vi.fn();
+
+    const { container } = render(
+      <WorkflowTimeline sessionId="s1" workflow={wf} status="running" onOpenSession={onOpenSession} onError={vi.fn()} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Plan/ }));
+    expect(container.querySelector(".wf-inspector")?.textContent).toContain("Plan approved");
+    fireEvent.click(screen.getByRole("button", { name: "查看阶段分身" }));
+    expect(onOpenSession).toHaveBeenCalledWith("sub-plan-1");
+  });
 });
