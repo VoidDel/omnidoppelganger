@@ -126,7 +126,7 @@ export function AcpSettingsSection({ onChanged, onError }: AcpSettingsSectionPro
     <section className="settings-section acp-section">
       <div className="section-head">
         <div>
-          <h3>{t("acp.heading")}</h3>
+          <h2>{t("acp.heading")}</h2>
           <p className="muted">{t("acp.lead")}</p>
         </div>
         <div className="studio-line">
@@ -201,7 +201,7 @@ export function AcpSettingsSection({ onChanged, onError }: AcpSettingsSectionPro
       <div className="acp-list">
         {localError && <p role="alert">{localError}</p>}
         {agents.map((item) => (
-          <div key={item.id} className="acp-card">
+          <div key={item.id} className={`acp-card${item.enabled ? " on" : ""}`}>
             <div className="acp-card-main">
               <div className="acp-card-title">
                 <strong>{item.name}</strong>
@@ -232,7 +232,7 @@ export function AcpSettingsSection({ onChanged, onError }: AcpSettingsSectionPro
                 {testingId === item.id ? t("acp.testing") : t("acp.testBtn")}
               </button>
               {!item.builtin && (
-                <button type="button" className="button small outline" onClick={() => void removeCustom(item.id)}>
+                <button type="button" className="button small outline danger-text" onClick={() => void removeCustom(item.id)}>
                   {t("acp.removeBtn")}
                 </button>
               )}

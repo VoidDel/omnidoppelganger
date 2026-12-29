@@ -716,6 +716,7 @@ export function FileTree({
                           type="button"
                           className="icon-button tiny danger"
                           title="删除"
+                          aria-label={`删除 ${entry.name}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             setCreating(null);
@@ -723,7 +724,7 @@ export function FileTree({
                             setDeleting(deleting?.path === entry.path ? null : entry);
                           }}
                         >
-                          ×
+                          <Icon name="x-lg" size={11} />
                         </button>
                       </span>
                     </div>

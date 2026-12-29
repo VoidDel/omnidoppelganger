@@ -875,7 +875,7 @@ export function Composer(props: ComposerProps) {
                     aria-label={`移除引用 ${quote.label}`}
                     onClick={() => setQuotes((prev) => prev.filter((item) => item.id !== quote.id))}
                   >
-                    ×
+                    <Icon name="x-lg" size={11} />
                   </button>
                 </span>
               ))}
@@ -889,7 +889,7 @@ export function Composer(props: ComposerProps) {
                     <img src={imageSource(image)} alt={`要附的第 ${index + 1} 张图`} />
                   </button>
                   <button type="button" aria-label={`去掉第 ${index + 1} 张图`} onClick={() => setImages(images.filter((_, at) => at !== index))}>
-                    ×
+                    <Icon name="x-lg" size={11} />
                   </button>
                 </span>
               ))}
@@ -921,7 +921,7 @@ export function Composer(props: ComposerProps) {
                         void api.removePastedFile(file.path);
                       }}
                     >
-                      ×
+                      <Icon name="x-lg" size={11} />
                     </button>
                   </span>
                 ) : (
@@ -951,7 +951,7 @@ export function Composer(props: ComposerProps) {
                       )}
                     </span>
                     <button type="button" aria-label={`去掉 ${file.name}`} onClick={() => setFiles(files.filter((had) => had.path !== file.path))}>
-                      ×
+                      <Icon name="x-lg" size={11} />
                     </button>
                   </span>
                 ),

@@ -177,7 +177,7 @@ export function WorkbenchTabsBar({
                   onCloseTab(tab.id);
                 }}
               >
-                ×
+                <Icon name="x-lg" size={11} />
               </button>
             </div>
           );

@@ -924,7 +924,7 @@ function BackgroundJobs() {
         在终端运行 <code>odg daemon run</code>，保持该进程运行即可完全退出桌面端。上方的托盘自启动不包含此服务。
         后台分身使用默认模型，权限最高为洞府内编辑，需请示的操作自动拒绝。执行期间请勿同时编辑同一会话。
       </p>
-      <textarea aria-label="后台任务" placeholder="交代后台任务…" value={task} disabled={busy} onChange={(e) => setTask(e.target.value)} />
+      <textarea className="input area" aria-label="后台任务" placeholder="交代后台任务…" value={task} disabled={busy} onChange={(e) => setTask(e.target.value)} />
       <div className="usage-actions">
         <label className="check"><input type="checkbox" checked={isolated} disabled={busy} onChange={(e) => setIsolated(e.target.checked)} />独立 Git 工作树</label>
         <button type="button" className="button primary small" disabled={!online || busy || !task.trim()} onClick={submit}>选择洞府并提交</button>

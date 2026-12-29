@@ -1297,8 +1297,10 @@
 
 .term-run-chevron {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: var(--ink-2);
-  font-size: 11px;
   transition: transform 0.14s ease;
 }
 

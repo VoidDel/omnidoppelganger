@@ -440,8 +440,8 @@ export function DiffViewer({
       {opError && (
         <div className="diff-op-error" role="alert">
           <span>{opError}</span>
-          <button type="button" className="button tiny outline" onClick={() => setOpError(null)}>
-            ×
+          <button type="button" className="icon-button tiny" aria-label="关闭" onClick={() => setOpError(null)}>
+            <Icon name="x-lg" size={11} />
           </button>
         </div>
       )}

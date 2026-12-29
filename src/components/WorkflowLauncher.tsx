@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useI18n } from "../i18n";
 import { api } from "../lib/api";
 import type { WorkflowDef } from "../lib/types";
+import { Icon } from "./Icon";
 
 export interface WorkflowLauncherProps {
   sessionId: string;
@@ -12,7 +13,7 @@ export interface WorkflowLauncherProps {
 }
 
 export function WorkflowLauncher({ sessionId, onStarted, onClose, onError }: WorkflowLauncherProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [defs, setDefs] = useState<WorkflowDef[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
   const [inputs, setInputs] = useState<Record<string, string>>({});
@@ -76,13 +77,17 @@ export function WorkflowLauncher({ sessionId, onStarted, onClose, onError }: Wor
     <div className="modal-scrim" role="presentation" onClick={onClose}>
       <dialog open className="handoff-modal" aria-label={t("workflow.title")} onClick={(e) => e.stopPropagation()}>
         <header className="handoff-head">
+          <span className="seal" aria-hidden="true">
+            {locale === "en" ? "WF" : "流"}
+          </span>
           <h2>{t("workflow.title")}</h2>
           <button type="button" className="icon-button small" aria-label={t("workflow.cancelBtn")} onClick={onClose}>
-            ×
+            <Icon name="x-lg" size={13} />
           </button>
         </header>
 
-        {defs.length === 0 ? (
+        <div className="handoff-body">
+          {defs.length === 0 ? (
           <p className="muted">{t("workflow.empty")}</p>
         ) : (
           <form className="handoff-form" onSubmit={handleSubmit}>
@@ -135,6 +140,7 @@ export function WorkflowLauncher({ sessionId, onStarted, onClose, onError }: Wor
             </footer>
           </form>
         )}
+        </div>
       </dialog>
     </div>
   );

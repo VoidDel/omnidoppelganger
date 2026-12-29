@@ -146,7 +146,7 @@ export function ChannelsSettingsSection() {
     <section className="settings-section acp-section">
       <div className="section-head">
         <div>
-          <h3>{t("channels.heading")}</h3>
+          <h2>{t("channels.heading")}</h2>
           <p className="muted">{t("channels.lead")}</p>
         </div>
         <button type="button" className="button small primary" onClick={() => setAdding((v) => !v)}>
@@ -240,7 +240,7 @@ export function ChannelsSettingsSection() {
       ) : (
         <div className="acp-list">
           {channels.map((item) => (
-            <div key={item.id} className="acp-card">
+            <div key={item.id} className={`acp-card${item.enabled ? " on" : ""}`}>
               <div className="acp-card-main">
                 <div className="acp-card-title">
                   <strong>{item.name}</strong>
@@ -285,7 +285,7 @@ export function ChannelsSettingsSection() {
                 >
                   {testingId === item.id ? t("channels.testing") : t("channels.testBtn")}
                 </button>
-                <button type="button" className="button small outline" onClick={() => void removeChannel(item.id)}>
+                <button type="button" className="button small outline danger-text" onClick={() => void removeChannel(item.id)}>
                   {t("channels.removeBtn")}
                 </button>
               </div>

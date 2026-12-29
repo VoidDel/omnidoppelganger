@@ -6,6 +6,7 @@ import { canAddExtraPane, type ExtraStudioPane, loadExtraPanes, saveExtraPanes }
 import type { Envelope, JobSnapshot, SessionItem, Status } from "../lib/types";
 import type { QuotePayload } from "./Composer";
 import { lazyWithRetry } from "./Guard";
+import { Icon } from "./Icon";
 import { PreviewPane, previewUrl, readLayout, saveLayout } from "./PreviewPane";
 import { SessionBoard } from "./SessionBoard";
 import { Transcript } from "./Transcript";
@@ -295,7 +296,7 @@ export function Studio({ active, sessions, requestedMode, onOpen, onLand, onErro
               ])
             }
           >
-            +
+            <Icon name="plus-lg" size={13} />
           </button>
         )}
       </div>
@@ -368,11 +369,11 @@ export function Studio({ active, sessions, requestedMode, onOpen, onLand, onErro
                   </select>
                   <button
                     type="button"
-                    className="button tiny outline"
+                    className="icon-button tiny"
                     aria-label={t("studio.removePane")}
                     onClick={() => updateExtraPanes((prev) => prev.filter((p) => p.id !== pane.id))}
                   >
-                    ×
+                    <Icon name="x-lg" size={11} />
                   </button>
                 </div>
                 {pane.mode === "board" ? (

@@ -3,6 +3,7 @@ import { api } from "../lib/api";
 import { fileSize, type ToolItem } from "../lib/fold";
 import type { JobSnapshot } from "../lib/types";
 import type { QuotePayload } from "./Composer";
+import { Icon } from "./Icon";
 
 export interface AgentJobsPaneProps {
   sessionId: string;
@@ -283,7 +284,7 @@ function SessionJobs({ sessionId, runs, onSendToChat, onError }: AgentJobsPanePr
               <details className="term-run" key={run.id}>
                 <summary className="term-run-head" title={cmdLine}>
                   <span className="term-run-chevron" aria-hidden="true">
-                    ▸
+                    <Icon name="chevron-right" size={12} />
                   </span>
                   <span className="prompt">$</span>
                   <span className="term-run-cmd">{cmdLine}</span>

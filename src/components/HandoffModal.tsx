@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useI18n } from "../i18n";
 import { api } from "../lib/api";
 import type { HandoffOptions, Provider, SessionItem, SessionView } from "../lib/types";
+import { Icon } from "./Icon";
 
 export interface HandoffModalProps {
   session: SessionItem;
@@ -13,7 +14,7 @@ export interface HandoffModalProps {
 }
 
 export function HandoffModal({ session, providers, onHandedOff, onClose, onError }: HandoffModalProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [provider, setProvider] = useState(session.provider);
   const [model, setModel] = useState(session.model);
   const [role, setRole] = useState("@reviewer");
@@ -81,13 +82,17 @@ export function HandoffModal({ session, providers, onHandedOff, onClose, onError
     <div className="modal-scrim" role="presentation" onClick={onClose}>
       <dialog open className="handoff-modal" aria-label={t("handoff.title")} onClick={(e) => e.stopPropagation()}>
         <header className="handoff-head">
+          <span className="seal" aria-hidden="true">
+            {locale === "en" ? "HO" : "交"}
+          </span>
           <h2>{t("handoff.title")}</h2>
           <button type="button" className="icon-button small" aria-label={t("handoff.cancelBtn")} onClick={onClose}>
-            ×
+            <Icon name="x-lg" size={13} />
           </button>
         </header>
 
-        <div className="handoff-presets">
+        <div className="handoff-body">
+          <div className="handoff-presets">
           <button type="button" className="button small outline" onClick={() => applyPreset("review")}>
             {t("handoff.presetReview")}
           </button>
@@ -162,6 +167,7 @@ export function HandoffModal({ session, providers, onHandedOff, onClose, onError
             </button>
           </footer>
         </form>
+        </div>
       </dialog>
     </div>
   );

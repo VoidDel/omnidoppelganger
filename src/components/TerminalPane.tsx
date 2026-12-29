@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import type { PtyInfo, PtyOutputPayload } from "../lib/types";
 import type { QuotePayload } from "./Composer";
+import { Icon } from "./Icon";
 
 export interface TerminalPaneProps {
   sessionId: string;
@@ -542,7 +543,7 @@ export default function TerminalPane({ sessionId, onSendToChat, onError }: Termi
                     closePty(p.id);
                   }}
                 >
-                  ×
+                  <Icon name="x-lg" size={11} />
                 </button>
               </div>
             );
@@ -552,9 +553,10 @@ export default function TerminalPane({ sessionId, onSendToChat, onError }: Termi
             className="icon-button small"
             disabled={spawning}
             title="新建交互式终端"
+            aria-label="新建交互式终端"
             onClick={() => void createPty()}
           >
-            +
+            <Icon name="plus-lg" size={13} />
           </button>
         </div>
 

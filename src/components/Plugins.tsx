@@ -423,7 +423,7 @@ function PluginCard({ plugin, held, copy, enMode, onToggle, onSaveEnv, onRemove,
                 />
                 <button
                   type="button"
-                  className="button text small"
+                  className="icon-button small"
                   title={row.defaultValue !== undefined ? copy.envClearRow(row.key) : copy.envRemoveRow(row.key)}
                   aria-label={row.defaultValue !== undefined ? copy.envClearRow(row.key) : copy.envRemoveRow(row.key)}
                   onClick={() =>
@@ -434,7 +434,7 @@ function PluginCard({ plugin, held, copy, enMode, onToggle, onSaveEnv, onRemove,
                     )
                   }
                 >
-                  ×
+                  <Icon name="x-lg" size={12} />
                 </button>
               </div>
             ))}

@@ -536,8 +536,9 @@
 
 .seg-switch {
   display: inline-flex;
+  gap: 2px;
   padding: 2px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line);
   border-radius: var(--r-control);
   background: var(--control);
 }
@@ -551,10 +552,15 @@
   font-size: var(--t-micro);
 }
 
+.seg-switch button:hover {
+  color: var(--ink);
+}
+
 .seg-switch button.on {
-  background: var(--jade);
-  color: var(--jade-ink);
+  background: var(--sheet);
+  color: var(--jade-tint-ink);
   font-weight: 600;
+  box-shadow: 0 0 0 1px var(--line-strong);
 }
 
 .viewer-find {
