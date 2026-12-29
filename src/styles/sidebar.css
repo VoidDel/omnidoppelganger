@@ -615,10 +615,21 @@
 }
 
 /* At work: 运 in jade, light going round its edge. */
-.row-seal.busy {
+.row-seal.busy,
+.row-seal.opening {
   isolation: isolate;
   border: 1px solid transparent;
   color: var(--jade);
+}
+
+.row-button.session.opening {
+  border-color: var(--jade-line);
+  background: color-mix(in srgb, var(--jade-soft) 60%, var(--sheet));
+}
+
+.row-when.connecting {
+  color: var(--jade);
+  font-weight: 500;
 }
 
 /* The step of a plan in hand while the 分身 is not at work: the same seal, unlit. */

@@ -1,4 +1,11 @@
-import type { Envelope, Image, QueuedMessage, Schedule, SessionItem, SessionView, SettingsView, Status, UiEvent } from "./types";
+import type { Envelope, Image, QueuedMessage, RemoteTarget, Schedule, SessionItem, SessionView, SettingsView, Status, UiEvent } from "./types";
+
+export interface OpeningMeta {
+  title?: string;
+  workspace: string;
+  branch?: string | null;
+  remote?: RemoteTarget | null;
+}
 
 export interface BufferedEnvelope {
   sessionId: string;
@@ -12,6 +19,8 @@ export interface State {
   navSeq: number;
   /** The session being opened: its log events are kept until its snapshot arrives. */
   openingId: string | null;
+  /** Optional metadata for an in-flight create/open before a session id exists (e.g. creating a remote session). */
+  openingMeta?: OpeningMeta | null;
   buffer: BufferedEnvelope[];
   /** The last status the session being opened reported while it was being opened: newer than the view that comes back. */
   bufferedStatus: { sessionId: string; status: Status } | null;
@@ -32,7 +41,8 @@ export interface State {
 
 export type Action =
   | { type: "sessions"; sessions: SessionItem[] }
-  | { type: "opening"; id: string | null; navSeq: number }
+  | { type: "opening"; id: string | null; navSeq: number; meta?: OpeningMeta | null }
+  | { type: "open_failed"; navSeq: number }
   | { type: "opened"; view: SessionView; navSeq: number }
   | { type: "session"; item: SessionItem }
   | { type: "deleted"; id: string; navSeq?: number }
@@ -51,6 +61,7 @@ export const initial: State = {
   activeId: null,
   navSeq: 0,
   openingId: null,
+  openingMeta: null,
   bufferedStatus: null,
   liveStatuses: {},
   buffer: [],
@@ -123,8 +134,21 @@ export function reduce(state: State, action: Action): State {
         ...state,
         navSeq: action.navSeq,
         openingId: action.id,
+        openingMeta: action.meta ?? null,
+        page: action.id || action.meta ? "chat" : state.page,
         buffer: action.id ? state.buffer.filter((b) => b.sessionId === action.id) : [],
         bufferedStatus: action.id && state.bufferedStatus?.sessionId === action.id ? state.bufferedStatus : null,
+      };
+    }
+    case "open_failed": {
+      if (action.navSeq < state.navSeq) return state;
+      return {
+        ...state,
+        navSeq: action.navSeq,
+        openingId: null,
+        openingMeta: null,
+        buffer: [],
+        bufferedStatus: null,
       };
     }
     case "opened": {
@@ -149,6 +173,7 @@ export function reduce(state: State, action: Action): State {
         navSeq: action.navSeq,
         activeId: item.id,
         openingId: null,
+        openingMeta: null,
         buffer: [],
         bufferedStatus: null,
         events,
@@ -166,6 +191,7 @@ export function reduce(state: State, action: Action): State {
         navSeq: action.navSeq,
         activeId: null,
         openingId: null,
+        openingMeta: null,
         buffer: [],
         bufferedStatus: null,
         events: [],

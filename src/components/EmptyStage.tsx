@@ -1,9 +1,10 @@
-import { Suspense } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { formatMessage, getCurrentLocale, type Locale, useI18n } from "../i18n";
 import { api } from "../lib/api";
 import { modeHintFor, modeOf } from "../lib/modes";
 import { cliOf } from "../lib/providers";
-import type { State } from "../lib/sessionState";
+import { remoteBadgeLabel } from "../lib/remote";
+import type { OpeningMeta, State } from "../lib/sessionState";
 import type { Provider, Schedule, SessionItem, SettingsView } from "../lib/types";
 import { Logo, Mountains } from "./Backdrop";
 import { Combo } from "./Combo";
@@ -12,6 +13,8 @@ import { Desk } from "./Desk";
 import { FormDialog } from "./FormDialog";
 import { Guard, lazyWithRetry } from "./Guard";
 import { Info } from "./Hint";
+import { Icon } from "./Icon";
+import { Light } from "./Light";
 import type { SidebarTab } from "./Sidebar";
 import type { SettingsTab } from "./Settings";
 import { CHAT_ICON } from "./Sidebar";
@@ -220,6 +223,76 @@ export function HomeEmptyStage({
           )}
         </div>
         <Desk sessions={sessions} schedules={schedules} onOpen={onOpenSession} onSchedules={onOpenSchedules} />
+      </div>
+    </>
+  );
+}
+
+export interface OpeningSessionStageProps {
+  target: OpeningMeta;
+  onCancel: () => void;
+}
+
+/** Immediate connecting/loading stage shown while reconnecting to a remote session or opening a slow session. */
+export function OpeningSessionStage({ target, onCancel }: OpeningSessionStageProps) {
+  const { t } = useI18n();
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    setElapsed(0);
+    const timer = window.setInterval(() => setElapsed((sec) => sec + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [target.workspace, target.title, target.remote]);
+
+  const isRemote = !!target.remote;
+  const remoteLabel = target.remote ? remoteBadgeLabel(target.remote) : "";
+  const heading = target.title?.trim() || (isRemote ? t("opening.remoteTitle") : t("opening.localTitle"));
+
+  return (
+    <>
+      <Mountains />
+      <div className="opening-stage" role="status" aria-live="polite" aria-busy="true">
+        <div className="opening-card">
+          <div className={`opening-seal ${isRemote ? "remote" : ""}`} aria-hidden="true">
+            <span className="opening-ripple" />
+            <span className="opening-ripple delay" />
+            <span className="opening-core">
+              <Light />
+              {isRemote ? <Icon name="plug" size={20} /> : <Logo size={26} />}
+            </span>
+          </div>
+          <div className="opening-heading">
+            <h2>{heading}</h2>
+            {isRemote && (
+              <span className="header-remote-pill">
+                <Icon name="plug" size={11} />
+                <span className="header-remote-pill-text">{remoteLabel}</span>
+              </span>
+            )}
+          </div>
+          <div className="opening-meta mono">
+            <span className="opening-path" title={target.workspace}>
+              {target.workspace}
+            </span>
+            {target.branch && (
+              <span className="opening-branch">
+                <Icon name="diagram-2" size={12} />
+                {target.branch}
+              </span>
+            )}
+          </div>
+          <p className="opening-hint">
+            {isRemote ? t("opening.remoteHint", { target: remoteLabel }) : t("opening.localHint")}
+            {elapsed >= 2 && <span className="opening-elapsed"> · {t("opening.elapsed", { seconds: elapsed })}</span>}
+          </p>
+          <div className="opening-progress" aria-hidden="true">
+            <span className="opening-progress-bar" />
+          </div>
+          <div className="opening-acts">
+            <button type="button" className="button outline small" onClick={onCancel}>
+              {t("opening.cancel")}
+            </button>
+          </div>
+        </div>
       </div>
     </>
   );

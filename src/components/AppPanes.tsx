@@ -142,6 +142,7 @@ export interface AppLeftSidebarProps {
   sessions: SessionItem[];
   active: SessionItem | undefined;
   activeId: string | null;
+  openingId?: string | null;
   isProjectSession: boolean;
   canAside: boolean;
   page: State["page"];
@@ -200,6 +201,7 @@ export function AppLeftSidebar(props: AppLeftSidebarProps) {
         inert={props.inert}
         sessions={props.sessions}
         activeId={props.activeId}
+        openingId={props.openingId}
         page={props.page}
         tab="sessions"
         onTab={props.onTab}

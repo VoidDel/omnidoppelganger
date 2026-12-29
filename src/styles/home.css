@@ -776,12 +776,182 @@
   }
 }
 
+/* Opening / reconnecting to a remote or slow session: immediate visual feedback on the main stage. */
+.opening-stage {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--s-5);
+}
+
+.opening-card {
+  width: min(440px, 100%);
+  padding: 28px 26px 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-paper);
+  background: color-mix(in srgb, var(--sheet) 92%, transparent);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--ink) 8%, transparent);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  animation: unfold var(--d-move) var(--ease-out);
+}
+
+.opening-seal {
+  position: relative;
+  width: 60px;
+  height: 60px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 4px;
+}
+
+.opening-core {
+  position: relative;
+  isolation: isolate;
+  --seal-ground: var(--sheet);
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  border: 1px solid var(--jade-line);
+  background: var(--sheet);
+  color: var(--jade);
+  display: grid;
+  place-items: center;
+}
+
+.opening-ripple {
+  position: absolute;
+  inset: 4px;
+  border-radius: 16px;
+  border: 1.5px solid var(--jade);
+  opacity: 0;
+  animation: opening-ripple 2.1s var(--ease-out) infinite;
+}
+
+.opening-ripple.delay {
+  animation-delay: 1.05s;
+}
+
+@keyframes opening-ripple {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+.opening-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.opening-heading h2 {
+  margin: 0;
+  font-family: var(--brush);
+  font-size: var(--t-lead);
+  font-weight: 700;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.opening-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  font-size: var(--t-micro);
+  color: var(--ink-2);
+}
+
+.opening-path {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.opening-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-2);
+}
+
+.opening-hint {
+  margin: 0;
+  font-size: var(--t-small);
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.opening-elapsed {
+  font-variant-numeric: tabular-nums;
+  color: var(--jade);
+}
+
+.opening-progress {
+  position: relative;
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+  margin-top: 2px;
+}
+
+.opening-progress-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 42%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, transparent, var(--jade), transparent);
+  animation: opening-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes opening-shimmer {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(340%);
+  }
+}
+
+.opening-acts {
+  display: flex;
+  justify-content: center;
+  margin-top: 4px;
+}
+
 /* Still, for one who has asked for stillness (the rule at the end of the file stops the moving): no points of
    light or strokes across the sky, which are nothing when they do not move. */
 @media (prefers-reduced-motion: reduce) {
   .mote-rise,
-  .streak {
+  .streak,
+  .opening-ripple {
     display: none;
+  }
+
+  .opening-progress-bar {
+    animation: none;
+    width: 100%;
+    opacity: 0.45;
   }
 
   /* The stars stand, half lit. */

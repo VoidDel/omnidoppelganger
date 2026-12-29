@@ -270,11 +270,20 @@ export function useSessionController() {
   );
 
   const goHome = useCallback(() => dispatch({ type: "home", navSeq: nextNavSeq() }), [nextNavSeq]);
+  const cancelOpening = useCallback(() => {
+    dispatch({ type: "open_failed", navSeq: nextNavSeq() });
+  }, [nextNavSeq]);
   const open = useCallback(
     (id: string) => {
       const navSeq = nextNavSeq();
       dispatch({ type: "opening", id, navSeq });
-      api.openSession(id).then((view) => dispatch({ type: "opened", view, navSeq }), fail);
+      api.openSession(id).then(
+        (view) => dispatch({ type: "opened", view, navSeq }),
+        (error) => {
+          dispatch({ type: "open_failed", navSeq });
+          fail(error);
+        },
+      );
     },
     [nextNavSeq, fail],
   );
@@ -374,8 +383,19 @@ export function useSessionController() {
   const createIn = useCallback(
     (workspace: string, isolated?: boolean, remote?: RemoteTarget | null) => {
       const navSeq = nextNavSeq();
-      dispatch({ type: "opening", id: null, navSeq });
-      api.createSession(workspace, isolated, remote).then((view) => dispatch({ type: "opened", view, navSeq }), fail);
+      dispatch({
+        type: "opening",
+        id: null,
+        navSeq,
+        meta: remote ? { workspace, remote } : null,
+      });
+      api.createSession(workspace, isolated, remote).then(
+        (view) => dispatch({ type: "opened", view, navSeq }),
+        (error) => {
+          dispatch({ type: "open_failed", navSeq });
+          fail(error);
+        },
+      );
     },
     [nextNavSeq, fail],
   );
@@ -543,6 +563,7 @@ export function useSessionController() {
     dispatchDeleted,
     cleanScheduledSessions,
     goHome,
+    cancelOpening,
     open,
     forkFrom,
     forkSessionById,

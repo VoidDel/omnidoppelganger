@@ -1036,4 +1036,12 @@ export const en: Messages = {
   "subagent.readonlyBadge": "read-only",
   "board.showSubagents": "Subagents ({count})",
   "board.subagentSummary": "{count} subagents",
+  "nav.connectingRow": "Connecting…",
+  "nav.openingRow": "Opening…",
+  "opening.remoteTitle": "Connecting to remote session",
+  "opening.localTitle": "Opening session",
+  "opening.remoteHint": "Establishing {target} connection and syncing session state…",
+  "opening.localHint": "Loading session log and context…",
+  "opening.elapsed": "{seconds}s elapsed",
+  "opening.cancel": "Cancel",
 };

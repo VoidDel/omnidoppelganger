@@ -1035,6 +1035,14 @@ export const zhCN = {
   "subagent.readonlyBadge": "只读",
   "board.showSubagents": "含子分身（{count}）",
   "board.subagentSummary": "{count} 个子分身",
+  "nav.connectingRow": "连接远端中…",
+  "nav.openingRow": "载入中…",
+  "opening.remoteTitle": "正在连接远端分身",
+  "opening.localTitle": "正在唤起分身",
+  "opening.remoteHint": "正在通过 {target} 建立连接并同步分身记录，首次重连可能需要数秒…",
+  "opening.localHint": "正在读取分身对话与上下文…",
+  "opening.elapsed": "已等待 {seconds} 秒",
+  "opening.cancel": "取消等待",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

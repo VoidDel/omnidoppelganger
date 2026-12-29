@@ -157,6 +157,28 @@ describe("sessionState reducer (P1-12)", () => {
     expect("abandoned_brief" in (s2.sessions.find((s) => s.id === "fork-1") ?? {})).toBe(false);
   });
 
+  it("open_failed clears matching openingId/openingMeta and ignores stale failures", () => {
+    let state: State = {
+      ...initial,
+      page: "settings",
+      sessions: [makeItem("R1"), makeItem("R2")],
+    };
+    state = reduce(state, { type: "opening", id: "R1", navSeq: 1 });
+    expect(state.openingId).toBe("R1");
+    expect(state.page).toBe("chat");
+
+    // User switches click to R2 while R1 is still connecting.
+    state = reduce(state, { type: "opening", id: "R2", navSeq: 2 });
+    // Stale R1 failure must NOT clear R2's connecting state.
+    state = reduce(state, { type: "open_failed", navSeq: 1 });
+    expect(state.openingId).toBe("R2");
+
+    // Current R2 failure (or user cancel) clears openingId cleanly.
+    state = reduce(state, { type: "open_failed", navSeq: 2 });
+    expect(state.openingId).toBeNull();
+    expect(state.openingMeta).toBeNull();
+  });
+
   it("home invalidates in-flight open, create, and fork responses", () => {
     let state: State = {
       ...initial,

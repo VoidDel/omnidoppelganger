@@ -602,4 +602,8 @@ export const zhPlain: Messages = {
   "subagent.landFailedBatch": "已合并 {landed} 个；「{name}」（{branch}）合并失败并已中止：{error}",
   "board.showSubagents": "含子任务（{count}）",
   "board.subagentSummary": "{count} 个子任务",
+  "opening.remoteTitle": "正在连接远程会话",
+  "opening.localTitle": "正在打开会话",
+  "opening.remoteHint": "正在通过 {target} 建立连接并同步会话记录，首次重连可能需要数秒…",
+  "opening.localHint": "正在读取会话记录与上下文…",
 };

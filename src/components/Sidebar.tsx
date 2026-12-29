@@ -20,6 +20,8 @@ export const fitSidebar = (width: number) => Math.round(Math.min(Math.max(width,
 export interface SidebarProps {
   sessions: SessionItem[];
   activeId: string | null;
+  /** Session currently being opened/reconnected (shows instant connecting animation in its row). */
+  openingId?: string | null;
   /** What the main area shows: a conversation, or one of the pages reached from the foot of this list. */
   page: "chat" | "settings" | "schedules" | "mcp" | "skills" | "plugins";
   /** Optional mode switcher when a project 洞府 is active (`分身 | 文件 | Git`). */
@@ -118,6 +120,7 @@ export const CHAT_ICON = <Icon name="chat-left-text" size={15} />;
 export function Sidebar({
   sessions,
   activeId,
+  openingId = null,
   page,
   tab = "sessions",
   onTab,
@@ -430,7 +433,14 @@ export function Sidebar({
                 entries.map(({ session, depth }) => {
                   const child = depth > 0;
                   const depthClass = depth >= 2 ? "depth-2" : depth === 1 ? "depth-1" : "";
-                  const state = session.status === "waiting_approval" ? "await" : session.status === "running" ? "busy" : "";
+                  const isOpening = session.id === openingId;
+                  const state = isOpening
+                    ? "opening"
+                    : session.status === "waiting_approval"
+                      ? "await"
+                      : session.status === "running"
+                        ? "busy"
+                        : "";
                   const subStats = !child ? tree.statsOf(session.id) : null;
                   const subExpanded = !child && isSubtreeOpen(session.id);
                   const visibleChildCount = !child ? visibleDescendants(session.id).length : 0;
@@ -463,7 +473,8 @@ export function Sidebar({
                       <button
                         type="button"
                         className={`row-button session ${child ? `child ${depthClass}` : ""} ${state}`}
-                        aria-current={page === "chat" && session.id === activeId ? "true" : undefined}
+                        aria-current={page === "chat" && (session.id === activeId || isOpening) ? "true" : undefined}
+                        aria-busy={isOpening || undefined}
                         onClick={() => onOpen(session.id)}
                         onContextMenu={
                           hasMenu
@@ -474,18 +485,48 @@ export function Sidebar({
                             : undefined
                         }
                       >
-                        {/* How it stands, as a seal: 候 in cinnabar while it waits for 本尊, 运 in jade while it works, a plain ring at rest. */}
-                        <span className={`row-seal ${state}`} title={state === "await" ? "候旨：在等本尊定夺" : state === "busy" ? "运功中" : undefined} aria-hidden={state ? undefined : "true"}>
-                          {state === "busy" && <Light />}
-                          {state === "await" ? "候" : state === "busy" ? "运" : ""}
+                        {/* How it stands, as a seal: 候 in cinnabar while it waits for 本尊, 运 in jade while it works, 连 while connecting, a plain ring at rest. */}
+                        <span
+                          className={`row-seal ${state}`}
+                          title={
+                            state === "opening"
+                              ? session.remote
+                                ? t("nav.connectingRow")
+                                : t("nav.openingRow")
+                              : state === "await"
+                                ? "候旨：在等本尊定夺"
+                                : state === "busy"
+                                  ? "运功中"
+                                  : undefined
+                          }
+                          aria-hidden={state ? undefined : "true"}
+                        >
+                          {(state === "busy" || state === "opening") && <Light />}
+                          {state === "opening"
+                            ? session.remote
+                              ? "连"
+                              : "启"
+                            : state === "await"
+                              ? "候"
+                              : state === "busy"
+                                ? "运"
+                                : ""}
                         </span>
                         <span className="row-text">
                           <span className="row-title">{titleOf(session)}</span>
                           {/* Under the title, small: when it was last at work, and what kind of 分身 it is. A 子分身 keeps to one line. */}
                           {!child && (
                             <span className="row-meta">
-                              <span className="row-when" title={new Date(session.updated_at).toLocaleString()}>
-                                {state === "await" ? t("nav.awaiting") : state === "busy" ? t("nav.running") : ago(session.updated_at, now, locale)}
+                              <span className={`row-when ${isOpening ? "connecting" : ""}`} title={new Date(session.updated_at).toLocaleString()}>
+                                {isOpening
+                                  ? session.remote
+                                    ? t("nav.connectingRow")
+                                    : t("nav.openingRow")
+                                  : state === "await"
+                                    ? t("nav.awaiting")
+                                    : state === "busy"
+                                      ? t("nav.running")
+                                      : ago(session.updated_at, now, locale)}
                               </span>
                               {session.remote && (
                                 <span className="chip remote-badge" title={remoteShortTag(session.remote)}>

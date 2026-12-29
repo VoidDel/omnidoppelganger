@@ -1,7 +1,7 @@
 import { type CSSProperties, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { AppLeftSidebar, PANEL_STRIP_WIDTH, WorkspaceFilesPane, WorkspaceGitPane, normalizeQuote } from "./components/AppPanes";
 import type { QuotePayload } from "./components/Composer";
-import { HomeEmptyStage, SecondaryPageStage, buildJumpActs } from "./components/EmptyStage";
+import { HomeEmptyStage, OpeningSessionStage, SecondaryPageStage, buildJumpActs } from "./components/EmptyStage";
 import { Guard, lazyWithRetry } from "./components/Guard";
 import { Jump } from "./components/Jump";
 import type { PanelTab } from "./components/SidePanel";
@@ -20,6 +20,8 @@ import { api } from "./lib/api";
 import { forwarded } from "./lib/aside";
 import { hydratePriceCatalog } from "./lib/pricing";
 import { isProviderEnabled, isProviderKeyed } from "./lib/providers";
+import { remoteConnectionKey } from "./lib/remote";
+import type { OpeningMeta } from "./lib/sessionState";
 
 const ActiveSessionStage = lazyWithRetry(() =>
   import("./components/ActiveSessionStage").then((m) => ({ default: m.ActiveSessionStage })),
@@ -88,6 +90,33 @@ export default function App() {
   const isProjectSession = !!active && !isChatSession;
   const activeWorkspace = active?.workspace ?? "";
 
+  const openingSession = state.openingId ? state.sessions.find((s) => s.id === state.openingId) ?? null : null;
+  const openingTarget: OpeningMeta | null = openingSession
+    ? {
+        title: openingSession.title,
+        workspace: openingSession.worktree?.origin ?? openingSession.workspace,
+        branch: openingSession.branch,
+        remote: openingSession.remote,
+      }
+    : (state.openingMeta ?? null);
+  const openingRemoteConnected = openingTarget?.remote
+    ? ctl.remoteConnections.some(
+        (c) => c.key === remoteConnectionKey(openingTarget.remote!) && c.state === "connected",
+      )
+    : false;
+  const openingImmediate = !!openingTarget?.remote && !openingRemoteConnected;
+  const openingKey = state.openingId ?? (state.openingMeta ? `meta:${state.openingMeta.workspace}` : null);
+  const [delayedOpening, setDelayedOpening] = useState(false);
+  useEffect(() => {
+    if (!openingKey || openingImmediate) {
+      setDelayedOpening(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setDelayedOpening(true), 150);
+    return () => window.clearTimeout(timer);
+  }, [openingKey, openingImmediate]);
+  const showOpeningStage = inChat && !!openingTarget && (openingImmediate || delayedOpening);
+
   const git = useWorkspaceGitSync({
     inChat,
     isProjectSession,
@@ -110,7 +139,7 @@ export default function App() {
   const canAside = !!active && !active.parent && !replay;
   const strip = !compactLayout && (panel.hidden || (ctl.made.length === 0 && ctl.plan.length === 0 && !peek && !panel.pinned));
   const panelHidden = compactLayout ? !drawerOpen : strip;
-  const showPanel = inChat && !!active && (!compactLayout || drawerOpen);
+  const showPanel = inChat && !!active && !showOpeningStage && (!compactLayout || drawerOpen);
   const drawerInert = compactLayout && drawerOpen && showPanel;
   const togglePanel = () => {
     if (compactLayout) setDrawerOpen((o) => (!o && setPeek(true), !o));
@@ -414,6 +443,7 @@ export default function App() {
             sessions={state.sessions}
             active={active}
             activeId={activeId}
+            openingId={state.openingId}
             isProjectSession={isProjectSession}
             canAside={canAside}
             page={state.page}
@@ -461,7 +491,7 @@ export default function App() {
         )}
         <main className="main" inert={drawerInert || undefined}>
           <div className="stage-drag" data-tauri-drag-region />
-          {!(inChat && active) && banners}
+          {!(inChat && active && !showOpeningStage) && banners}
           {!inChat ? (
             <SecondaryPageStage
               page={state.page}
@@ -482,6 +512,8 @@ export default function App() {
               onCleanSessions={(ids) => void ctl.cleanScheduledSessions(ids)}
               onError={fail}
             />
+          ) : showOpeningStage && openingTarget ? (
+            <OpeningSessionStage target={openingTarget} onCancel={ctl.cancelOpening} />
           ) : active ? (
             <Suspense fallback={null}>
               <ActiveSessionStage
