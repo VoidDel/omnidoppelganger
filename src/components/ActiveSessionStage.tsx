@@ -366,6 +366,9 @@ export function ActiveSessionStage(props: ActiveSessionStageProps) {
                 key={active.id}
                 sessionKey={active.id}
                 workspace={active.workspace}
+                displayWorkspace={active.worktree?.origin}
+                branch={active.branch}
+                remote={active.remote}
                 drafts={props.drafts}
                 status={props.status}
                 providers={props.providers}
@@ -452,6 +455,8 @@ export interface AppRightPanelProps {
   onWiden: () => void;
   /** Fold the open panel to its strip, or open the strip; shown on the panel's own rail (not in compact drawer mode). */
   onTogglePanel: () => void;
+  panelExpanded?: boolean;
+  onTogglePanelExpand?: () => void;
   onCloseDrawer: () => void;
   onTabActivated?: (tab: PanelTab) => void;
   onInspectFile?: (relPath: string) => void;
@@ -625,6 +630,8 @@ export function AppRightPanel(props: AppRightPanelProps) {
             onSaveArtifactCopy={props.onSaveArtifactCopy}
             onCloseDrawer={compactLayout ? props.onCloseDrawer : undefined}
             onTogglePanel={compactLayout ? undefined : props.onTogglePanel}
+            expanded={compactLayout ? false : !!props.panelExpanded}
+            onToggleExpand={compactLayout ? undefined : props.onTogglePanelExpand}
             onTabActivated={props.onTabActivated}
           />
         </Guard>

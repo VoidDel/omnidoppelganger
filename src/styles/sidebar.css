@@ -20,6 +20,14 @@
   grid-template-columns: minmax(0, 1fr) var(--panel-width, 380px);
 }
 
+.app.with-panel.panel-expanded {
+  grid-template-columns: var(--sidebar-width, 236px) minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.app.sidebar-hidden.with-panel.panel-expanded {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
 .sidebar {
   position: relative;
   min-width: 0;

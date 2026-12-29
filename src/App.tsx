@@ -72,6 +72,7 @@ export default function App() {
   const [sidebar, setSidebar] = useSidebar();
   const [leftTab, setLeftTab] = useState<SidebarTab>("sessions");
   const [panel, setPanel] = usePanel(active?.workspace);
+  const [panelExpanded, setPanelExpanded] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [peek, setPeek] = useState(false);
   const [summonPanelTab, setSummonPanelTab] = useState<{ id: number; tab: PanelTab } | null>(null);
@@ -437,7 +438,14 @@ export default function App() {
   return (
     <I18nProvider locale={locale}>
       <div
-        className={["app", showPanel && "with-panel", sidebar.hidden && "sidebar-hidden"].filter(Boolean).join(" ")}
+        className={[
+          "app",
+          showPanel && "with-panel",
+          showPanel && panelExpanded && !strip && !compactLayout && "panel-expanded",
+          sidebar.hidden && "sidebar-hidden",
+        ]
+          .filter(Boolean)
+          .join(" ")}
         style={{ "--sidebar-width": `${sidebar.width}px`, "--panel-width": `${strip ? PANEL_STRIP_WIDTH : panel.width}px` } as CSSProperties}
       >
         <WindowControls />
@@ -776,9 +784,14 @@ export default function App() {
               onAsideId={(aid) => active && aid && ctl.asideIdsRef.current.set(active.id, aid)}
               onForwardFromAside={handleForwardFromAside}
               onQuoteIntoChat={quoteIntoChat}
-              onResize={(width) => setPanel({ ...panel, width })}
+              onResize={(width) => {
+                setPanelExpanded(false);
+                setPanel({ ...panel, width });
+              }}
               onWiden={() => (setPeek(true), setPanel((cur) => ({ ...cur, hidden: false, pinned: true })))}
               onTogglePanel={togglePanel}
+              panelExpanded={panelExpanded}
+              onTogglePanelExpand={() => setPanelExpanded((v) => !v)}
               onCloseDrawer={() => setDrawerOpen(false)}
               onTabActivated={(tab) => {
                 if (tab === "workspace_files" || tab === "git") git.bumpRefresh();

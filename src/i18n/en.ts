@@ -1068,4 +1068,18 @@ export const en: Messages = {
   "turnBar.running": "Working",
   "turnBar.waiting": "Waiting for you",
   "turnBar.tokens": "{count} tokens",
+
+  // P1 GUI upgrades: Composer env bar & stash, Side-by-Side diff, Git split commit, Panel expand
+  "composer.stashTitle": "Prompt stash: save current draft and restore anytime",
+  "composer.stashSave": "Stash current draft",
+  "composer.stashEmpty": "No stashed prompts yet. Save a long draft here while you ask something else.",
+  "composer.stashCount": "Stash ({count})",
+  "composer.stashDelete": "Remove stashed prompt",
+  "diff.layoutUnified": "Unified",
+  "diff.layoutSplit": "Split",
+  "git.commitAndPush": "Commit & Push",
+  "git.commitAndPr": "Commit & Create PR",
+  "git.commitModeAria": "Choose commit action",
+  "panel.expand": "Expand to equal split / wide view",
+  "panel.restore": "Restore panel width",
 };

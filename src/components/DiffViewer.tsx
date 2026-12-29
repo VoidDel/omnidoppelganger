@@ -53,6 +53,38 @@ interface PendingComposer {
   editingId?: string;
 }
 
+interface SplitDiffPair {
+  left: RenderedDiffLine | null;
+  right: RenderedDiffLine | null;
+}
+
+function pairSplitRows(lines: RenderedDiffLine[]): SplitDiffPair[] {
+  const out: SplitDiffPair[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (lines[i].kind === " ") {
+      out.push({ left: lines[i], right: lines[i] });
+      i += 1;
+      continue;
+    }
+    const dels: RenderedDiffLine[] = [];
+    const adds: RenderedDiffLine[] = [];
+    while (i < lines.length && lines[i].kind === "-") {
+      dels.push(lines[i++]);
+    }
+    while (i < lines.length && lines[i].kind === "+") {
+      adds.push(lines[i++]);
+    }
+    const span = Math.max(dels.length, adds.length);
+    for (let k = 0; k < span; k++) {
+      out.push({ left: dels[k] ?? null, right: adds[k] ?? null });
+    }
+  }
+  return out;
+}
+
+const DIFF_LAYOUT_KEY = "odg.diff.layout";
+
 function chunkArray<T>(items: T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) {
@@ -89,6 +121,21 @@ export function DiffViewer({
   const [composer, setComposer] = useState<PendingComposer | null>(null);
   const [draftBody, setDraftBody] = useState<string>("");
   const [reviewDrawerOpen, setReviewDrawerOpen] = useState<boolean>(false);
+  const [layout, setLayout] = useState<"unified" | "split">(() => {
+    try {
+      return localStorage.getItem(DIFF_LAYOUT_KEY) === "split" ? "split" : "unified";
+    } catch {
+      return "unified";
+    }
+  });
+  const chooseLayout = (next: "unified" | "split") => {
+    setLayout(next);
+    try {
+      localStorage.setItem(DIFF_LAYOUT_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   useEffect(() => {
     setComments(loadDiffReviewComments(sessionId, repo));
@@ -340,6 +387,26 @@ export function DiffViewer({
             </span>
           )}
           {diff && diff.hunks.length > 0 && (
+            <div className="diff-layout-seg" role="group" aria-label={t("diff.layoutSplit")}>
+              <button
+                type="button"
+                className={layout === "unified" ? "on" : ""}
+                aria-pressed={layout === "unified"}
+                onClick={() => chooseLayout("unified")}
+              >
+                {t("diff.layoutUnified")}
+              </button>
+              <button
+                type="button"
+                className={layout === "split" ? "on" : ""}
+                aria-pressed={layout === "split"}
+                onClick={() => chooseLayout("split")}
+              >
+                {t("diff.layoutSplit")}
+              </button>
+            </div>
+          )}
+          {diff && diff.hunks.length > 0 && (
             <>
               <button
                 type="button"
@@ -520,7 +587,51 @@ export function DiffViewer({
                     )}
                   </div>
                   <div className="rich-hunk-lines">
-                    {hunk.chunks.map((chunk, cIdx) => (
+                    {layout === "split" ? (
+                      <div className="split-diff-table">
+                        {pairSplitRows(hunk.chunks.flat()).map((pair, pIdx) => (
+                          <div key={pIdx} className="split-diff-row">
+                            <div
+                              className={`split-diff-cell left ${pair.left ? (pair.left.kind === "-" ? "removed" : "context") : "empty"}`}
+                            >
+                              <span className="diff-no old" data-line={pair.left?.old_line ?? ""} aria-hidden="true" />
+                              <span
+                                className="diff-sign"
+                                data-sign={pair.left?.kind === "-" ? "−" : pair.left?.kind ?? ""}
+                                aria-hidden="true"
+                              />
+                              <div
+                                className="line-code"
+                                dangerouslySetInnerHTML={{ __html: pair.left ? pair.left.html || "<br>" : "&nbsp;" }}
+                              />
+                            </div>
+                            <div
+                              className={`split-diff-cell right ${pair.right ? (pair.right.kind === "+" ? "added" : "context") : "empty"}`}
+                            >
+                              <button
+                                type="button"
+                                className="diff-no new"
+                                data-line={pair.right?.new_line ?? ""}
+                                aria-label={pair.right?.new_line ? `跳到源文件第 ${pair.right.new_line} 行` : undefined}
+                                disabled={!pair.right?.new_line}
+                                title={pair.right?.new_line ? `跳到源文件第 ${pair.right.new_line} 行` : undefined}
+                                onClick={() => pair.right?.new_line && onOpenSource(path, pair.right.new_line)}
+                              />
+                              <span
+                                className="diff-sign"
+                                data-sign={pair.right?.kind ?? ""}
+                                aria-hidden="true"
+                              />
+                              <div
+                                className="line-code"
+                                dangerouslySetInnerHTML={{ __html: pair.right ? pair.right.html || "<br>" : "&nbsp;" }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      hunk.chunks.map((chunk, cIdx) => (
                       <div key={cIdx} className="rich-hunk-chunk">
                         {chunk.map((line) => {
                           const isChanged = line.kind === "+" || line.kind === "-";
@@ -699,7 +810,7 @@ export function DiffViewer({
                           );
                         })}
                       </div>
-                    ))}
+                    )))}
                   </div>
                 </div>
               );

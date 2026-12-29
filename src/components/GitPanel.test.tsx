@@ -287,3 +287,70 @@ it("reads a numbered PR diff from the selected repository without creating a PR"
   expect(diff).toHaveBeenCalledWith("sess-git", 15, "web");
   expect(create).not.toHaveBeenCalled();
 });
+
+it("toggles DiffViewer between unified and side-by-side split layout", async () => {
+  localStorage.removeItem("odg.diff.layout");
+  vi.spyOn(api, "gitDiff").mockResolvedValue({
+    path: "src/app.ts",
+    name: "app.ts",
+    language: "typescript",
+    stage: "unstaged",
+    commit: null,
+    binary: false,
+    added: 1,
+    removed: 1,
+    hunks: [
+      {
+        header: "@@ -1,2 +1,2 @@",
+        old_start: 1,
+        old_lines: 2,
+        new_start: 1,
+        new_lines: 2,
+        lines: [
+          { kind: "-", old_line: 1, new_line: null, text: "const oldVal = 1;" },
+          { kind: "+", old_line: null, new_line: 1, text: "const newVal = 2;" },
+          { kind: " ", old_line: 2, new_line: 2, text: "export default true;" },
+        ],
+      },
+    ],
+  });
+
+  const { container } = render(
+    <DiffViewer sessionId="sess-split" path="src/app.ts" stage="unstaged" onOpenSource={vi.fn()} onQuoteToMain={vi.fn()} />,
+  );
+
+  await waitFor(() => {
+    expect(container.querySelector(".rich-diff-row")).toBeTruthy();
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "并排对照" }));
+  await waitFor(() => {
+    expect(container.querySelector(".split-diff-table")).toBeTruthy();
+  });
+  expect(container.querySelectorAll(".split-diff-row")).toHaveLength(2);
+  expect(container.textContent).toContain("const oldVal = 1;");
+  expect(container.textContent).toContain("const newVal = 2;");
+});
+
+it("supports unified split Commit & Push action from GitPanel dropdown", async () => {
+  vi.spyOn(api, "gitLog").mockResolvedValue([]);
+  const commitSpy = vi.spyOn(api, "gitCommit").mockResolvedValue({
+    hash: "abc1234",
+    branch: "main",
+  });
+  const syncSpy = vi.spyOn(api, "gitSync").mockResolvedValue("pushed");
+  const status = makeMockGitStatus({
+    staged: [{ path: "src/a.ts", orig_path: null, status: "M" }],
+  });
+
+  renderGitPanel({ status });
+  fireEvent.change(screen.getByPlaceholderText(/提交说明/), { target: { value: "feat: split commit" } });
+  fireEvent.click(screen.getByRole("button", { name: "选择提交动作" }));
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: "提交并推送" }));
+  fireEvent.click(screen.getByRole("button", { name: "提交并推送" }));
+
+  await waitFor(() => {
+    expect(commitSpy).toHaveBeenCalledWith("sess-git", "feat: split commit", false, undefined);
+    expect(syncSpy).toHaveBeenCalledWith("sess-git", "push", undefined);
+  });
+});

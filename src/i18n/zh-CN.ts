@@ -1067,6 +1067,20 @@ export const zhCN = {
   "turnBar.running": "分身运功中",
   "turnBar.waiting": "候本尊定夺",
   "turnBar.tokens": "{count} tokens",
+
+  // P1 GUI upgrades: Composer env bar & stash, Side-by-Side diff, Git split commit, Panel expand
+  "composer.stashTitle": "暂存草稿箱：收起当前长提示词，随时取回",
+  "composer.stashSave": "暂存当前输入",
+  "composer.stashEmpty": "暂无暂存草稿。输入文字后可点此暂存，方便先问别的事。",
+  "composer.stashCount": "暂存 ({count})",
+  "composer.stashDelete": "移除这条暂存",
+  "diff.layoutUnified": "合并视图",
+  "diff.layoutSplit": "并排对照",
+  "git.commitAndPush": "提交并推送",
+  "git.commitAndPr": "提交并创建 PR",
+  "git.commitModeAria": "选择提交动作",
+  "panel.expand": "展开为等宽分屏 / 宽视图",
+  "panel.restore": "还原侧栏宽度",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

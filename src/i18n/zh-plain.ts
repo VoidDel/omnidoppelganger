@@ -624,4 +624,9 @@ export const zhPlain: Messages = {
   "overview.loadingDetail": "正在载入会话实时状态…",
   "turnBar.running": "正在运行",
   "turnBar.waiting": "等待审批或回复",
+
+  // P1 GUI upgrades
+  "composer.stashTitle": "草稿暂存箱：暂存当前长输入，随时取回",
+  "panel.expand": "展开为等宽分屏 / 宽视图",
+  "panel.restore": "还原侧栏宽度",
 };

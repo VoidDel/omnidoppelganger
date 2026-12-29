@@ -222,46 +222,6 @@
   opacity: 0.75;
 }
 
-/* Five 灵石 in a row, each a small stone standing on its point, lit from the bottom up as the conversation fills. */
-.stones {
-  --stone: var(--jade);
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 0 3px;
-}
-
-.stones span {
-  width: 7px;
-  height: 7px;
-  border-radius: 1px;
-  /* On its point, so "up" on the page is towards the stone's own top left corner. */
-  transform: rotate(45deg);
-  background: linear-gradient(to top left, var(--stone) calc(var(--lit) * 100%), color-mix(in srgb, var(--line-strong) 45%, transparent) 0);
-  transition: background var(--d-move) ease;
-}
-
-.stones.warm {
-  --stone: var(--gold);
-}
-
-.stones.hot {
-  --stone: var(--cinnabar);
-}
-
-/* Nearly full: the last stone beats. */
-.stones.hot span:last-child {
-  /* It glows and dims; made larger and smaller, it would lose the turn that stands it on its point. */
-  animation: glow 0.9s ease-in-out infinite alternate;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .stones.hot span:last-child {
-    animation: none;
-  }
-}
-
 .composer-row .select-button {
   height: 30px;
   min-height: 30px;
@@ -2044,4 +2004,155 @@ button.select-button .bi {
   font-size: var(--t-tiny);
   line-height: 1.45;
   vertical-align: 1px;
+}
+
+/* Circular context-usage ring + percentage */
+.ctx-ring {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink-2);
+}
+
+.ctx-ring-track {
+  stroke: var(--line-strong);
+}
+
+.ctx-ring-fill {
+  stroke: var(--jade);
+  transition: stroke-dashoffset var(--d-move) var(--ease-out);
+}
+
+.ctx-ring.warm .ctx-ring-fill,
+.ctx-ring.warm .ctx-ring-pct {
+  stroke: var(--amber-ink);
+  color: var(--amber-ink);
+}
+
+.ctx-ring.hot .ctx-ring-fill,
+.ctx-ring.hot .ctx-ring-pct {
+  stroke: var(--cinnabar);
+  color: var(--cinnabar-ink);
+}
+
+.ctx-ring-pct {
+  font-size: var(--t-tiny);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Whisper-quiet environment & prompt-stash footer below composer controls */
+.composer-env {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 12px 6px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  background: color-mix(in srgb, var(--well) 55%, var(--sheet));
+  border-radius: 0 0 calc(var(--r-paper) - 1px) calc(var(--r-paper) - 1px);
+  font-size: var(--t-tiny);
+  color: var(--ink-2);
+}
+
+.composer-env-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.composer-env-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-env-item.remote {
+  color: var(--jade);
+  font-weight: 500;
+}
+
+.composer-env-right {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.composer-env-right .pick-button {
+  min-height: 22px;
+  padding: 1px 6px;
+  font-size: var(--t-tiny);
+}
+
+.composer-stash-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.stash-menu {
+  min-width: 240px;
+  max-width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stash-save-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--jade-line);
+  border-radius: var(--r-control);
+  background: var(--jade-soft);
+  color: var(--jade-tint-ink);
+  font-size: var(--t-small);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.stash-save-btn:hover {
+  background: var(--jade-tint);
+}
+
+.stash-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.stash-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.stash-restore {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--t-small);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.stash-restore:hover {
+  background: var(--wash);
 }

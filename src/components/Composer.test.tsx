@@ -324,4 +324,34 @@ describe("Composer component (P1-15 & P2-12)", () => {
     rerender(<Composer {...props} cancelledNextStep={{ key: "4", kind: "after_command" }} />);
     expect(container.querySelector(".composer-ghost")?.textContent).toContain("跳过刚才那个命令");
   });
+
+  it("shows environment footer with workspace & branch, circular context ring percentage, and prompt stash save/restore", async () => {
+    localStorage.removeItem("odg.promptStash");
+    const user = userEvent.setup();
+    const { container } = renderComposer({
+      workspace: "/tmp/demo-repo",
+      branch: "feat/p1-gui",
+      usage: makeMockUsage({ context: 50_000 }),
+      contextLimit: 200_000,
+    });
+
+    // Context ring shows explicit percentage (50k / 200k = 25%)
+    expect(container.querySelector(".ctx-ring-pct")?.textContent).toBe("25%");
+
+    // Environment footer shows workspace folder and branch
+    const env = container.querySelector(".composer-env");
+    expect(env?.textContent).toContain("demo-repo");
+    expect(env?.textContent).toContain("feat/p1-gui");
+
+    // Prompt Stash saves current draft, clears input, and restores on click
+    const input = screen.getByRole("textbox") as HTMLTextAreaElement;
+    await user.type(input, "暂存一条稍后再发的指令");
+    fireEvent.click(screen.getByRole("button", { name: "暂存当前输入" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "暂存当前输入" }));
+    expect(input.value).toBe("");
+
+    fireEvent.click(screen.getByRole("button", { name: "暂存 (1)" }));
+    fireEvent.click(await screen.findByText("暂存一条稍后再发的指令"));
+    expect(input.value).toBe("暂存一条稍后再发的指令");
+  });
 });

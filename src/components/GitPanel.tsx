@@ -139,6 +139,8 @@ export function GitPanel({
 }: GitPanelProps) {
   const { t } = useI18n();
   const [commitMsg, setCommitMsg] = useState("");
+  const [commitMode, setCommitMode] = useState<"commit" | "commit_push" | "commit_pr">("commit");
+  const [commitMenuOpen, setCommitMenuOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
 
   // Repo switcher dropdown & adaptive compact header
@@ -390,16 +392,28 @@ export function GitPanel({
     }
   };
 
-  const doCommit = async (stageAll: boolean) => {
+  const doCommit = async (stageAll: boolean, mode: "commit" | "commit_push" | "commit_pr" = commitMode) => {
     const msg = commitMsg.trim();
     if (!msg || busy) return;
+    setCommitMenuOpen(false);
     setBusy("commit");
     try {
       const res = await api.gitCommit(sessionId, msg, stageAll, activeRepo);
       setCommitMsg("");
       onStatusChanged();
       loadLog();
-      onNote(t("git.committedNote", { hash: res.hash, branch: res.branch ? ` (${res.branch})` : "" }));
+      if (mode === "commit_push") {
+        const pushOut = await api.gitSync(sessionId, "push", activeRepo);
+        onStatusChanged();
+        onNote(
+          `${t("git.committedNote", { hash: res.hash, branch: res.branch ? ` (${res.branch})` : "" })} · ${pushOut || t("git.pushedNote")}`,
+        );
+      } else {
+        onNote(t("git.committedNote", { hash: res.hash, branch: res.branch ? ` (${res.branch})` : "" }));
+        if (mode === "commit_pr") {
+          openPr();
+        }
+      }
     } catch (err) {
       onError(String(err));
     } finally {
@@ -1029,22 +1043,66 @@ export function GitPanel({
               }}
             />
             <div className="git-commit-acts">
-              <button
-                type="button"
-                className="button primary small git-commit-submit"
-                disabled={!commitMsg.trim() || (!canCommitStaged && !canCommitAll) || !!busy}
-                onClick={() => void doCommit(!canCommitStaged && canCommitAll)}
-              >
-                {busy === "commit"
-                  ? t("git.committing")
-                  : canCommitStaged
-                    ? status.staged.length > 0
-                      ? t("git.commitStaged", { count: status.staged.length })
-                      : t("git.commitMerge")
-                    : canCommitAll
-                      ? t("git.stageAndCommitAll", { count: status.unstaged.length + status.untracked.length })
-                      : t("git.commit")}
-              </button>
+              <div className="git-commit-split">
+                <button
+                  type="button"
+                  className="button primary small git-commit-submit"
+                  disabled={!commitMsg.trim() || (!canCommitStaged && !canCommitAll) || !!busy}
+                  onClick={() => void doCommit(!canCommitStaged && canCommitAll, commitMode)}
+                >
+                  {busy === "commit"
+                    ? t("git.committing")
+                    : commitMode === "commit_push"
+                      ? t("git.commitAndPush")
+                      : commitMode === "commit_pr"
+                        ? t("git.commitAndPr")
+                        : canCommitStaged
+                          ? status.staged.length > 0
+                            ? t("git.commitStaged", { count: status.staged.length })
+                            : t("git.commitMerge")
+                          : canCommitAll
+                            ? t("git.stageAndCommitAll", { count: status.unstaged.length + status.untracked.length })
+                            : t("git.commit")}
+                </button>
+                <button
+                  type="button"
+                  className="button primary small git-commit-caret"
+                  disabled={!!busy}
+                  aria-haspopup="menu"
+                  aria-expanded={commitMenuOpen}
+                  aria-label={t("git.commitModeAria")}
+                  title={t("git.commitModeAria")}
+                  onClick={() => setCommitMenuOpen((v) => !v)}
+                >
+                  <Icon name="chevron-down" size={12} />
+                </button>
+                {commitMenuOpen && (
+                  <div className="git-commit-menu" role="menu" aria-label={t("git.commitModeAria")}>
+                    {(
+                      [
+                        ["commit", t("git.commit")],
+                        ["commit_push", t("git.commitAndPush")],
+                        ["commit_pr", t("git.commitAndPr")],
+                      ] as const
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={commitMode === mode}
+                        className={`git-commit-menu-item ${commitMode === mode ? "active" : ""}`}
+                        onClick={() => {
+                          setCommitMode(mode);
+                          setCommitMenuOpen(false);
+                        }}
+                      >
+                        <span>{label}</span>
+                        {commitMode === mode && <Icon name="check-lg" size={12} />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
               {totalDirty > 0 && (
                 <button
                   type="button"

@@ -10,8 +10,9 @@ import { modeHintFor, modesFor, nextMode } from "../lib/modes";
 import { type PasteKind, detectPasteKind, nextPastedFilename, shouldCollapsePaste } from "../lib/paste";
 import { estimateTokensUsd, formatUsd } from "../lib/pricing";
 import { CLI_INFO, cliOf } from "../lib/providers";
+import { remoteBadgeLabel } from "../lib/remote";
 import { type Offer, type SlashChoice, type SlashCommand, completion, offers, parse } from "../lib/slash";
-import type { FoundFile, Image, Mode, Picked, Provider, RawListedModel, Status } from "../lib/types";
+import type { FoundFile, Image, Mode, Picked, Provider, RawListedModel, RemoteTarget, Status } from "../lib/types";
 import { Mark } from "./Backdrop";
 import { Icon } from "./Icon";
 import { Light } from "./Light";
@@ -183,6 +184,10 @@ export interface ComposerProps {
   sessionKey?: string;
   /** Session workspace directory for `@` file mention autocomplete and attachment resolution. */
   workspace?: string;
+  /** Optional display workspace (e.g. worktree origin), Git branch, and remote target for the env footer strip. */
+  displayWorkspace?: string;
+  branch?: string | null;
+  remote?: RemoteTarget | null;
   drafts?: Map<string, ComposerDraft>;
   /** Words, quote chips, or file paths to put in the box (from fork, file tree attach, or code/chat quote); a new `id` applies it. */
   seed: ComposerSeed | null;
@@ -214,15 +219,70 @@ const COMMAND_ORDER = ["new", "aside", "fork", "compact", "usage", "model", "eff
  * How full the conversation is, as five 灵石 lit one after another: each stands for a fifth of the room there is
  * before it is summarized. They are jade, turn gold past seven tenths, and cinnabar past nine, where the last one beats.
  */
-function Stones({ part }: { part: number }) {
+/** Circular context-usage ring + explicit percentage (or token count for CLI models), replacing vague diamonds. */
+function ContextRing({ part, contextTokens, cli }: { part: number; contextTokens: number; cli: boolean }) {
   const full = Math.min(Math.max(part, 0), 1);
+  const pct = Math.round(full * 100);
+  const tone = !cli && full >= 0.9 ? "hot" : !cli && full >= 0.7 ? "warm" : "";
+  const r = 5.5;
+  const circ = 2 * Math.PI * r;
+  const offset = circ * (1 - (cli ? (contextTokens > 0 ? 0.35 : 0) : full));
   return (
-    <span className={`stones ${full > 0 ? "used" : ""} ${full >= 0.9 ? "hot" : full >= 0.7 ? "warm" : ""}`} aria-hidden="true">
-      {[0, 1, 2, 3, 4].map((at) => (
-        <span key={at} style={{ "--lit": Math.min(Math.max(full * 5 - at, 0), 1) } as CSSProperties} />
-      ))}
+    <span className={`ctx-ring ${full > 0 || contextTokens > 0 ? "used" : ""} ${tone}`} aria-hidden="true">
+      <svg width="14" height="14" viewBox="0 0 14 14">
+        <circle className="ctx-ring-track" cx="7" cy="7" r={r} fill="none" strokeWidth="1.7" />
+        <circle
+          className="ctx-ring-fill"
+          cx="7"
+          cy="7"
+          r={r}
+          fill="none"
+          strokeWidth="1.7"
+          strokeDasharray={circ}
+          strokeDashoffset={offset}
+          strokeLinecap="round"
+          transform="rotate(-90 7 7)"
+        />
+      </svg>
+      <span className="ctx-ring-pct mono">{cli ? shortCount(contextTokens) : `${pct}%`}</span>
     </span>
   );
+}
+
+const STASH_KEY = "odg.promptStash";
+
+interface StashedPrompt {
+  id: string;
+  text: string;
+  ts: number;
+}
+
+function usePromptStash() {
+  const [items, setItems] = useState<StashedPrompt[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STASH_KEY) ?? "[]");
+      return Array.isArray(raw)
+        ? raw.filter((x): x is StashedPrompt => x && typeof x.id === "string" && typeof x.text === "string")
+        : [];
+    } catch {
+      return [];
+    }
+  });
+  const persist = (next: StashedPrompt[]) => {
+    setItems(next);
+    try {
+      localStorage.setItem(STASH_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const save = (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    persist([{ id: `st-${Date.now().toString(36)}`, text: trimmed, ts: Date.now() }, ...items].slice(0, 12));
+  };
+  const remove = (id: string) => persist(items.filter((x) => x.id !== id));
+  return { items, save, remove };
 }
 
 /** How tall the box to type in stands with nothing in it, in pixels: as it starts, the least, and where it is kept. */
@@ -308,6 +368,7 @@ export function Composer(props: ComposerProps) {
   );
   const [height, setHeight] = useBoxHeight();
   const [dragging, setDragging] = useState(false);
+  const stash = usePromptStash();
   /** Where a drag of the box's top edge began: pointer Y, visible height, content floor, and saved height. */
   const held = useRef<{ y: number; height: number; floor: number; saved: number; grown: boolean } | null>(null);
   // The box is as tall as it was left, and taller while what is typed needs more, up to what leaves the conversation room.
@@ -1387,7 +1448,7 @@ export function Composer(props: ComposerProps) {
               }
               label={
                 <>
-                  <Stones part={contextLimit > 0 ? usage.context / contextLimit : 0} />
+                  <ContextRing part={contextLimit > 0 ? usage.context / contextLimit : 0} contextTokens={usage.context} cli={!!cli} />
                   <span className="label sr-only">
                     灵石 {shortCount(usage.context)}
                     {!cli ? ` / ${shortCount(contextLimit)}` : ""}
@@ -1690,6 +1751,102 @@ export function Composer(props: ComposerProps) {
               </button>
             )}
           </div>
+          {!aside && (props.displayWorkspace || props.workspace || stash.items.length > 0 || text.trim().length > 0) && (() => {
+            const shownWs = props.displayWorkspace ?? props.workspace ?? "";
+            const folder = shownWs ? shownWs.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || shownWs : "";
+            return (
+              <div className="composer-env">
+                <div className="composer-env-left mono">
+                  {props.remote ? (
+                    <span className="composer-env-item remote" title={shownWs}>
+                      <Icon name="plug" size={11} />
+                      <span>{remoteBadgeLabel(props.remote)}</span>
+                      {folder && <span>· {folder}</span>}
+                    </span>
+                  ) : folder ? (
+                    <span className="composer-env-item" title={shownWs}>
+                      <Icon name="folder2" size={11} />
+                      <span>{folder}</span>
+                    </span>
+                  ) : null}
+                  {props.branch && (
+                    <span className="composer-env-item" title={props.branch}>
+                      <Icon name="diagram-2" size={11} />
+                      <span>{props.branch}</span>
+                    </span>
+                  )}
+                </div>
+                <div className="composer-env-right">
+                  <Popup
+                    name={t("composer.stashTitle")}
+                    title={t("composer.stashTitle")}
+                    label={
+                      <span className="composer-stash-trigger">
+                        <Icon name="bookmark" size={11} />
+                        <span>{stash.items.length > 0 ? t("composer.stashCount", { count: stash.items.length }) : t("composer.stashSave")}</span>
+                      </span>
+                    }
+                  >
+                    {(close) => (
+                      <div className="stash-menu">
+                        {text.trim() && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="stash-save-btn"
+                            onClick={() => {
+                              stash.save(text);
+                              setText("");
+                              close();
+                            }}
+                          >
+                            <Icon name="bookmark" size={13} />
+                            <span>{t("composer.stashSave")}</span>
+                          </button>
+                        )}
+                        {stash.items.length === 0 ? (
+                          <p className="menu-note">{t("composer.stashEmpty")}</p>
+                        ) : (
+                          <div className="stash-list">
+                            {stash.items.map((item) => (
+                              <div key={item.id} className="stash-row">
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="stash-restore"
+                                  title={item.text}
+                                  onClick={() => {
+                                    setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${item.text}` : item.text));
+                                    stash.remove(item.id);
+                                    close();
+                                    requestAnimationFrame(() => input.current?.focus());
+                                  }}
+                                >
+                                  {item.text}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="icon-button tiny"
+                                  aria-label={t("composer.stashDelete")}
+                                  title={t("composer.stashDelete")}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    stash.remove(item.id);
+                                  }}
+                                >
+                                  <Icon name="x-lg" size={11} />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </Popup>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
     </div>

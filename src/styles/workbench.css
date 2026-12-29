@@ -2284,3 +2284,145 @@ button.diff-no.new:hover:not(:disabled) {
 .git-pr-submit {
   margin-left: auto;
 }
+
+/* Diff Unified / Side-by-Side segmented toggle & split layout */
+.diff-layout-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--control);
+  gap: 2px;
+}
+
+.diff-layout-seg button {
+  padding: 2px 7px;
+  border: 0;
+  border-radius: calc(var(--r-control) - 2px);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--t-tiny);
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.diff-layout-seg button.on {
+  background: var(--sheet);
+  color: var(--jade-tint-ink);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px var(--line-strong);
+}
+
+.split-diff-table {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  font-family: var(--mono);
+  font-size: var(--t-code);
+  line-height: 1.55;
+}
+
+.split-diff-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 35%, transparent);
+}
+
+.split-diff-cell {
+  display: grid;
+  grid-template-columns: 44px 18px minmax(0, 1fr);
+  min-width: 0;
+  align-items: stretch;
+}
+
+.split-diff-cell.left {
+  border-right: 1px solid var(--line);
+}
+
+.split-diff-cell.added {
+  background: var(--added);
+}
+
+.split-diff-cell.removed {
+  background: color-mix(in srgb, var(--cinnabar-tint) 65%, var(--removed));
+}
+
+.split-diff-cell.empty {
+  background: color-mix(in srgb, var(--well) 70%, transparent);
+}
+
+.split-diff-cell.added .diff-sign {
+  color: var(--added-ink);
+}
+
+.split-diff-cell.removed .diff-sign {
+  color: var(--cinnabar-ink);
+}
+
+.split-diff-cell .line-code {
+  padding: 0 8px 0 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Git Unified Split Commit Button */
+.git-commit-split {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  flex: 1;
+  min-width: 0;
+}
+
+.git-commit-split .git-commit-submit {
+  flex: 1;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.git-commit-caret {
+  flex: none;
+  padding: 0 7px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 1px solid color-mix(in srgb, var(--jade-ink) 28%, transparent);
+}
+
+.git-commit-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 4px);
+  z-index: 30;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  background: var(--sheet);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 18%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.git-commit-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: calc(var(--r-control) - 2px);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--t-small);
+  text-align: left;
+  cursor: pointer;
+}
+
+.git-commit-menu-item:hover,
+.git-commit-menu-item.active {
+  background: var(--jade-tint);
+  color: var(--jade-tint-ink);
+}

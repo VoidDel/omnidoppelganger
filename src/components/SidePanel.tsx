@@ -441,6 +441,10 @@ export interface SidePanelProps {
   onCloseDrawer?: () => void;
   /** Fold the open panel to its strip, or open the strip: the first button on the rail. */
   onTogglePanel?: () => void;
+  /** Whether the right panel is expanded to an equal-width 50/50 split with the main stage. */
+  expanded?: boolean;
+  /** Toggle equal-width 50/50 split mode for the right panel. */
+  onToggleExpand?: () => void;
   /** Fires when a tab becomes visible (either switched to while open, or revealed when unfolding from the strip). */
   onTabActivated?: (tab: PanelTab) => void;
 }
@@ -472,6 +476,8 @@ export function SidePanel({
   onSaveArtifactCopy,
   onCloseDrawer,
   onTogglePanel,
+  expanded = false,
+  onToggleExpand,
   onTabActivated,
 }: SidePanelProps) {
   const hasAside = !!renderAside;
@@ -773,7 +779,13 @@ export function SidePanel({
 
   return (
     <aside
-      className={["panel", "with-rail", narrow && "strip", !narrow && tab === "chat" && hasAside && "with-chat"]
+      className={[
+        "panel",
+        "with-rail",
+        narrow && "strip",
+        expanded && !narrow && "expanded",
+        !narrow && tab === "chat" && hasAside && "with-chat",
+      ]
         .filter(Boolean)
         .join(" ")}
       style={{ "--panel-content-w": `${Math.max(0, width - PANEL_STRIP)}px` } as CSSProperties}
@@ -816,6 +828,18 @@ export function SidePanel({
             </span>
           )}
           <span className="spacer" data-tauri-drag-region />
+          {onToggleExpand && !narrow && (
+            <button
+              type="button"
+              className="icon-button small"
+              aria-pressed={expanded}
+              title={expanded ? t("panel.restore") : t("panel.expand")}
+              aria-label={expanded ? t("panel.restore") : t("panel.expand")}
+              onClick={onToggleExpand}
+            >
+              <Icon name={expanded ? "minimize-2" : "maximize-2"} size={12} />
+            </button>
+          )}
           {activeDef && activeDef.id !== "products" && (
             <button
               type="button"

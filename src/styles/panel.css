@@ -215,6 +215,11 @@
   transition: opacity 150ms ease-out;
 }
 
+.panel.expanded:not(.strip) .panel-main {
+  flex: 1 1 0;
+  width: auto;
+}
+
 @media (max-width: 1100px) {
   .panel-main {
     flex: 1 1 0;
