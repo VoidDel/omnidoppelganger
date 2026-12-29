@@ -2983,7 +2983,7 @@
 
 .cap-head {
   flex: none;
-  padding: 18px 24px 0;
+  padding: 20px 28px 0;
   border-bottom: 1px solid var(--line);
   background: var(--panel);
   display: flex;
@@ -2996,13 +2996,17 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px 18px;
+  gap: 12px 20px;
 }
 
 .cap-title-group {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
+}
+
+.cap-title-copy {
   min-width: 0;
 }
 
@@ -3015,37 +3019,46 @@
 }
 
 .cap-title-group p {
-  margin: 2px 0 0;
+  margin: 3px 0 0;
   font-size: var(--t-small);
 }
 
 .cap-title-seal {
-  width: 34px;
-  height: 34px;
+  flex: none;
+  width: 36px;
+  height: 36px;
   font-size: var(--t-lead);
   border-color: var(--jade-line);
   background: var(--jade-soft);
   color: var(--jade-tint-ink);
 }
 
-.cap-stats {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.cap-stat-pill {
+.cap-head-actions {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border: 1px solid var(--line);
+  gap: 10px;
+}
+
+.cap-summary-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--jade-line);
   border-radius: 999px;
-  background: var(--sheet);
-  color: var(--ink-2);
+  background: var(--jade-soft);
+  color: var(--jade-tint-ink);
   font-size: var(--t-micro);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+.cap-summary-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--jade);
 }
 
 .cap-tabs {
@@ -3088,6 +3101,7 @@
   background: var(--well);
   color: var(--ink-2);
   font-size: var(--t-tiny);
+  font-variant-numeric: tabular-nums;
 }
 
 .cap-tab.active .cap-tab-count {
@@ -3099,7 +3113,8 @@
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 24px 32px;
+  scrollbar-gutter: stable;
+  padding: 22px 28px 40px;
 }
 
 .cap-all-view {
@@ -3110,82 +3125,203 @@
   gap: 16px;
 }
 
-.cap-subpage {
-  max-width: 960px;
+/* Embedded Plugins / Skills / MCP subpages inherit `.settings` typography cleanly inside the hub. */
+.cap-subpage.settings {
+  flex: none;
+  overflow: visible;
+  padding-bottom: 0;
+}
+
+.cap-subpage-inner {
+  max-width: 860px;
   margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
 }
 
 .cap-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: 10px 14px;
 }
 
-.cap-toolbar .marketplace-search-wrap {
-  flex: 1 1 260px;
+.cap-search-wrap {
+  flex: 1 1 280px;
+  min-width: 220px;
+  max-width: 440px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--sheet);
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transition: border-color var(--d-quick) ease;
 }
 
-.cap-filter-pills {
+.cap-search-wrap:focus-within {
+  border-color: var(--jade);
+}
+
+.cap-search-input {
+  flex: 1 1 0;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--text);
+  font-size: var(--t-small);
+  outline: none;
+}
+
+.cap-toolbar-right {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
-.cap-filter-pills .chip {
+.cap-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--well);
+  gap: 2px;
+}
+
+.cap-seg-btn {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: calc(var(--r-control) - 2px);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--text);
+  font-size: var(--t-micro);
   cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--d-quick) ease, color var(--d-quick) ease;
 }
 
-.cap-filter-pills .chip.active {
-  background: var(--jade-tint);
+.cap-seg-btn:hover {
+  color: var(--ink);
+}
+
+.cap-seg-btn.active {
+  background: var(--sheet);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+}
+
+.cap-toggle-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--sheet);
+  color: var(--ink-2);
+  font-family: var(--text);
+  font-size: var(--t-micro);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color var(--d-quick) ease, background var(--d-quick) ease, color var(--d-quick) ease;
+}
+
+.cap-toggle-filter:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.cap-toggle-filter.active {
   border-color: var(--jade-line);
+  background: var(--jade-soft);
   color: var(--jade-tint-ink);
   font-weight: 600;
 }
 
+.cap-filter-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--line-strong);
+}
+
+.cap-toggle-filter.active .cap-filter-dot {
+  background: var(--jade);
+}
+
 .cap-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(292px, 1fr));
   gap: 12px;
 }
 
 .cap-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 14px 16px;
+  padding: 14px 16px 12px;
   border: 1px solid var(--line);
-  border-radius: var(--r-paper);
+  border-radius: var(--r-control);
   background: var(--sheet);
-  transition: border-color var(--d-quick) ease, box-shadow var(--d-quick) ease;
+  transition: border-color var(--d-quick) ease, box-shadow var(--d-quick) ease, transform var(--d-quick) ease;
 }
 
 .cap-card:hover {
   border-color: var(--line-strong);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.05);
 }
 
 .cap-card.on {
   border-color: color-mix(in srgb, var(--jade-line) 75%, var(--line));
+  box-shadow: inset 3px 0 0 var(--jade);
+}
+
+.cap-card.on:hover {
+  border-color: var(--jade-line);
+  box-shadow:
+    inset 3px 0 0 var(--jade),
+    0 4px 14px rgb(0 0 0 / 0.06);
 }
 
 .cap-card-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
 }
 
 .cap-card-seal {
   flex: none;
-  width: 26px;
-  height: 26px;
-  font-size: var(--t-small);
+  width: 30px;
+  height: 30px;
+  font-size: var(--t-body);
 }
 
 .cap-card-seal.lit {
   border-color: var(--jade-line);
   background: var(--jade-soft);
   color: var(--jade-tint-ink);
+}
+
+.cap-card-logo {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--r-control);
+  object-fit: cover;
+  border: 1px solid var(--line);
 }
 
 .cap-card-titles {
@@ -3198,6 +3334,7 @@
 
 .cap-card-titles strong {
   font-size: var(--t-body);
+  font-weight: 600;
   color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3210,6 +3347,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.cap-inline-switch {
+  flex: none;
 }
 
 .cap-status-badge {
@@ -3273,8 +3414,75 @@
   font-size: var(--t-tiny);
 }
 
+.cap-tag-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--well);
+  color: var(--ink-2);
+  font-size: var(--t-tiny);
+  white-space: nowrap;
+}
+
+.cap-meta-text {
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cap-manage-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 6px 3px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--text);
+  font-size: var(--t-micro);
+  cursor: pointer;
+  transition: color var(--d-quick) ease, background var(--d-quick) ease, border-color var(--d-quick) ease;
+}
+
+.cap-manage-btn:hover {
+  color: var(--jade);
+  background: var(--jade-soft);
+  border-color: var(--jade-line);
+}
+
 .cap-empty {
   margin: 24px 0;
   text-align: center;
   font-size: var(--t-small);
+}
+
+.cap-empty-box {
+  padding: 32px 16px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-control);
+  background: var(--sheet);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.cap-empty-box p {
+  margin: 0;
+  font-size: var(--t-small);
+}
+
+@media (max-width: 720px) {
+  .cap-head {
+    padding: 14px 16px 0;
+  }
+  .cap-body {
+    padding: 16px 16px 28px;
+  }
+  .cap-search-wrap {
+    max-width: none;
+  }
 }

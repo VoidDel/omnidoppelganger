@@ -68,9 +68,10 @@ function HeaderBranchPicker({
 
   if (session.worktree) {
     return (
-      <span className="branch" title={t("header.branchWorktreeTitle")}>
+      <span className="branch worktree" title={t("header.branchWorktreeTitle")}>
         <Icon name="diagram-2" size={12} />
-        {session.branch}
+        <span>{session.branch}</span>
+        <span className="chip kin">{t("header.worktreeBadge")}</span>
       </span>
     );
   }

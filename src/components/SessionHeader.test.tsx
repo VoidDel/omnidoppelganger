@@ -74,6 +74,7 @@ describe("SessionHeader branch switcher", () => {
     );
     expect(screen.queryByRole("button", { name: /odg\/abc123/ })).toBeNull();
     expect(screen.getByText("odg/abc123")).toBeTruthy();
+    expect(screen.getByText("独立")).toBeTruthy();
 
     const busySession = makeMockSessionItem({ id: "sess-busy", branch: "main", status: "running" });
     rerender(<SessionHeader {...baseProps} session={busySession} onBranchSwitched={vi.fn()} />);

@@ -644,6 +644,7 @@ export const zhPlain: Messages = {
   "cap.statMcp": "MCP {on}/{total}",
   "cap.scopeProject": "项目",
   "cap.emptySearch": "没有匹配的插件、技能或 MCP 服务，试试换个关键词。",
+  "cap.emptyPluginsAction": "去插件页安装或浏览市场",
   "wf.startNode": "开始",
   "wf.endNode": "完成",
   "wf.freshSession": "独立会话",

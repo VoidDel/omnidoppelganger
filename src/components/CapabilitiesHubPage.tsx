@@ -3,7 +3,8 @@ import "../styles/studio.css";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useI18n } from "../i18n";
 import { api } from "../lib/api";
-import { BUILTINS as MCP_BUILTINS, parseServers } from "../lib/mcp";
+import { BUILTINS as MCP_BUILTINS, type ServerEntry, parseServers } from "../lib/mcp";
+import { SKILL_LOOKS } from "../lib/skillLooks";
 import type { ListedPlugin, ListedSkill, McpServer, SettingsView } from "../lib/types";
 import { lazyWithRetry } from "./Guard";
 import { Icon } from "./Icon";
@@ -28,6 +29,7 @@ export interface CapabilitiesHubPageProps {
 interface HubItem {
   key: string;
   kind: "plugins" | "skills" | "mcp";
+  rawName: string;
   title: string;
   slug: string;
   description: string;
@@ -36,8 +38,12 @@ interface HubItem {
   statusTone: "on" | "busy" | "failed" | "off";
   scopeLabel: string;
   seal: string;
+  logoUrl?: string | null;
   meta?: string;
+  canInlineToggle: boolean;
 }
+
+const KIND_ORDER: Record<HubItem["kind"], number> = { plugins: 0, skills: 1, mcp: 2 };
 
 export function CapabilitiesHubPage({
   initialTab = "all",
@@ -58,6 +64,8 @@ export function CapabilitiesHubPage({
   const [plugins, setPlugins] = useState<ListedPlugin[]>([]);
   const [skills, setSkills] = useState<ListedSkill[]>([]);
   const [loading, setLoading] = useState(true);
+  const [togglingKey, setTogglingKey] = useState<string | null>(null);
+  const [toggleError, setToggleError] = useState<string | null>(null);
 
   useEffect(() => {
     setTab(initialTab);
@@ -66,6 +74,7 @@ export function CapabilitiesHubPage({
   const switchTab = useCallback(
     (next: CapabilitiesTab) => {
       setTab(next);
+      setToggleError(null);
       onTabChange?.(next);
     },
     [onTabChange],
@@ -93,13 +102,45 @@ export function CapabilitiesHubPage({
     loadSummary();
   }, [onRefresh, loadSummary]);
 
+  const handleInlineToggle = useCallback(
+    async (item: HubItem, nextEnabled: boolean) => {
+      if (togglingKey) return;
+      setTogglingKey(item.key);
+      setToggleError(null);
+      try {
+        if (item.kind === "plugins") {
+          const updated = await api.switchPlugin(item.rawName, nextEnabled, activeSessionId);
+          setPlugins(updated.plugins);
+          onRefresh();
+        } else if (item.kind === "skills") {
+          const updated = await api.switchSkill(item.rawName, nextEnabled, false);
+          setSkills(updated.skills);
+          onRefresh();
+        }
+      } catch (err) {
+        setToggleError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setTogglingKey(null);
+      }
+    },
+    [togglingKey, activeSessionId, onRefresh],
+  );
+
   const mcpEntries = useMemo(() => {
     const parsed = settings ? parseServers(settings.mcp_config) : {};
-    const configured: Record<string, import("../lib/mcp").ServerEntry> =
-      "error" in parsed && typeof parsed.error === "string" ? {} : (parsed as Record<string, import("../lib/mcp").ServerEntry>);
+    const configured: Record<string, ServerEntry> =
+      "error" in parsed && typeof parsed.error === "string" ? {} : (parsed as Record<string, ServerEntry>);
     const serverByName = new Map<string, McpServer>((settings?.mcp_servers ?? []).map((s) => [s.name, s]));
     const seen = new Set<string>();
-    const list: { name: string; title: string; desc: string; builtin: boolean; enabled: boolean; live?: McpServer }[] = [];
+    const list: {
+      name: string;
+      title: string;
+      desc: string;
+      seal: string;
+      builtin: boolean;
+      enabled: boolean;
+      live?: McpServer;
+    }[] = [];
 
     for (const b of MCP_BUILTINS) {
       seen.add(b.id);
@@ -109,6 +150,7 @@ export function CapabilitiesHubPage({
         name: b.id,
         title: b.name,
         desc: b.summary,
+        seal: enMode ? "MC" : b.seal,
         builtin: true,
         enabled: !!entry && !entry.disabled,
         live,
@@ -121,18 +163,21 @@ export function CapabilitiesHubPage({
         name,
         title: name,
         desc: t("cap.mcpNoDesc"),
+        seal: enMode ? "MC" : "器",
         builtin: false,
         enabled: !entry.disabled,
         live,
       });
     }
     return list;
-  }, [settings, t]);
+  }, [settings, t, enMode]);
 
   const counts = useMemo(() => {
     const pluginsOn = plugins.filter((p) => p.enabled).length;
     const skillsOn = skills.filter((s) => s.installed).length;
     const mcpOn = mcpEntries.filter((m) => m.enabled).length;
+    const totalOn = pluginsOn + skillsOn + mcpOn;
+    const totalAll = plugins.length + skills.length + mcpEntries.length;
     return {
       pluginsOn,
       pluginsTotal: plugins.length,
@@ -140,6 +185,8 @@ export function CapabilitiesHubPage({
       skillsTotal: skills.length,
       mcpOn,
       mcpTotal: mcpEntries.length,
+      totalOn,
+      totalAll,
     };
   }, [plugins, skills, mcpEntries]);
 
@@ -160,6 +207,7 @@ export function CapabilitiesHubPage({
       items.push({
         key: `plugin:${p.scope}:${p.name}`,
         kind: "plugins",
+        rawName: p.name,
         title: p.display_name || p.name,
         slug: p.version ? `${p.name} · v${p.version}` : p.name,
         description: p.description,
@@ -168,22 +216,27 @@ export function CapabilitiesHubPage({
         statusTone: p.enabled ? "on" : "off",
         scopeLabel,
         seal: enMode ? "PL" : "宝",
+        logoUrl: p.logo_data_url,
         meta: assetParts.join(" · ") || undefined,
+        canInlineToggle: true,
       });
     }
 
     for (const s of skills) {
+      const look = SKILL_LOOKS[s.name];
       items.push({
         key: `skill:${s.name}`,
         kind: "skills",
-        title: s.name,
+        rawName: s.name,
+        title: enMode ? s.name : (look?.title ?? s.name),
         slug: `/${s.name}`,
         description: s.description,
         enabled: s.installed,
         statusLabel: s.installed ? t("cap.statusEnabled") : t("cap.statusDisabled"),
         statusTone: s.installed ? "on" : "off",
         scopeLabel: s.builtin ? t("cap.scopeBuiltin") : t("cap.scopeCustom"),
-        seal: enMode ? "SK" : "籍",
+        seal: enMode ? "SK" : (look?.seal ?? "籍"),
+        canInlineToggle: s.builtin && !s.edited,
       });
     }
 
@@ -202,6 +255,7 @@ export function CapabilitiesHubPage({
       items.push({
         key: `mcp:${m.name}`,
         kind: "mcp",
+        rawName: m.name,
         title: m.title,
         slug: m.name,
         description: m.desc,
@@ -209,8 +263,12 @@ export function CapabilitiesHubPage({
         statusLabel,
         statusTone,
         scopeLabel: m.builtin ? t("cap.scopeBuiltin") : t("cap.scopeCustom"),
-        seal: enMode ? "MC" : "器",
-        meta: m.live?.state === "ready" && m.live.tools.length > 0 ? t("cap.toolsCount", { count: m.live.tools.length }) : undefined,
+        seal: m.seal,
+        meta:
+          m.live?.state === "ready" && m.live.tools.length > 0
+            ? t("cap.toolsCount", { count: m.live.tools.length })
+            : undefined,
+        canInlineToggle: false,
       });
     }
 
@@ -219,15 +277,20 @@ export function CapabilitiesHubPage({
 
   const filteredItems = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return hubItems.filter((item) => {
+    const list = hubItems.filter((item) => {
       if (kindFilter !== "all" && item.kind !== kindFilter) return false;
       if (enabledOnly && !item.enabled) return false;
       if (!needle) return true;
       return (
         item.title.toLowerCase().includes(needle) ||
+        item.rawName.toLowerCase().includes(needle) ||
         item.slug.toLowerCase().includes(needle) ||
         item.description.toLowerCase().includes(needle)
       );
+    });
+    return [...list].sort((a, b) => {
+      if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+      return KIND_ORDER[a.kind] - KIND_ORDER[b.kind];
     });
   }, [hubItems, kindFilter, enabledOnly, query]);
 
@@ -239,36 +302,42 @@ export function CapabilitiesHubPage({
             <span className="seal cap-title-seal" aria-hidden="true">
               {enMode ? "HB" : "阁"}
             </span>
-            <div>
+            <div className="cap-title-copy">
               <h1>{t("cap.title")}</h1>
               <p className="muted">{t("cap.subtitle")}</p>
             </div>
           </div>
-          <div className="cap-stats">
-            <span className="cap-stat-pill">
-              <Icon name="box-seam" size={12} />
-              <span>{t("cap.statPlugins", { on: counts.pluginsOn, total: counts.pluginsTotal })}</span>
+          <div className="cap-head-actions">
+            <span className="cap-summary-pill mono">
+              <span className="cap-summary-dot" aria-hidden="true" />
+              <span>{t("cap.activeSummary", { on: counts.totalOn, total: counts.totalAll })}</span>
             </span>
-            <span className="cap-stat-pill">
-              <Icon name="book" size={12} />
-              <span>{t("cap.statSkills", { on: counts.skillsOn, total: counts.skillsTotal })}</span>
-            </span>
-            <span className="cap-stat-pill">
-              <Icon name="plug" size={12} />
-              <span>{t("cap.statMcp", { on: counts.mcpOn, total: counts.mcpTotal })}</span>
-            </span>
+            <button
+              type="button"
+              className="button outline small"
+              disabled={loading}
+              onClick={handleChanged}
+            >
+              <Icon name="arrow-repeat" size={13} />
+              <span>{t("cap.refreshBtn")}</span>
+            </button>
           </div>
         </div>
 
         <div className="cap-tabs" role="tablist" aria-label={t("cap.title")}>
           {(
             [
-              ["all", t("cap.tabAll"), hubItems.length],
-              ["plugins", t("cap.tabPlugins"), counts.pluginsTotal],
-              ["skills", t("cap.tabSkills"), counts.skillsTotal],
-              ["mcp", t("cap.tabMcp"), counts.mcpTotal],
+              ["all", "layout-grid", t("cap.tabAll"), `${counts.totalAll}`],
+              [
+                "plugins",
+                "box-seam",
+                t("cap.tabPlugins"),
+                counts.pluginsTotal > 0 ? `${counts.pluginsOn}/${counts.pluginsTotal}` : "0",
+              ],
+              ["skills", "book", t("cap.tabSkills"), `${counts.skillsOn}/${counts.skillsTotal}`],
+              ["mcp", "plug", t("cap.tabMcp"), `${counts.mcpOn}/${counts.mcpTotal}`],
             ] as const
-          ).map(([id, label, count]) => (
+          ).map(([id, icon, label, badge]) => (
             <button
               key={id}
               type="button"
@@ -277,8 +346,9 @@ export function CapabilitiesHubPage({
               className={`cap-tab ${tab === id ? "active" : ""}`}
               onClick={() => switchTab(id)}
             >
+              <Icon name={icon} size={14} />
               <span>{label}</span>
-              <span className="cap-tab-count mono">{count}</span>
+              <span className="cap-tab-count mono">{badge}</span>
             </button>
           ))}
         </div>
@@ -288,122 +358,194 @@ export function CapabilitiesHubPage({
         {tab === "all" && (
           <div className="cap-all-view">
             <div className="cap-toolbar">
-              <div className="marketplace-search-wrap">
+              <div className="cap-search-wrap">
                 <Icon name="search" size={14} />
                 <input
                   type="search"
-                  className="input"
+                  className="cap-search-input"
                   value={query}
                   placeholder={t("cap.searchPlaceholder")}
                   aria-label={t("cap.searchPlaceholder")}
                   onChange={(e) => setQuery(e.target.value)}
                 />
-              </div>
-              <div className="cap-filter-pills" role="group">
-                {(
-                  [
-                    ["all", t("cap.filterAll")],
-                    ["plugins", t("cap.tabPlugins")],
-                    ["skills", t("cap.tabSkills")],
-                    ["mcp", t("cap.tabMcp")],
-                  ] as const
-                ).map(([id, label]) => (
+                {query && (
                   <button
-                    key={id}
                     type="button"
-                    className={`chip ${kindFilter === id ? "active" : ""}`}
-                    onClick={() => setKindFilter(id)}
+                    className="icon-button tiny"
+                    aria-label="清空搜索"
+                    onClick={() => setQuery("")}
                   >
-                    {label}
+                    <Icon name="x-lg" size={11} />
                   </button>
-                ))}
+                )}
+              </div>
+
+              <div className="cap-toolbar-right">
+                <div className="cap-seg" role="group" aria-label={t("cap.title")}>
+                  {(
+                    [
+                      ["all", t("cap.filterAll")],
+                      ["plugins", t("cap.tabPlugins")],
+                      ["skills", t("cap.tabSkills")],
+                      ["mcp", t("cap.tabMcp")],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`cap-seg-btn ${kindFilter === id ? "active" : ""}`}
+                      onClick={() => setKindFilter(id)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
                 <button
                   type="button"
-                  className={`chip ${enabledOnly ? "active" : ""}`}
+                  className={`cap-toggle-filter ${enabledOnly ? "active" : ""}`}
                   aria-pressed={enabledOnly}
                   onClick={() => setEnabledOnly((v) => !v)}
                 >
-                  {t("cap.filterEnabledOnly")}
+                  <span className="cap-filter-dot" aria-hidden="true" />
+                  <span>{t("cap.filterEnabledOnly")}</span>
                 </button>
               </div>
             </div>
 
+            {toggleError && (
+              <p className="hint failed" role="alert">
+                {toggleError}
+              </p>
+            )}
+
             {loading && hubItems.length === 0 ? (
               <p className="muted cap-empty">…</p>
             ) : filteredItems.length === 0 ? (
-              <p className="muted cap-empty">{t("cap.emptySearch")}</p>
+              <div className="cap-empty-box">
+                <p className="muted">{t("cap.emptySearch")}</p>
+                {kindFilter === "plugins" && counts.pluginsTotal === 0 && (
+                  <button type="button" className="button primary small" onClick={() => switchTab("plugins")}>
+                    <Icon name="plus-lg" size={13} />
+                    <span>{t("cap.emptyPluginsAction")}</span>
+                  </button>
+                )}
+              </div>
             ) : (
               <div className="cap-grid">
-                {filteredItems.map((item) => (
-                  <article key={item.key} className={`cap-card ${item.enabled ? "on" : ""}`}>
-                    <div className="cap-card-head">
-                      <span className={`seal cap-card-seal ${item.enabled ? "lit" : ""}`} aria-hidden="true">
-                        {item.seal}
-                      </span>
-                      <div className="cap-card-titles">
-                        <strong>{item.title}</strong>
-                        {item.slug !== item.title && <span className="cap-card-slug mono">{item.slug}</span>}
+                {filteredItems.map((item) => {
+                  const isBusy = togglingKey === item.key;
+                  return (
+                    <article key={item.key} className={`cap-card ${item.enabled ? "on" : ""}`}>
+                      <div className="cap-card-head">
+                        {item.logoUrl ? (
+                          <img className="cap-card-logo" src={item.logoUrl} alt="" />
+                        ) : (
+                          <span className={`seal cap-card-seal ${item.enabled ? "lit" : ""}`} aria-hidden="true">
+                            {item.seal}
+                          </span>
+                        )}
+                        <div className="cap-card-titles">
+                          <strong title={item.title}>{item.title}</strong>
+                          {item.slug !== item.title && (
+                            <span className="cap-card-slug mono" title={item.slug}>
+                              {item.slug}
+                            </span>
+                          )}
+                        </div>
+                        {item.canInlineToggle ? (
+                          <label
+                            className="mcp-switch cap-inline-switch"
+                            title={
+                              item.enabled
+                                ? t("cap.toggleOffSr", { name: item.title })
+                                : t("cap.toggleOnSr", { name: item.title })
+                            }
+                          >
+                            <input
+                              type="checkbox"
+                              role="switch"
+                              checked={item.enabled}
+                              disabled={isBusy || togglingKey !== null}
+                              onChange={(e) => void handleInlineToggle(item, e.target.checked)}
+                            />
+                            <span className="track" aria-hidden="true" />
+                            <span className="sr-only">
+                              {item.enabled
+                                ? t("cap.toggleOffSr", { name: item.title })
+                                : t("cap.toggleOnSr", { name: item.title })}
+                            </span>
+                          </label>
+                        ) : (
+                          <span className={`cap-status-badge ${item.statusTone}`}>{item.statusLabel}</span>
+                        )}
                       </div>
-                      <span className={`cap-status-badge ${item.statusTone}`}>{item.statusLabel}</span>
-                    </div>
-                    <p className="cap-card-desc" title={item.description}>
-                      {item.description}
-                    </p>
-                    <footer className="cap-card-foot">
-                      <span className="cap-card-tags">
-                        <span className="chip">{item.scopeLabel}</span>
-                        {item.meta && <span className="muted">{item.meta}</span>}
-                      </span>
-                      <button
-                        type="button"
-                        className="button outline small"
-                        onClick={() => switchTab(item.kind)}
-                      >
-                        {t("cap.manage")}
-                      </button>
-                    </footer>
-                  </article>
-                ))}
+                      <p className="cap-card-desc" title={item.description}>
+                        {item.description}
+                      </p>
+                      <footer className="cap-card-foot">
+                        <span className="cap-card-tags">
+                          <span className="cap-tag-pill">{item.scopeLabel}</span>
+                          {item.meta && <span className="cap-meta-text">{item.meta}</span>}
+                        </span>
+                        <button
+                          type="button"
+                          className="cap-manage-btn"
+                          onClick={() => switchTab(item.kind)}
+                        >
+                          <span>{t("cap.manage")}</span>
+                          <Icon name="chevron-right" size={12} />
+                        </button>
+                      </footer>
+                    </article>
+                  );
+                })}
               </div>
             )}
           </div>
         )}
 
         {tab === "plugins" && (
-          <div className="cap-subpage">
-            <Suspense fallback={<div className="viewer-placeholder muted">…</div>}>
-              <PluginsPage
-                embedded
-                onChanged={handleChanged}
-                sessionId={activeSessionId}
-                canInstallProject={canInstallProject}
-                onUsePrompt={onUsePrompt}
-              />
-            </Suspense>
+          <div className="cap-subpage settings">
+            <div className="cap-subpage-inner">
+              <Suspense fallback={<div className="viewer-placeholder muted">…</div>}>
+                <PluginsPage
+                  embedded
+                  onChanged={handleChanged}
+                  sessionId={activeSessionId}
+                  canInstallProject={canInstallProject}
+                  onUsePrompt={onUsePrompt}
+                />
+              </Suspense>
+            </div>
           </div>
         )}
 
         {tab === "skills" && (
-          <div className="cap-subpage">
-            <Suspense fallback={<div className="viewer-placeholder muted">…</div>}>
-              <SkillsPage embedded onChanged={handleChanged} />
-            </Suspense>
+          <div className="cap-subpage settings">
+            <div className="cap-subpage-inner">
+              <Suspense fallback={<div className="viewer-placeholder muted">…</div>}>
+                <SkillsPage embedded onChanged={handleChanged} />
+              </Suspense>
+            </div>
           </div>
         )}
 
         {tab === "mcp" && settings && (
-          <div className="cap-subpage">
-            <Suspense fallback={<div className="viewer-placeholder muted">…</div>}>
-              <McpPage
-                embedded
-                config={settings.mcp_config}
-                servers={settings.mcp_servers}
-                home={settings.home}
-                settingsView={settings}
-                onRefresh={handleChanged}
-                onSave={onSaveMcp}
-              />
-            </Suspense>
+          <div className="cap-subpage settings">
+            <div className="cap-subpage-inner">
+              <Suspense fallback={<div className="viewer-placeholder muted">…</div>}>
+                <McpPage
+                  embedded
+                  config={settings.mcp_config}
+                  servers={settings.mcp_servers}
+                  home={settings.home}
+                  settingsView={settings}
+                  onRefresh={handleChanged}
+                  onSave={onSaveMcp}
+                />
+              </Suspense>
+            </div>
           </div>
         )}
       </div>
