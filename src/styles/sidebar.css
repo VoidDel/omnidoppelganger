@@ -698,6 +698,12 @@
 }
 
 .await-slip .seal {
+  background: var(--cinnabar);
+  color: var(--cinnabar-on);
+}
+
+/* On dark themes the talisman stays lit yellow paper, so its seal keeps the daytime cinnabar ink. */
+:root[data-theme="dark"] .await-slip .seal {
   background: #b8322a;
   color: #ffffff;
 }
@@ -764,23 +770,47 @@
   color: var(--jade-ink);
 }
 
-.button.solid {
+.button.solid,
+.button.danger {
   background: var(--cinnabar);
   border-color: var(--cinnabar);
   color: var(--cinnabar-on);
+}
+
+.button.danger:hover:not(:disabled) {
+  filter: brightness(1.06);
 }
 
 .button.outline {
   border-color: var(--ink);
 }
 
-.button.outline.red {
+.button.outline.red,
+.button.outline.danger-text {
   border-color: var(--cinnabar);
   color: var(--cinnabar-ink);
 }
 
+.button.outline.danger-text:hover:not(:disabled) {
+  background: var(--cinnabar-tint);
+}
+
 .button.text {
   text-decoration: underline;
+}
+
+.button.small {
+  min-height: 30px;
+  padding: 0 12px;
+  font-size: var(--t-small);
+  gap: 6px;
+}
+
+.button.tiny {
+  min-height: 24px;
+  padding: 0 8px;
+  font-size: var(--t-micro);
+  gap: 4px;
 }
 
 .select-button {

@@ -1,3 +1,4 @@
+import "../styles/studio.css";
 import { useCallback, useEffect, useState } from "react";
 import { useI18n } from "../i18n";
 import { api } from "../lib/api";

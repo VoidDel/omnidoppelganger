@@ -458,6 +458,11 @@
 }
 
 .wb-await-pill .seal {
+  background: var(--cinnabar);
+  color: var(--cinnabar-on);
+}
+
+:root[data-theme="dark"] .wb-await-pill .seal {
   background: #b8322a;
   color: #ffffff;
 }

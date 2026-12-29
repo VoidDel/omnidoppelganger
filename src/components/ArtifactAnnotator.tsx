@@ -1,3 +1,4 @@
+import "../styles/studio.css";
 import { type ReactNode, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { formatVisualAnnotationsQuote, type VisualAnnotation } from "../lib/visualAnnotation";

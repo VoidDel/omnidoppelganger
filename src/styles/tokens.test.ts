@@ -112,4 +112,16 @@ describe("Design tokens & zero undefined CSS custom properties (P3-3)", () => {
     expect(legacyHits).toEqual([]);
     expect(dangling).toEqual([]);
   });
+
+  it("defines shared button modifiers in core startup styles and avoids hardcoded white text on theme accents", async () => {
+    const { fs, path, thisDir } = await loadNodeModules();
+    const sidebarCss = fs.readFileSync(path.join(thisDir, "sidebar.css"), "utf8");
+    const studioCss = fs.readFileSync(path.join(thisDir, "studio.css"), "utf8");
+
+    expect(sidebarCss).toMatch(/\.button\.danger\b/);
+    expect(sidebarCss).toMatch(/\.button\.small\b/);
+    expect(sidebarCss).toMatch(/\.button\.tiny\b/);
+    expect(sidebarCss).toMatch(/\.button\.outline\.danger-text\b/);
+    expect(studioCss).not.toMatch(/\bcolor\s*:\s*white\b/);
+  });
 });

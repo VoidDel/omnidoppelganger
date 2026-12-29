@@ -33,7 +33,7 @@
 }
 .studio-tabs button[aria-pressed="true"] {
   background: var(--jade);
-  color: white;
+  color: var(--jade-ink);
 }
 .studio p, .studio-line code { overflow-wrap: anywhere; color: var(--ink-2); }
 .studio-line > :first-child { flex: 1; min-width: 0; }
@@ -102,11 +102,11 @@
 .board-filter-chip.active {
   background: var(--jade);
   border-color: var(--jade);
-  color: white;
+  color: var(--jade-ink);
 }
 .board-filter-chip.alert:not(.active) {
   border-color: var(--cinnabar);
-  color: var(--cinnabar);
+  color: var(--cinnabar-ink);
 }
 .board-list {
   display: flex;
@@ -162,7 +162,7 @@
 }
 .board-status-pill.running {
   background: var(--jade-tint);
-  color: var(--jade);
+  color: var(--jade-tint-ink);
 }
 .board-card-meta {
   display: flex;
@@ -378,7 +378,7 @@
   height: 22px;
   border-radius: 999px;
   background: var(--cinnabar);
-  color: white;
+  color: var(--cinnabar-on);
   font-size: 11px;
   font-weight: 700;
   display: inline-flex;
@@ -456,7 +456,7 @@
 .workflow-step.passed {
   background: var(--jade-tint);
   border-color: var(--jade);
-  color: var(--jade);
+  color: var(--jade-tint-ink);
 }
 .workflow-step.failed {
   background: var(--cinnabar-tint);
