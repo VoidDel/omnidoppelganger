@@ -739,39 +739,32 @@ export function GitPanel({
       <ReviewDiff key={JSON.stringify([sessionId, activeRepo])} sessionId={sessionId} repo={activeRepo} />
       {prOpen && (
         <div className="git-branches-box">
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, marginBottom: 6 }}>
-            <span className="muted" style={{ fontSize: "var(--t-micro)" }}>
+          <div className="git-pr-head">
+            <span className="muted git-pr-meta">
               <span className="mono">{status.branch}</span> → <span className="mono">{prBase || "main"}</span>
             </span>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: "var(--t-micro)", color: "var(--ink-2)", cursor: "pointer" }}>
+            <label className="git-pr-draft">
               <input type="checkbox" checked={prDraft} onChange={(e) => setPrDraft(e.target.checked)} />
               {t("git.prDraft")}
             </label>
           </div>
-          {!prHasGh && (
-            <p className="muted" style={{ fontSize: "var(--t-micro)", color: "var(--cinnabar-ink)", margin: "0 0 6px" }}>
-              {t("git.prMissingGh")}
-            </p>
-          )}
+          {!prHasGh && <p className="git-pr-warn">{t("git.prMissingGh")}</p>}
           <input
-            className="input tree-input"
-            style={{ width: "100%", marginBottom: 6 }}
+            className="input tree-input git-pr-input"
             placeholder={t("git.prTitlePlaceholder")}
             value={prTitle}
             onChange={(e) => setPrTitle(e.target.value)}
           />
           <textarea
-            className="input"
+            className="input git-pr-body"
             rows={4}
-            style={{ width: "100%", fontSize: "var(--t-small)", marginBottom: 6, resize: "vertical" }}
             placeholder={t("git.prBodyPlaceholder")}
             value={prBody}
             onChange={(e) => setPrBody(e.target.value)}
           />
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <div className="git-pr-foot">
             <input
-              className="input tree-input mono"
-              style={{ width: 96 }}
+              className="input tree-input mono git-pr-base"
               placeholder={t("git.prBasePlaceholder")}
               title={t("git.prBaseTitle")}
               value={prBase}
@@ -782,8 +775,7 @@ export function GitPanel({
             </button>
             <button
               type="button"
-              className="button primary small"
-              style={{ marginLeft: "auto" }}
+              className="button primary small git-pr-submit"
               disabled={!!busy || !prTitle.trim() || !prHasGh}
               onClick={() => void submitPr()}
             >

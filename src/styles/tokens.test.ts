@@ -124,4 +124,21 @@ describe("Design tokens & zero undefined CSS custom properties (P3-3)", () => {
     expect(sidebarCss).toMatch(/\.button\.outline\.danger-text\b/);
     expect(studioCss).not.toMatch(/\bcolor\s*:\s*white\b/);
   });
+
+  it("defines chart palette tokens across all four palettes and avoids raw font-family bypasses", async () => {
+    const { fs, path, thisDir } = await loadNodeModules();
+    const tokensCss = fs.readFileSync(path.join(thisDir, "tokens.css"), "utf8");
+    const pagesCss = fs.readFileSync(path.join(thisDir, "pages.css"), "utf8");
+    const studioCss = fs.readFileSync(path.join(thisDir, "studio.css"), "utf8");
+    const workbenchCss = fs.readFileSync(path.join(thisDir, "workbench.css"), "utf8");
+
+    for (let i = 1; i <= 6; i++) {
+      const matches = tokensCss.match(new RegExp(`--chart-${i}\\s*:`, "g")) ?? [];
+      expect(matches.length).toBe(4);
+    }
+    expect(tokensCss).toMatch(/--t-tiny\s*:/);
+    expect(pagesCss).toMatch(/\.settings\s*\{[^}]*font-family:\s*var\(--text\)/);
+    expect(studioCss).not.toMatch(/\bmonospace\b/);
+    expect(workbenchCss).not.toMatch(/BlinkMacSystemFont|Segoe UI/);
+  });
 });

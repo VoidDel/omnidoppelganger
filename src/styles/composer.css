@@ -1601,7 +1601,7 @@ button.select-button .bi {
 .token-stack {
   display: flex;
   height: 12px;
-  border-radius: 6px;
+  border-radius: var(--r-control);
   overflow: hidden;
   background: color-mix(in srgb, var(--line) 75%, transparent);
   gap: 2px;
@@ -1663,27 +1663,27 @@ button.select-button .bi {
 }
 
 .seg-prompt {
-  background: #5b8c7a;
+  background: var(--chart-1);
 }
 
 .seg-input {
-  background: #3b82f6;
+  background: var(--chart-2);
 }
 
 .seg-output {
-  background: #d9a441;
+  background: var(--chart-3);
 }
 
 .seg-skill {
-  background: #8b5cf6;
+  background: var(--chart-5);
 }
 
 .seg-mcp {
-  background: #e0584e;
+  background: var(--chart-4);
 }
 
 .seg-tools {
-  background: #64748b;
+  background: var(--chart-6);
 }
 
 .limit-head-label {
@@ -1939,11 +1939,11 @@ button.select-button .bi {
 }
 
 .quota-bar-fill.low {
-  background: #d9a441;
+  background: var(--gold);
 }
 
 .quota-bar-fill.critical {
-  background: var(--cinnabar, #e0584e);
+  background: var(--cinnabar);
 }
 
 /* Compact blockquote chips in the composer: keep quoted content out of the textarea until sent. */
@@ -1963,7 +1963,7 @@ button.select-button .bi {
   padding: 0 6px 0 9px;
   border: 1px solid var(--line-strong);
   border-left: 3px solid var(--jade);
-  border-radius: 6px;
+  border-radius: var(--r-control);
   background: color-mix(in srgb, var(--jade-tint) 45%, var(--sheet));
   color: var(--ink);
   font-size: var(--t-small);
@@ -1986,7 +1986,7 @@ button.select-button .bi {
 
 .quote-chip-meta {
   flex: none;
-  font-size: 11px;
+  font-size: var(--t-tiny);
   color: var(--ink-2);
   font-variant-numeric: tabular-nums;
 }
@@ -1997,7 +1997,7 @@ button.select-button .bi {
   height: 20px;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: calc(var(--r-control) - 2px);
   background: transparent;
   color: var(--ink-2);
   font-size: 14px;
@@ -2037,11 +2037,11 @@ button.select-button .bi {
   margin-left: 6px;
   padding: 0 5px;
   border: 1px solid var(--line-strong);
-  border-radius: 4px;
+  border-radius: calc(var(--r-control) - 2px);
   background: var(--well);
   color: var(--ink-2);
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--t-tiny);
   line-height: 1.45;
   vertical-align: 1px;
 }

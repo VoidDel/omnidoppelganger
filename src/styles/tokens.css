@@ -36,7 +36,8 @@
 }
 
 :root {
-  /* Type: six sizes for everything written, and one for code. Seals and tokens are drawn to their boxes, not set on this scale. */
+  /* Type: seven sizes for everything written, and one for code. Seals and tokens are drawn to their boxes, not set on this scale. */
+  --t-tiny: 11px;
   --t-micro: 12px;
   --t-small: 13px;
   --t-body: 14px;
@@ -112,6 +113,12 @@
   --mist-far: #dce6e0;
   --mist-mid: #c9d8d0;
   --mist-near: #b4c8bf;
+  --chart-1: #1f6f64;
+  --chart-2: #3b78b5;
+  --chart-3: #c79a3b;
+  --chart-4: #c65447;
+  --chart-5: #7c5cc4;
+  --chart-6: #5d7375;
   /* Two hands. What is written with a brush (headings, seals, the words on a talisman) is LXGW WenKai Lite, a
      regular-script face. What is read (the conversation, labels, everything a control says) is Noto Sans SC with
      system Chinese sans fallbacks, holding cleanly at small sizes across platforms. Code is JetBrains Mono. */
@@ -159,6 +166,12 @@
   --mist-far: #f3f4f6;
   --mist-mid: #e5e7eb;
   --mist-near: #d1d5db;
+  --chart-1: #2563eb;
+  --chart-2: #0d9488;
+  --chart-3: #d97706;
+  --chart-4: #dc2626;
+  --chart-5: #7c3aed;
+  --chart-6: #64748b;
   color-scheme: light;
 }
 
@@ -200,6 +213,12 @@
   --mist-far: #15262a;
   --mist-mid: #1a2f33;
   --mist-near: #20393d;
+  --chart-1: #6fd0be;
+  --chart-2: #6eb5f2;
+  --chart-3: #e0b85a;
+  --chart-4: #e07268;
+  --chart-5: #b294f2;
+  --chart-6: #8aa3a0;
   color-scheme: dark;
 }
 
@@ -240,6 +259,12 @@
   --mist-far: #242830;
   --mist-mid: #2a2f39;
   --mist-near: #313743;
+  --chart-1: #61afef;
+  --chart-2: #56b6c2;
+  --chart-3: #e5c07b;
+  --chart-4: #e06c75;
+  --chart-5: #c678dd;
+  --chart-6: #8c95a6;
   color-scheme: dark;
 }
 

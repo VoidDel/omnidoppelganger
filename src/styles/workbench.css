@@ -27,33 +27,6 @@
   gap: 2px;
 }
 
-.icon-button.small {
-  width: 26px;
-  height: 26px;
-  min-width: 26px;
-  min-height: 26px;
-  padding: 0;
-}
-
-.icon-button.small.active {
-  background: var(--jade-tint);
-  color: var(--jade-tint-ink);
-}
-
-.icon-button.small.done {
-  color: var(--jade);
-}
-
-.icon-button.tiny {
-  width: 20px;
-  height: 20px;
-  min-width: 20px;
-  min-height: 20px;
-  padding: 0;
-  font-size: 12px;
-  line-height: 1;
-}
-
 .explorer-scroll {
   flex: 1;
   min-height: 0;
@@ -651,19 +624,6 @@
   background: var(--sheet);
 }
 
-.viewer-placeholder {
-  padding: 40px 24px;
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 14px;
-}
-
-.viewer-placeholder.failed {
-  color: var(--cinnabar);
-}
-
 .viewer-markdown {
   max-width: none;
   padding: 28px 36px 56px;
@@ -1174,7 +1134,7 @@
   overflow-y: auto;
   padding: 4px;
   border: 1px solid var(--line-strong);
-  border-radius: 9px;
+  border-radius: var(--r-control);
   background: var(--sheet);
   box-shadow: 0 10px 28px rgb(16 27 29 / 0.24);
   display: flex;
@@ -1188,7 +1148,7 @@
   min-width: 0;
   padding: 6px 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: calc(var(--r-control) - 2px);
   background: transparent;
   color: var(--ink);
   font-size: var(--t-micro);
@@ -1587,9 +1547,9 @@
 }
 
 .git-ref-chip.tag {
-  color: #b47c18;
-  border-color: color-mix(in srgb, #d9a441 55%, var(--line));
-  background: color-mix(in srgb, #d9a441 14%, transparent);
+  color: var(--amber-ink);
+  border-color: color-mix(in srgb, var(--gold) 55%, var(--line));
+  background: color-mix(in srgb, var(--gold) 14%, transparent);
 }
 
 .git-ref-chip.more {
@@ -1751,9 +1711,9 @@
   padding: 8px 10px;
   border: 1px solid var(--line);
   border-left: 3px solid var(--jade);
-  border-radius: 6px;
+  border-radius: var(--r-control);
   background: var(--panel);
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--text);
   font-size: var(--t-small);
   max-width: 680px;
   display: flex;
@@ -1778,7 +1738,7 @@
   width: 100%;
   resize: vertical;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--r-control);
   background: var(--sheet);
   color: var(--ink);
   padding: 6px 8px;
@@ -1829,7 +1789,7 @@
 
 .diff-review-item {
   padding: 6px 8px;
-  border-radius: 6px;
+  border-radius: var(--r-control);
   background: var(--sheet);
   border: 1px solid var(--line);
 }
@@ -1839,7 +1799,7 @@
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  font-size: 11px;
+  font-size: var(--t-tiny);
   color: var(--ink-2);
 }
 
@@ -2232,7 +2192,7 @@ button.diff-no.new:hover:not(:disabled) {
   min-width: 184px;
   padding: 5px;
   border: 1px solid var(--line-strong);
-  border-radius: 9px;
+  border-radius: var(--r-control);
   background: var(--sheet);
   box-shadow: 0 10px 28px rgb(16 27 29 / 0.24);
   display: flex;
@@ -2245,7 +2205,7 @@ button.diff-no.new:hover:not(:disabled) {
   width: 100%;
   padding: 6px 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: calc(var(--r-control) - 2px);
   background: transparent;
   color: var(--ink);
   font-size: var(--t-small);
@@ -2272,4 +2232,55 @@ button.diff-no.new:hover:not(:disabled) {
   height: 1px;
   margin: 3px 6px;
   background: var(--line);
+}
+
+/* PR creation box inside GitPanel */
+.git-pr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.git-pr-meta {
+  font-size: var(--t-micro);
+}
+
+.git-pr-draft {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--t-micro);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.git-pr-warn {
+  margin: 0;
+  font-size: var(--t-micro);
+  color: var(--cinnabar-ink);
+}
+
+.git-pr-input {
+  width: 100%;
+}
+
+.git-pr-body {
+  width: 100%;
+  font-size: var(--t-small);
+  resize: vertical;
+}
+
+.git-pr-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.git-pr-base {
+  width: 96px;
+}
+
+.git-pr-submit {
+  margin-left: auto;
 }
