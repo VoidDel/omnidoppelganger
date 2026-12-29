@@ -4672,3 +4672,29 @@ async fn stop_subagent_cancels_one_running_background_child() {
     assert_eq!(session.status(), Status::Idle);
     assert_eq!(session.children()[0].status(), Status::Idle);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_command_with_wrong_parameter_name_returns_immediate_error_without_empty_approval() {
+    let script = vec![
+        calls(&[("bad-cmd", "run_command", json!({ "CommandLine": "echo hello" }))]),
+        says("Fixed parameter name."),
+    ];
+    let fixture = fixture(ScriptedLlm::new(script, None));
+    fixture.session.set_mode(Mode::Auto).unwrap();
+    fixture.session.send("run echo".into());
+    fixture.session.wait_idle().await;
+
+    let kinds = fixture.kinds();
+    assert!(
+        kinds.iter().all(|k| k != "approval/requested"),
+        "missing `command` parameter must never emit an empty approval prompt: {kinds:?}"
+    );
+    assert!(
+        kinds.iter().all(|k| k != "guardian/reviewed"),
+        "missing `command` parameter must never invoke guardian: {kinds:?}"
+    );
+    let results = fixture.results();
+    assert_eq!(results.len(), 1);
+    assert!(results[0].1);
+    assert!(results[0].2.contains("`command`"), "{}", results[0].2);
+}

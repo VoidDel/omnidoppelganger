@@ -2376,6 +2376,10 @@ impl<L: Llm> Inner<L> {
                         }
                     }
                 }
+                if let Verdict::Invalid(message) = verdict {
+                    self.tool_result(&id, &name, message.to_string(), true, Value::Null)?;
+                    continue;
+                }
                 if let Verdict::Refuse(message) = verdict {
                     self.tool_result(&id, &name, message.to_string(), true, json!({ "refused": true }))?;
                     continue;

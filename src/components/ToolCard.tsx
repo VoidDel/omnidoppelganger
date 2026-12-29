@@ -1204,7 +1204,13 @@ export function SignSheet({ tool, mode, frozen, onDecide }: SignSheetProps) {
           </span>
         )}
       </div>
-      <div className="sign-detail">{approval.detail}</div>
+      <div className="sign-detail">
+        {approval.detail.trim()
+          ? approval.detail
+          : Object.keys(tool.input).length > 0
+            ? JSON.stringify(tool.input, null, 2)
+            : "（未提供命令或参数内容）"}
+      </div>
       {/* Why it comes to 本尊 at all: the 护法 would not let it pass, or could not be asked. */}
       {tool.review && !tool.review.allowed && (
         <p className="sign-review">

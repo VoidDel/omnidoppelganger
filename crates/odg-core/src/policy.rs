@@ -57,8 +57,11 @@ pub const PLAN_REFUSAL: &str = "Plan mode is on, so files cannot be changed. Kee
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Allow,
-    /// Not run and not asked about: the tool gets this message as an error result.
+    /// Not run and not asked about: the tool gets this message as a policy refusal.
     Refuse(&'static str),
+    /// Malformed or missing required tool parameters: return an immediate tool error
+    /// without invoking the guardian or showing an empty approval prompt to the user.
+    Invalid(&'static str),
     Ask {
         /// The rule that asked: `command`, `unsandboxed`, `edit`, `mcp`, `web`, `search`, `outside_read`, `outside_write`,
         /// `git_write`, `install_skill`, or `add_mcp_server`.
@@ -97,6 +100,11 @@ fn command_detail(command: &str, input: &Value, workspace: &Path) -> String {
 pub fn check_in(mode: Mode, tool: &str, input: &Value, workspace: &Path, sandboxed: bool) -> Verdict {
     if let Some(verdict) = installing(mode, tool, input, workspace) {
         return verdict;
+    }
+    if tool == "run_command" && input["command"].as_str().map(str::trim).unwrap_or_default().is_empty() {
+        return Verdict::Invalid(
+            "`run_command` requires a non-empty `command` string parameter (use the exact field name `command`).",
+        );
     }
     if mode == Mode::Bypass {
         return Verdict::Allow;
@@ -179,6 +187,24 @@ fn installing(mode: Mode, tool: &str, input: &Value, workspace: &Path) -> Option
             "Nothing is installed in plan mode. Put the installation in the plan, for the user to carry out.",
         ));
     }
+    match tool {
+        "install_skill" if input["source"].as_str().map(str::trim).unwrap_or_default().is_empty() => {
+            return Some(Verdict::Invalid(
+                "`install_skill` requires a non-empty `source` string parameter.",
+            ));
+        }
+        "install_plugin" if input["source"].as_str().map(str::trim).unwrap_or_default().is_empty() => {
+            return Some(Verdict::Invalid(
+                "`install_plugin` requires a non-empty `source` string parameter.",
+            ));
+        }
+        "add_mcp_server" if input["name"].as_str().map(str::trim).unwrap_or_default().is_empty() => {
+            return Some(Verdict::Invalid(
+                "`add_mcp_server` requires a non-empty `name` string parameter.",
+            ));
+        }
+        _ => {}
+    }
     let reason = match tool {
         "install_skill" => "install_skill",
         "install_plugin" => "install_plugin",
@@ -225,6 +251,11 @@ pub fn check(mode: Mode, tool: &str, input: &Value, workspace: &Path) -> Verdict
         "team_message" => Verdict::Allow,
         "run_command" => {
             let command = input["command"].as_str().unwrap_or_default();
+            if command.trim().is_empty() {
+                return Verdict::Invalid(
+                    "`run_command` requires a non-empty `command` string parameter (use the exact field name `command`).",
+                );
+            }
             let detail = command_detail(command, input, workspace);
             if let Some(dir) = command_cwd(input, workspace)
                 && (!inside_workspace(workspace, &dir) || in_git_directory(workspace, &dir))
@@ -324,16 +355,28 @@ pub fn check(mode: Mode, tool: &str, input: &Value, workspace: &Path) -> Verdict
         },
         // What is typed into a running program can make it do anything it does: each input is asked about, and
         // allowing it for the session covers that one job.
-        "command_input" => Verdict::Ask {
-            reason: "input",
-            detail: typed(input),
-            grant: Some(format!("input:{}", input["job"].as_str().unwrap_or_default())),
-        },
-        "web_search" => Verdict::Ask {
-            reason: "search",
-            detail: input["query"].as_str().unwrap_or_default().to_string(),
-            grant: Some("search".to_string()),
-        },
+        "command_input" => {
+            let job = input["job"].as_str().map(str::trim).unwrap_or_default();
+            if job.is_empty() {
+                return Verdict::Invalid("`command_input` requires a non-empty `job` string parameter.");
+            }
+            Verdict::Ask {
+                reason: "input",
+                detail: typed(input),
+                grant: Some(format!("input:{job}")),
+            }
+        }
+        "web_search" => {
+            let query = input["query"].as_str().map(str::trim).unwrap_or_default();
+            if query.is_empty() {
+                return Verdict::Invalid("`web_search` requires a non-empty `query` string parameter.");
+            }
+            Verdict::Ask {
+                reason: "search",
+                detail: query.to_string(),
+                grant: Some("search".to_string()),
+            }
+        }
         // A picture writes a file and is paid for: what it shows, and where it goes, are put to the user.
         "generate_image" if mode == Mode::Plan => Verdict::Refuse(
             "Nothing is painted in plan mode: a picture writes a file and is paid for. Put it in the plan.",
@@ -341,15 +384,18 @@ pub fn check(mode: Mode, tool: &str, input: &Value, workspace: &Path) -> Verdict
         "generate_image" if in_git_directory(workspace, &path("path")) => Verdict::Refuse(
             "Pictures cannot be saved inside a .git directory. Choose a path elsewhere in the workspace.",
         ),
-        "generate_image" => Verdict::Ask {
-            reason: "image",
-            detail: format!(
-                "{}\n→ {}",
-                input["prompt"].as_str().unwrap_or_default().trim(),
-                path("path").to_string_lossy()
-            ),
-            grant: Some("image".to_string()),
-        },
+        "generate_image" => {
+            let prompt = input["prompt"].as_str().map(str::trim).unwrap_or_default();
+            let raw_path = input["path"].as_str().map(str::trim).unwrap_or_default();
+            if prompt.is_empty() || raw_path.is_empty() {
+                return Verdict::Invalid("`generate_image` requires non-empty `prompt` and `path` string parameters.");
+            }
+            Verdict::Ask {
+                reason: "image",
+                detail: format!("{prompt}\n→ {}", path("path").to_string_lossy()),
+                grant: Some("image".to_string()),
+            }
+        }
         "fetch_url" => {
             let url = input["url"].as_str().unwrap_or_default();
             match crate::web::host(url) {
@@ -373,10 +419,16 @@ pub fn check(mode: Mode, tool: &str, input: &Value, workspace: &Path) -> Verdict
         // allowed for good if the user says so.
         "read_mcp_resource" if mode == Mode::Auto => Verdict::Allow,
         "read_mcp_resource" => {
-            let server = input["server"].as_str().unwrap_or_default();
+            let server = input["server"].as_str().map(str::trim).unwrap_or_default();
+            let uri = input["uri"].as_str().map(str::trim).unwrap_or_default();
+            if server.is_empty() || uri.is_empty() {
+                return Verdict::Invalid(
+                    "`read_mcp_resource` requires non-empty `server` and `uri` string parameters.",
+                );
+            }
             Verdict::Ask {
                 reason: "mcp_resource",
-                detail: format!("{server} · {}", input["uri"].as_str().unwrap_or_default()),
+                detail: format!("{server} · {uri}"),
                 grant: Some(format!("mcp-resource:{server}")),
             }
         }
@@ -441,8 +493,60 @@ mod tests {
         match verdict {
             Verdict::Allow => None,
             Verdict::Refuse(_) => Some("refused"),
+            Verdict::Invalid(_) => Some("invalid"),
             Verdict::Ask { reason, .. } => Some(reason),
         }
+    }
+
+    #[test]
+    fn missing_required_arguments_return_invalid_instead_of_empty_approval() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path();
+        // Hallucinated parameter name (e.g. `CommandLine` instead of `command`) must never produce an empty approval.
+        for mode in [Mode::Manual, Mode::Edit, Mode::Plan, Mode::Auto, Mode::Bypass] {
+            assert!(matches!(
+                check_in(mode, "run_command", &json!({ "CommandLine": "cargo test" }), workspace, false),
+                Verdict::Invalid(msg) if msg.contains("`command`")
+            ));
+            assert!(matches!(
+                check_in(
+                    mode,
+                    "run_command",
+                    &json!({ "command": "   ", "unsandboxed": true }),
+                    workspace,
+                    true
+                ),
+                Verdict::Invalid(_)
+            ));
+        }
+        assert!(matches!(
+            super::check(Mode::Edit, "web_search", &json!({}), workspace),
+            Verdict::Invalid(_)
+        ));
+        assert!(matches!(
+            super::check(Mode::Edit, "command_input", &json!({ "text": "y" }), workspace),
+            Verdict::Invalid(_)
+        ));
+        assert!(matches!(
+            super::check(Mode::Edit, "install_skill", &json!({}), workspace),
+            Verdict::Invalid(_)
+        ));
+        assert!(matches!(
+            super::check(Mode::Edit, "install_plugin", &json!({}), workspace),
+            Verdict::Invalid(_)
+        ));
+        assert!(matches!(
+            super::check(Mode::Edit, "add_mcp_server", &json!({}), workspace),
+            Verdict::Invalid(_)
+        ));
+        assert!(matches!(
+            super::check(Mode::Edit, "generate_image", &json!({ "path": "a.png" }), workspace),
+            Verdict::Invalid(_)
+        ));
+        assert!(matches!(
+            super::check(Mode::Edit, "read_mcp_resource", &json!({ "server": "s" }), workspace),
+            Verdict::Invalid(_)
+        ));
     }
 
     fn check(tool: &str, input: &Value, workspace: &Path) -> Verdict {
