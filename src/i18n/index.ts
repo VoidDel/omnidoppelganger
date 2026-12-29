@@ -27,6 +27,23 @@ export function resolveLocale(raw?: string | null): Locale {
   return "zh-CN";
 }
 
+/**
+ * Couples Chinese wording style to the active UI theme:
+ * - English ("en") stays English regardless of visual style.
+ * - "talisman" (传统符箓) always pairs with poetic xianxia Chinese ("zh-CN").
+ * - "modern" (现代简约) always pairs with modern engineering Chinese ("zh-plain").
+ */
+export function resolveEffectiveLocale(
+  rawLocale?: string | null,
+  uiStyle?: "modern" | "talisman" | null,
+): Locale {
+  const base = resolveLocale(rawLocale);
+  if (base === "en") return "en";
+  if (uiStyle === "talisman") return "zh-CN";
+  if (uiStyle === "modern") return "zh-plain";
+  return base;
+}
+
 export function htmlLangOf(locale: Locale): "zh-CN" | "en" {
   return locale === "en" ? "en" : "zh-CN";
 }

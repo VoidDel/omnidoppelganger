@@ -1,4 +1,5 @@
 import { type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { t, useI18n } from "../i18n";
 import { inFlight, land } from "../lib/flight";
 import { type Item, type Row, type StreamBlock, type ToolItem, documentLabel, fileSize, shortCount, undoableTurns } from "../lib/fold";
 import { useMenuFocus } from "../lib/menuFocus";
@@ -75,21 +76,21 @@ const time = (ts: string) => new Date(ts).toLocaleTimeString([], { hour: "2-digi
 function notice(reason: string, error: string | null): string {
   switch (reason) {
     case "cancelled":
-      return "本尊收回了分身。";
+      return t("transcript.noticeCancelled");
     case "steered":
-      return "本尊立即传音，已切入新指令。";
+      return t("transcript.noticeSteered");
     case "refusal":
-      return "此事分身不肯接：模型拒绝了这个请求。";
+      return t("transcript.noticeRefusal");
     case "max_tokens":
-      return "分身一口气说得太长，被截断了，截断的操作没有执行。可以让它分几步来。";
+      return t("transcript.noticeMaxTokens");
     case "step_limit":
-      return "这一轮步骤太多，分身自行收功了。";
+      return t("transcript.noticeStepLimit");
     case "interrupted":
-      return "上次关闭应用时，分身这一轮还没收功。";
+      return t("transcript.noticeInterrupted");
     default:
       return error === "no API key is configured"
-        ? "还没有这个宗门（模型供应商）的 API 密钥，分身出不了关。到设置里填上，再传一次令。"
-        : `这一轮走火了，已经停下：${error ?? "原因不明"}`;
+        ? t("transcript.noticeNoKey")
+        : t("transcript.noticeError", { error: error ?? "unknown" });
   }
 }
 
@@ -118,11 +119,12 @@ function ThinkingDisclosure({ summary, text }: { summary: ReactNode; text: strin
 }
 
 function ItemView({ item, mode, family, frozen, onDecide, onAnswer, onForward }: ItemViewProps) {
+  const { t: tr } = useI18n();
   switch (item.kind) {
     case "text":
       return <ModelText text={item.text} onForward={onForward} />;
     case "thinking":
-      return <ThinkingDisclosure summary="分身推演了一番" text={item.text} />;
+      return <ThinkingDisclosure summary={tr("transcript.thinkingSummary")} text={item.text} />;
     case "tool":
       if (item.question) return <QuestionSheet tool={item} frozen={frozen} onAnswer={onAnswer} />;
       if (presented(item)) return <PlanCard tool={item} />;
@@ -133,7 +135,7 @@ function ItemView({ item, mode, family, frozen, onDecide, onAnswer, onForward }:
     case "fallback":
       return (
         <div className="notice">
-          {item.from} 没有接这个请求，改由 {item.to} 继续。
+          {item.from} → {item.to}
         </div>
       );
     case "compacted":
@@ -141,9 +143,9 @@ function ItemView({ item, mode, family, frozen, onDecide, onAnswer, onForward }:
         <ThinkingDisclosure
           summary={
             <>
-              分身把约 {shortCount(item.tokensBefore)} token 的前情凝成了一段摘要
-              {item.focus ? `（重点保留：${item.focus}）` : ""}
-              {item.keptFromTurn ? `，并原样保留了第 ${item.keptFromTurn} 轮起的近期上下文` : "，之后只凭摘要接着做"}
+              {tr("transcript.compactedSummary", { tokens: shortCount(item.tokensBefore) })}
+              {item.focus ? `（${item.focus}）` : ""}
+              {item.keptFromTurn ? `（#${item.keptFromTurn}+）` : ""}
             </>
           }
           text={item.summary}
@@ -151,9 +153,9 @@ function ItemView({ item, mode, family, frozen, onDecide, onAnswer, onForward }:
       );
     case "instructions":
       return item.content ? (
-        <ThinkingDisclosure summary={`分身读了洞府里的 ${item.path}，之后都照里面的规矩办事`} text={item.content} />
+        <ThinkingDisclosure summary={tr("transcript.instructionsSummary", { path: item.path })} text={item.content} />
       ) : (
-        <div className="notice">{item.path} 不在了，分身不再照它办事。</div>
+        <div className="notice">{item.path}</div>
       );
     case "restored":
       return (
@@ -202,6 +204,7 @@ function Made({ files, snapshots }: { files: string[]; snapshots?: Record<string
     return { plainFiles: plain, imageFiles: images };
   }, [visibleFiles]);
 
+  const { t: tr } = useI18n();
   const useGallery = imageFiles.length > 1;
 
   return (
@@ -210,7 +213,7 @@ function Made({ files, snapshots }: { files: string[]; snapshots?: Record<string
         <button type="button" className="made-toggle" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
           <Icon name="chevron-right" size={13} className={open ? "made-caret open" : "made-caret"} />
           <span className="made-summary">
-            这一轮在洞府里留下了 <strong>{files.length}</strong> 个文件
+            {tr("transcript.madeFiles", { count: files.length })}
           </span>
           {!open && (
             <span className="made-preview mono" title={previewNames}>
@@ -220,7 +223,7 @@ function Made({ files, snapshots }: { files: string[]; snapshots?: Record<string
           <span className="made-toggle-word">{open ? "收起" : "展开"}</span>
         </button>
       ) : (
-        <p className="made-head">这一轮在洞府里留下了 {files.length} 个文件</p>
+        <p className="made-head">{tr("transcript.madeFiles", { count: files.length })}</p>
       )}
       {open && (
         <div className={`made-body${files.length > MADE_COLLAPSE_THRESHOLD ? " scrollable" : ""}`}>
@@ -469,7 +472,7 @@ function UndoButton({ turn, onUndo }: { turn: number; onUndo: (turn: number) => 
         type="button"
         className="icon-button danger"
         aria-expanded={asking}
-        title="撤回这一轮起的改动：分身从这一轮起改的文件恢复原样"
+        title={t("transcript.undoTitle")}
         onClick={() => setAsking(!asking)}
       >
         <Icon name="arrow-counterclockwise" size={14} />
@@ -807,7 +810,8 @@ const TurnRow = memo(function TurnRow({
   onAttachImageToMain,
   onAttachImageToAside,
 }: TurnRowProps) {
-  const who = task === "agent" ? "主分身交办" : task === "schedule" ? "功课交办" : row.prompt.steering ? "中途传音" : null;
+  const { t: tr } = useI18n();
+  const who = task === "agent" ? tr("transcript.whoAgent") : task === "schedule" ? tr("transcript.whoSchedule") : row.prompt.steering ? tr("transcript.whoSteered") : null;
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   useEffect(() => {
     if (!copiedKey) return;
@@ -824,11 +828,11 @@ const TurnRow = memo(function TurnRow({
             <button
               type="button"
               className="icon-button"
-              title="从这里分叉：另起一个分身，带着这句话之前的对话，这句话放回输入框，改了再传。只分对话，洞府里的文件还是现在的样子"
+              title={tr("transcript.forkHereTitle")}
               onClick={() => onFork?.(row.turn, row.prompt.text)}
             >
               <Icon name="signpost-split" size={14} />
-              <span className="sr-only">从这里分叉</span>
+              <span className="sr-only">{tr("transcript.forkHereLabel")}</span>
             </button>
           )}
           <span className="said-when">
@@ -836,9 +840,15 @@ const TurnRow = memo(function TurnRow({
             {time(row.prompt.ts)}
           </span>
         </div>
-        <div className="original" title={`${who ?? "本尊"}，${time(row.prompt.ts)}`}>
+        <div className="original" title={`${who ?? tr("transcript.whoUser")}，${time(row.prompt.ts)}`}>
           <span className="seal" aria-hidden="true">
-            {task === "agent" ? "遣" : task === "schedule" ? "课" : row.prompt.steering ? "音" : "令"}
+            {task === "agent"
+              ? tr("transcript.sealAgent")
+              : task === "schedule"
+                ? tr("transcript.sealSchedule")
+                : row.prompt.steering
+                  ? tr("transcript.sealSteer")
+                  : tr("transcript.sealOrder")}
           </span>
           <div className="original-content">
             {row.prompt.text && <SaidText text={row.prompt.text} />}
@@ -1545,11 +1555,11 @@ export function Transcript({
                 <button
                   type="button"
                   className="selection-quote-btn"
-                  title="将选中内容作为引用填入当前分身输入框"
+                  title={t("transcript.quoteToMain")}
                   onClick={() => sendSelectionQuote("main")}
                 >
                   <Icon name="quote" size={13} />
-                  <span>引用到分身</span>
+                  <span>{t("transcript.quoteToMain")}</span>
                 </button>
               )}
               {onQuoteToMain && onQuoteToAside && <span className="selection-quote-sep" aria-hidden="true" />}
@@ -1557,11 +1567,11 @@ export function Transcript({
                 <button
                   type="button"
                   className="selection-quote-btn"
-                  title="打开侧边栏旁聊并引用选中内容提问（不打断主分身）"
+                  title={t("transcript.quoteToAside")}
                   onClick={() => sendSelectionQuote("aside")}
                 >
                   <Icon name="chat-left-quote" size={13} />
-                  <span>旁聊提问</span>
+                  <span>{t("transcript.quoteToAside")}</span>
                 </button>
               )}
             </div>
@@ -1623,7 +1633,7 @@ export function Transcript({
                             onQuoteToAside(quote);
                           }}
                         >
-                          旁聊提问
+                          {t("transcript.quoteToAside")}
                         </button>
                       )}
                       {!frozen && onForward && (
@@ -1637,7 +1647,7 @@ export function Transcript({
                             onForward(trimmedSel);
                           }}
                         >
-                          转给主分身
+                          {t("transcript.forwardToMain")}
                         </button>
                       )}
                       {(hasMiddleSection || hasScrollSection) && <div className="tree-context-sep" role="separator" />}

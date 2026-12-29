@@ -16,7 +16,7 @@ import { useSessionController } from "./hooks/useSessionController";
 import { reviewTaskPrompt, useSlashCommands } from "./hooks/useSlashCommands";
 import { useWorkbenchState } from "./hooks/useWorkbenchState";
 import { useWorkspaceGitSync } from "./hooks/useWorkspaceGitSync";
-import { formatMessage, I18nProvider, resolveLocale } from "./i18n";
+import { formatMessage, I18nProvider, resolveEffectiveLocale } from "./i18n";
 import { api } from "./lib/api";
 import { forwarded } from "./lib/aside";
 import { hydratePriceCatalog } from "./lib/pricing";
@@ -59,7 +59,10 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("model");
   const [capabilitiesTab, setCapabilitiesTab] = useState<CapabilitiesTab>("all");
-  const locale = resolveLocale(state.settings?.settings.locale);
+  const locale = resolveEffectiveLocale(
+    state.settings?.settings.locale,
+    state.settings?.settings.ui_style ?? "modern",
+  );
   useTheme(
     state.settings?.settings.theme,
     state.settings?.settings.light_theme,

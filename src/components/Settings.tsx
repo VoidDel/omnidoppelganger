@@ -1,6 +1,6 @@
 import "../styles/pages.css";
 import { Suspense, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
-import { LOCALE_OPTIONS, resolveLocale, useI18n } from "../i18n";
+import { LOCALE_OPTIONS, resolveEffectiveLocale, useI18n } from "../i18n";
 import { api, type BackgroundJob } from "../lib/api";
 import { effortName, effortNote } from "../lib/efforts";
 import { localizeBackendError } from "../lib/errorCode";
@@ -793,7 +793,7 @@ export function SettingsPage({
   );
 
   const chosen = view.providers.find((provider) => provider.id === settings.provider);
-  const note = effortNote(chosen);
+  const note = effortNote(chosen, locale);
   // What the chosen provider says it serves, asked again when the provider or its key changes.
   const [served, setServed] = useState<{ models: [string, string][]; why: string | null }>({ models: [], why: null });
   const keyed = view.keys[settings.provider]?.source ?? "none";
@@ -857,13 +857,13 @@ export function SettingsPage({
   });
 
   const tabs: { id: SettingsTab; group: "app" | "model"; name: string; hint: string; icon: string }[] = [
-    { id: "general", group: "app", name: "通用", hint: "后台驻留、系统托盘、功课守护、独立后台任务与命令行工具", icon: "gear" },
+    { id: "general", group: "app", name: t("settings.tabGeneral"), hint: t("settings.tabGeneralHint"), icon: "gear" },
     { id: "look", group: "app", name: t("settings.tabLook"), hint: t("settings.tabLookHint"), icon: "circle-half" },
     { id: "rules", group: "app", name: t("settings.tabRules"), hint: t("settings.tabRulesHint"), icon: "shield-check" },
     { id: "about", group: "app", name: t("settings.tabAbout"), hint: t("settings.tabAboutHint"), icon: "info-circle" },
     { id: "model", group: "model", name: t("settings.tabModel"), hint: t("settings.tabModelHint"), icon: "journal-text" },
     { id: "ledger", group: "model", name: t("settings.tabLedger"), hint: t("settings.tabLedgerHint"), icon: "bar-chart-fill" },
-    { id: "memory", group: "model", name: "识海", hint: "跨会话长期记忆：全局偏好与各洞府约定", icon: "brain" },
+    { id: "memory", group: "model", name: t("settings.tabMemory"), hint: t("settings.tabMemoryHint"), icon: "brain" },
     { id: "plugins", group: "model", name: t("nav.plugins"), hint: t("nav.pluginsTitle"), icon: "box-seam" },
     { id: "skills", group: "model", name: t("nav.skills"), hint: t("nav.skillsTitle"), icon: "book" },
     { id: "mcp", group: "model", name: t("nav.mcp"), hint: t("nav.mcpTitle"), icon: "bell" },
@@ -947,7 +947,7 @@ export function SettingsPage({
   const activeLightTheme = settings.light_theme ?? "aurora";
   const activeDarkTheme = settings.dark_theme ?? "midnight";
   const modeOptions = modesFor(locale);
-  const currentLocale = resolveLocale(settings.locale ?? locale);
+  const currentLocale = resolveEffectiveLocale(settings.locale ?? locale, activeUiStyle);
   const localeCards = LOCALE_OPTIONS.map((opt) => ({
     value: opt.value,
     name:
@@ -1058,14 +1058,14 @@ export function SettingsPage({
         />
         <section className="settings-card">
           <h2>
-            默认分身
-            <Info>新化出的分身照这里的来。已经化出的不受影响，要换心法在它输入框下方换。</Info>
+            {t("settings.defaultAgentHeading")}
+            <Info>{t("settings.defaultAgentInfo")}</Info>
           </h2>
           <div className="settings-card-grid">
           <div className="field">
             <div className="label-line">
-              <label htmlFor="default-provider">宗门（模型供应商）</label>
-              <Info>只列上面已有的宗门。要用别家，先点「新增宗门」把它添进来。</Info>
+              <label htmlFor="default-provider">{t("settings.defaultProviderLabel")}</label>
+              <Info>{t("settings.defaultProviderInfo")}</Info>
             </div>
             <div className="inline model-row">
               {/* Only the 宗门 in the list above: one that is not set up could not answer. */}
@@ -1080,8 +1080,8 @@ export function SettingsPage({
           </div>
           <div className="field">
             <div className="label-line">
-              <label htmlFor="default-model">心法（模型）</label>
-              <Info>可以从列表里选，也可以直接填模型 ID。列表是向这个宗门问来的；问不到时，用内置的几门。</Info>
+              <label htmlFor="default-model">{t("settings.defaultModelLabel")}</label>
+              <Info>{t("settings.defaultModelInfo")}</Info>
             </div>
             <div className="inline model-row">
               <Combo
@@ -1097,23 +1097,23 @@ export function SettingsPage({
                 type="button"
                 className={`icon-button ${asking ? "turning" : ""}`}
                 disabled={asking || keyed === "none"}
-                title={keyed === "none" ? "先给这个宗门填上密钥，才问得到它的心法" : asking ? "正在问……" : `再向 ${chosen?.name ?? settings.provider} 问一遍它有哪些心法`}
+                title={keyed === "none" ? t("settings.modelsNoKey") : asking ? t("settings.modelsAsking", { name: chosen?.name ?? settings.provider }) : t("cap.refreshBtn")}
                 onClick={() => setAsked((times) => times + 1)}
               >
                 <Icon name="arrow-repeat" size={16} />
-                <span className="sr-only">刷新心法列表</span>
+                <span className="sr-only">{t("cap.refreshBtn")}</span>
               </button>
             </div>
             {/* How asking the provider for its models stands: said in a line, since it is what the list above holds. */}
             {(asking || served.models.length > 0 || served.why || keyed === "none") && (
               <p className="hint">
                 {asking
-                  ? `正在向 ${chosen?.name ?? settings.provider} 问它有哪些心法……`
+                  ? t("settings.modelsAsking", { name: chosen?.name ?? settings.provider })
                   : served.models.length > 0
-                    ? `已向 ${chosen?.name ?? settings.provider} 问到它提供的 ${served.models.length} 门心法。`
+                    ? t("settings.modelsFetched", { name: chosen?.name ?? settings.provider, count: served.models.length })
                     : served.why
-                      ? `没能向 ${chosen?.name ?? settings.provider} 问到心法列表（${served.why}），先用内置的几门，也可以直接填模型 ID。`
-                      : "这个宗门还没填密钥，问不到它的心法列表：先用内置的几门，或直接填模型 ID。"}
+                      ? t("settings.modelsFailed", { name: chosen?.name ?? settings.provider, why: served.why })
+                      : t("settings.modelsNoKey")}
               </p>
             )}
             {/* How much the model itself can hold, and who says so: a fact about the model, so one line, with the way to correct it kept out of sight. */}
@@ -1158,8 +1158,8 @@ export function SettingsPage({
           )}
           <fieldset className="field">
             <legend>
-              境界
-              <Info>境界越高，分身每一步推演得越深，也越慢、越费灵石（额度）。这是新分身的默认，下一次请求起生效；单个分身可以在输入框下方另换境界，换过的就不再跟着这里。</Info>
+              {t("settings.effortHeading")}
+              <Info>{t("settings.effortInfo")}</Info>
             </legend>
             <div className="realms">
               {view.efforts.map((effort) => (
@@ -1175,31 +1175,28 @@ export function SettingsPage({
         </section>
 
         <section className="settings-card">
-          <h2>灵石</h2>
+          <h2>{t("settings.contextHeading")}</h2>
           <div className="field">
             <div className="label-line">
               <span className="field-label" id="context-limit-label">
-                前情上限
+                {t("settings.contextLimitLabel")}
               </span>
-              <Info>
-                每次请求都要把整段对话发给模型，对话越长越费灵石。对话到上限，分身会把前情凝成一段摘要，之后只凭摘要接着做。「自动」按每门心法自己的窗口，用到它的八成：窗口大的心法前情留得长，也更费灵石。「自己定」是一个数（token，最低
-                20000），对所有心法都用它；心法装不下这么多时，按它窗口的八成算。
-              </Info>
+              <Info>{t("settings.contextLimitInfo")}</Info>
             </div>
             <div className="kinds" role="radiogroup" aria-labelledby="context-limit-label">
               <label className="kind">
                 <input type="radio" name="context-limit-kind" checked={settings.context_auto} onChange={() => savePatch({ context_auto: true })} />
-                自动
+                {t("settings.contextAuto")}
               </label>
               <label className="kind">
                 <input type="radio" name="context-limit-kind" checked={!settings.context_auto} onChange={() => savePatch({ context_auto: false })} />
-                自己定
+                {t("settings.contextCustom")}
               </label>
             </div>
             {!settings.context_auto && (
               <>
                 <label htmlFor="context-limit" className="sr-only">
-                  前情上限（token）
+                  {t("settings.contextLimitLabel")} (token)
                 </label>
                 <input id="context-limit" className="input mono" type="number" min={20000} step={10000} {...limit} />
               </>
@@ -1207,14 +1204,18 @@ export function SettingsPage({
             {/* What 自动 comes to for the model in use: the figure that the field would otherwise show. */}
             {settings.context_auto && (
               <p className="hint">
-                按每门心法自己的窗口，用到它的八成，{settings.model} 眼下是 {shortCount(ceiling)}。
+                {t("settings.contextAutoHint", { model: settings.model, tokens: shortCount(ceiling) })}
               </p>
             )}
           </div>
           {/* Said here only when it matters: the model cannot hold as much as the limit asks for. */}
           {!settings.context_auto && settings.context_limit > ceiling && (
             <p className="hint" id="context-capped">
-              {settings.model} 的上下文窗口只有 {shortCount(view.context_window.tokens)}，前情上限最多用到它的八成，所以眼下实际是 {shortCount(ceiling)}。
+              {t("settings.contextCappedHint", {
+                model: settings.model,
+                window: shortCount(view.context_window.tokens),
+                tokens: shortCount(ceiling),
+              })}
             </p>
           )}
         </section>
@@ -1297,11 +1298,11 @@ export function SettingsPage({
           <>
         <section className="settings-card">
           <h2>
-            禁制
-            <Info>已经化出的分身，在输入框下方或按 Shift+Tab 随时换禁制。无论哪种禁制，碰洞府之外的东西、改 .git 里的文件都要请示。</Info>
+            {t("settings.rulesModeHeading")}
+            <Info>{t("settings.rulesModeInfo")}</Info>
           </h2>
           <fieldset className="papers pairs">
-            <legend>新分身起始的禁制</legend>
+            <legend>{t("settings.rulesModeLegend")}</legend>
             {modeOptions.map((option) => (
               <label className="paper" key={option.value}>
                 <span className="name">
@@ -1315,29 +1316,29 @@ export function SettingsPage({
         </section>
 
         <section className="settings-card">
-          <h2>结界（沙箱）</h2>
+          <h2>{t("settings.sandboxHeading")}</h2>
           <div className="label-line">
             <label className="check">
               <input type="checkbox" checked={settings.sandbox && !!view.sandbox_support.Ok} disabled={!view.sandbox_support.Ok} onChange={(event) => savePatch({ sandbox: event.target.checked })} />
-              <span>给洞府布下结界，把分身运行的命令关在里面</span>
+              <span>{t("settings.sandboxToggle")}</span>
             </label>
             <Info>
-              <p>命令只能往洞府和临时目录里写；读文件、联网不受限。连同它启动的一切，比如构建脚本和测试，都改不了洞府之外的文件。</p>
-              <p>禁制照旧：该请示的命令还是请示。命令确实要往别处写时，分身会请示出结界跑一次，每次都要本尊点头。下一条命令起生效。</p>
-              {view.sandbox_support.Ok && <p>用的是系统自带的 {view.sandbox_support.Ok}。</p>}
+              <p>命令只能往工作区和临时目录里写；读文件、联网不受限。连同它启动的一切，比如构建脚本和测试，都改不了工作区之外的文件。</p>
+              <p>权限模式照旧：该确认的命令仍需确认。命令确实要往别处写时，会申请在沙箱外运行一次，每次都需你确认。下一条命令起生效。</p>
+              {view.sandbox_support.Ok && <p>使用系统自带的 {view.sandbox_support.Ok}。</p>}
             </Info>
           </div>
           {/* Why the box cannot be ticked, where it cannot: that is how things stand, so it is said in the open. */}
           {!view.sandbox_support.Ok && (
             <p className="hint" title={view.sandbox_support.Err}>
-              这个系统上还布不了结界，眼下只有 Linux 和 macOS 可以。
+              {t("settings.sandboxUnsupported")}
             </p>
           )}
           {/* Nothing to add directories to where nothing is confined. */}
           <div className="field" hidden={!view.sandbox_support.Ok}>
             <div className="label-line">
               <label htmlFor="sandbox-paths">另外准许写入的目录（一行一个）</label>
-              <Info>结界之外还准命令写的地方，比如包管理器的缓存目录。Git 仓库自己的 .git 目录不用填，已经算在内。</Info>
+              <Info>沙箱之外额外允许命令写入的目录，比如包管理器缓存目录。Git 仓库自己的 .git 目录不用填，已自动处理。</Info>
             </div>
             <textarea
               id="sandbox-paths"
@@ -1356,22 +1357,22 @@ export function SettingsPage({
         </section>
 
         <section className="settings-card">
-          <h2>护法（模型审核）</h2>
+          <h2>{t("settings.guardianHeading")}</h2>
           <div className="label-line">
             <label className="check">
               <input type="checkbox" checked={settings.guardian} onChange={(event) => savePatch({ guardian: event.target.checked })} />
-              <span>放手施为时，请一位护法先审拿不准的命令</span>
+              <span>{t("settings.guardianToggle")}</span>
             </label>
             <Info>
-              <p>护法是另一个模型：它放行的直接跑，它不放行的才请本尊定夺。只管放手施为下规则不放行的命令；别的禁制、改洞府之外的文件、上网、添置新法器照旧请示，全权托付不经护法。</p>
-              <p>护法只看得到本尊说过的话、分身动手前说的打算和命令本身，看不到文件和命令输出里的字。它会看走眼，也会被骗，不是保险；每审一次花一两千 token 的灵石，慢一两秒。</p>
+              <p>审核模型会先检查自动模式下规则未直接放行的命令：审核通过则自动执行，未通过则转交你确认。其余模式、工作区外修改、联网、安装扩展照旧询问。</p>
+              <p>审核模型只查看你的指令、助手的说明和命令本身，不读取文件内容或输出，每次额外消耗约一两千 token。</p>
             </Info>
           </div>
           {settings.guardian && (
             <div className="field">
               <div className="label-line">
-                <label htmlFor="guardian-model">护法的心法（{chosen?.name ?? settings.provider}）</label>
-                <Info>挑一门又快又便宜的。护法和分身用同一个宗门，这里设的是默认宗门的；别的宗门没设时，用分身自己的心法。</Info>
+                <label htmlFor="guardian-model">{t("settings.guardianModelLabel", { name: chosen?.name ?? settings.provider })}</label>
+                <Info>建议挑选响应快且便宜的模型，与当前默认供应商配套；未设时复用会话自身模型。</Info>
               </div>
               <div className="inline model-row">
                 <Combo
@@ -1380,7 +1381,7 @@ export function SettingsPage({
                   options={suggestions.map(([id, name]) => ({ value: id, text: id, note: name === id ? "" : name }))}
                   editable
                   mono
-                  placeholder="留空就用分身自己的心法"
+                  placeholder={t("settings.guardianModelPlaceholder")}
                   onSave={(model) => {
                     const curProvider = latestSettingsRef.current.provider;
                     const { [curProvider]: _, ...others } = latestSettingsRef.current.guardian_models;
@@ -1392,27 +1393,27 @@ export function SettingsPage({
           )}
           <div className="field">
             <div className="label-line">
-              <label htmlFor="approval-timeout">放手施为下，请示等多久（秒）</label>
-              <Info>过了这个时间没人定夺，就自动驳回，分身绕开那一步接着做，并在回报里说明。填 0 就一直等。别的禁制下一直等。</Info>
+              <label htmlFor="approval-timeout">{t("settings.approvalTimeoutLabel")}</label>
+              <Info>超时无人确认则自动拒绝，助手会绕开该步骤继续并回报。填 0 表示一直等待。</Info>
             </div>
             <input id="approval-timeout" className="input mono short" type="number" min={0} step={5} {...timeout} />
           </div>
         </section>
 
-        <section>
-          <h2>通行符（长期许可）</h2>
-          {grants.length === 0 && <p className="muted">还没有发出过通行符。请示时选"此府永准"，就给那一类命令发了一道：之后同一处洞府里，以同样开头的命令过禁制不再请示。</p>}
+        <section className="settings-card">
+          <h2>{t("settings.grantsHeading")}</h2>
+          {grants.length === 0 && <p className="muted">{t("settings.grantsEmpty")}</p>}
           {grants.map(([workspace, kept]) => (
             <div className="provider-card" key={workspace}>
               <div className="who">
                 <strong className="mono">{workspace}</strong>
-                <span className="muted">这处洞府里，持通行符的不再请示：以下面这些开头的命令、这些法器、这些网站</span>
+                <span className="muted">{t("settings.grantsWorkspaceHint")}</span>
               </div>
               {kept.map((grant) => (
                 <div className="provider" key={grant}>
                   <span className="mono">{grantLabel(grant)}</span>
                   <button type="button" className="button text" onClick={() => onRevoke(workspace, grant)}>
-                    收回
+                    {t("settings.grantRevoke")}
                   </button>
                 </div>
               ))}
@@ -1423,13 +1424,13 @@ export function SettingsPage({
         )}
         {tab === "tools" && (
           <>
-        <section>
-          <h2>天机阁（联网搜索）</h2>
+        <section className="settings-card">
+          <h2>{t("settings.searchHeading")}</h2>
           <div className="field">
             <div className="label-line">
-              <label htmlFor="search-engine">向哪家打探</label>
+              <label htmlFor="search-engine">{t("settings.searchLabel")}</label>
               <Info>
-                默认关闭。选「仅用模型自带搜索」时，使用 Anthropic、OpenAI、Google Gemini、Kimi 或 OpenRouter 心法的分身直接调用各自官方搜索（费用算在该家账上，每次先请示）；选智谱通道时走智谱 Web Search API（需 GLM 密钥，换哪家心法都能搜；国际站 z.ai 固定走其自带引擎）。若用其他模型或中转，也可在侧栏「法器」中启用 Exa（免密钥）或 Magpie Search。
+                默认关闭。选「仅用模型自带搜索」时，使用 Anthropic、OpenAI、Google Gemini、Kimi 或 OpenRouter 时直接调用官方搜索；选智谱通道时走智谱 Web Search API（需 GLM 密钥）。也可在 MCP 中启用 Exa（免密钥）或 Magpie Search。
               </Info>
             </div>
             <div className="inline model-row">
@@ -1437,8 +1438,8 @@ export function SettingsPage({
                 id="search-engine"
                 value={settings.search_engine}
                 options={[
-                  { value: "off", text: "关闭（不使用天机阁）" },
-                  { value: "provider", text: "仅用模型自带搜索（Anthropic / OpenAI / Gemini / Kimi / OpenRouter）" },
+                  { value: "off", text: t("settings.searchOff") },
+                  { value: "provider", text: t("settings.searchProviderOnly") },
                   ...view.search_engines.map(([id, what]) => ({ value: id, text: what })),
                 ]}
                 editable={false}
@@ -1493,13 +1494,16 @@ export function SettingsPage({
                   type="radio"
                   name="ui-style"
                   checked={activeUiStyle === "modern"}
-                  onChange={() =>
+                  onChange={() => {
+                    const nextLocale = currentLocale === "en" ? undefined : ("zh-plain" as const);
+                    if (nextLocale) setLocale(nextLocale);
                     savePatch({
                       ui_style: "modern",
+                      ...(nextLocale ? { locale: nextLocale } : {}),
                       ...(activeLightTheme === "light" ? { light_theme: "aurora" } : {}),
                       ...(activeDarkTheme === "dark" ? { dark_theme: "midnight" } : {}),
-                    })
-                  }
+                    });
+                  }}
                 />
                 {t("settings.styleModern")}
               </span>
@@ -1511,13 +1515,16 @@ export function SettingsPage({
                   type="radio"
                   name="ui-style"
                   checked={activeUiStyle === "talisman"}
-                  onChange={() =>
+                  onChange={() => {
+                    const nextLocale = currentLocale === "en" ? undefined : ("zh-CN" as const);
+                    if (nextLocale) setLocale(nextLocale);
                     savePatch({
                       ui_style: "talisman",
+                      ...(nextLocale ? { locale: nextLocale } : {}),
                       ...(activeLightTheme === "aurora" || activeLightTheme === "paper" ? { light_theme: "light" } : {}),
                       ...(activeDarkTheme === "midnight" || activeDarkTheme === "graphite" ? { dark_theme: "dark" } : {}),
-                    })
-                  }
+                    });
+                  }}
                 />
                 {t("settings.styleTalisman")}
               </span>
@@ -1629,7 +1636,23 @@ export function SettingsPage({
                     checked={currentLocale === card.value}
                     onChange={() => {
                       setLocale(card.value);
-                      savePatch({ locale: card.value });
+                      if (card.value === "zh-CN") {
+                        savePatch({
+                          locale: "zh-CN",
+                          ui_style: "talisman",
+                          ...(activeLightTheme === "aurora" || activeLightTheme === "paper" ? { light_theme: "light" } : {}),
+                          ...(activeDarkTheme === "midnight" || activeDarkTheme === "graphite" ? { dark_theme: "dark" } : {}),
+                        });
+                      } else if (card.value === "zh-plain") {
+                        savePatch({
+                          locale: "zh-plain",
+                          ui_style: "modern",
+                          ...(activeLightTheme === "light" ? { light_theme: "aurora" } : {}),
+                          ...(activeDarkTheme === "dark" ? { dark_theme: "midnight" } : {}),
+                        });
+                      } else {
+                        savePatch({ locale: card.value });
+                      }
                     }}
                   />
                   {card.name}
@@ -1655,6 +1678,7 @@ export function SettingsPage({
 
 /** Subscription quota overview in Settings (Antigravity & Kimi Code Coding Plan). */
 function ModelUsageSection({ hasAgy, kimiProviderId }: { hasAgy: boolean; kimiProviderId: string | null }) {
+  const { t } = useI18n();
   const agyQuota = useAntigravityQuota(hasAgy);
   const kimiQuota = useKimiQuota(kimiProviderId);
 
@@ -1663,13 +1687,13 @@ function ModelUsageSection({ hasAgy, kimiProviderId }: { hasAgy: boolean; kimiPr
       <section className="ledger-pane">
         <div className="usage-head">
           <h2>
-            订阅额度
+            {t("settings.subscriptionHeading")}
             <Info>自动查询 Antigravity（agy）与 Kimi Code 订阅（/coding/v1/usages）的 5 小时与周限额。</Info>
           </h2>
         </div>
         <div className="ledger-scroll-body">
           <div className="quota-panel">
-            <p className="muted ledger-empty">尚未启用支持订阅额度查询的宗门（如 Antigravity、Kimi Code）。</p>
+            <p className="muted ledger-empty">{t("settings.subscriptionEmpty")}</p>
           </div>
         </div>
       </section>

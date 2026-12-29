@@ -306,7 +306,7 @@ export function SessionHeader({
       {/* The title, and under it in small letters the folder the session works in. */}
       <div className="title-block">
         {draft === null ? (
-          <h1>{session.title || "新分身"}</h1>
+          <h1>{session.title || t("nav.sessionDefault")}</h1>
         ) : (
           <input
             className="input title-input"
@@ -367,10 +367,10 @@ export function SessionHeader({
                       <button
                         type="button"
                         className="kin-link"
-                        title={`回到「${anc.title || "主分身"}」`}
+                        title={anc.title || t("header.parentMainDefault")}
                         onClick={() => onOpenAncestor(anc.id)}
                       >
-                        {anc.title || (idx === 0 ? "主分身" : "子分身")}
+                        {anc.title || (idx === 0 ? t("header.parentMainDefault") : t("header.parentChildLabel"))}
                       </button>
                     </span>
                   ))}
@@ -378,18 +378,18 @@ export function SessionHeader({
               );
             }
             return (
-              <button type="button" className="kin-link" title={`这是一个子分身，出自「${parent?.title || "主分身"}」。点这里回到派它出来的分身`} onClick={onOpenParent}>
+              <button type="button" className="kin-link" title={parent?.title ? t("header.parentFromLabel", { title: parent.title }) : t("header.parentChildLabel")} onClick={onOpenParent}>
                 <Icon name="arrow-90deg-left" size={11} />
-                {parent?.title ? `出自 ${parent.title}` : "子分身"}
+                {parent?.title ? t("header.parentFromLabel", { title: parent.title }) : t("header.parentChildLabel")}
               </button>
             );
           })()}
           {session.subagent_persona && <span className="chip kin">@{session.subagent_persona}</span>}
           {session.read_only && <span className="chip kin">{t("subagent.readonlyBadge")}</span>}
           {session.fork && (
-            <button type="button" className="kin-link" disabled={!source} title={source ? `这是一个分叉，出自「${source.title || "新分身"}」：它的前情抄自那个分身。点这里过去` : "这是一个分叉：它的前情抄自另一个分身，那个分身已经删了"} onClick={onOpenSource}>
+            <button type="button" className="kin-link" disabled={!source} title={source ? t("header.parentFromLabel", { title: source.title || t("nav.sessionDefault") }) : t("header.forkLabel")} onClick={onOpenSource}>
               <Icon name="signpost-split" size={11} />
-              分叉
+              {t("header.forkLabel")}
             </button>
           )}
           {session.handoff_from && (
@@ -411,18 +411,18 @@ export function SessionHeader({
         <>
           {session.remote && onError && <PortForwardPopover target={session.remote} onError={onError} />}
           {/* Pictures to look at, words for a screen reader and for the pointer that rests on one. */}
-          <button type="button" className="icon-button" title="改名" onClick={() => setDraft(session.title)}>
+          <button type="button" className="icon-button" title={t("header.renameTitle")} onClick={() => setDraft(session.title)}>
             <Icon name="pencil" size={15} />
-            <span className="sr-only">改名</span>
+            <span className="sr-only">{t("header.renameTitle")}</span>
           </button>
-          <button type="button" className="icon-button replay-toggle" aria-pressed={replaying} title={replaying ? "退出回溯，回到现在" : "回溯：从头一步步看这个分身做过什么"} onClick={onReplay}>
+          <button type="button" className="icon-button replay-toggle" aria-pressed={replaying} title={replaying ? t("header.replayExitTitle") : t("header.replayTitle")} onClick={onReplay}>
             <Icon name="clock-history" size={16} />
-            <span className="sr-only">回溯</span>
+            <span className="sr-only">{t("header.replayLabel")}</span>
           </button>
           {!session.parent && (
-            <button type="button" className="icon-button" title="分叉：另起一个分身，带着这里到现在的全部对话，从这里往别处走。只分对话，洞府里的文件是同一份" onClick={onFork}>
+            <button type="button" className="icon-button" title={t("header.forkTitle")} onClick={onFork}>
               <Icon name="signpost-split" size={16} />
-              <span className="sr-only">分叉</span>
+              <span className="sr-only">{t("header.forkLabel")}</span>
             </button>
           )}
           {!session.parent && !session.remote && onHandoff && (
@@ -432,37 +432,37 @@ export function SessionHeader({
             </button>
           )}
           {onExport && (
-            <button type="button" className="icon-button" title="导出为 Markdown" onClick={onExport}>
+            <button type="button" className="icon-button" title={t("header.exportTitle")} onClick={onExport}>
               <Icon name="download" size={15} />
-              <span className="sr-only">导出为 Markdown</span>
+              <span className="sr-only">{t("header.exportTitle")}</span>
             </button>
           )}
           {session.worktree && ownsCheckout && (
-            <button type="button" className="icon-button" disabled={busy} title={busy ? "分身还在运功，先收回它" : "并回：把这个分身在独立工作树里的改动提交，合并进洞府当前的分支"} onClick={onLand}>
+            <button type="button" className="icon-button" disabled={busy} title={busy ? t("header.landBusyTitle") : t("header.landTitle")} onClick={onLand}>
               <Icon name="git" size={16} />
-              <span className="sr-only">并回</span>
+              <span className="sr-only">{t("header.landLabel")}</span>
             </button>
           )}
           <span className="bubble-anchor">
-            <button type="button" className="icon-button danger" disabled={busy} aria-expanded={deleting} title={busy ? "分身还在运功，先收回它" : "删除这个分身"} onClick={() => setDeleting(!deleting)}>
+            <button type="button" className="icon-button danger" disabled={busy} aria-expanded={deleting} title={busy ? t("header.landBusyTitle") : t("header.deleteTitle")} onClick={() => setDeleting(!deleting)}>
               <Icon name="trash3" size={15} />
-              <span className="sr-only">删除</span>
+              <span className="sr-only">{t("header.deleteLabel")}</span>
             </button>
             {deleting && (
-              <ConfirmBubble label="删除这个分身" confirm="确认删除" onConfirm={onDelete} onCancel={() => setDeleting(false)}>
-                <p>这个分身和下属子分身的记录、文件快照及独立工作树都会删除。请先并回需要保留的改动。</p>
+              <ConfirmBubble label={t("header.deleteTitle")} confirm={t("header.deleteLabel")} onConfirm={onDelete} onCancel={() => setDeleting(false)}>
+                <p>{t("header.deleteConfirmBody")}</p>
                 {session.worktree && ownsCheckout && (
                   <p>
-                    它的独立工作树也一并删掉：没提交的改动就没了，提交过但没并回的留在分支 <span className="mono">{session.worktree.branch}</span> 上。
+                    <span className="mono">{session.worktree.branch}</span>
                   </p>
                 )}
               </ConfirmBubble>
             )}
           </span>
           {showPanelToggle && (
-            <button type="button" className="icon-button panel-toggle" aria-pressed={!panelHidden} title={panelHidden ? "展开右边的旁聊、改动、终端一栏" : "收起右边的旁聊、改动、终端一栏"} onClick={onTogglePanel}>
+            <button type="button" className="icon-button panel-toggle" aria-pressed={!panelHidden} title={panelHidden ? t("header.panelExpandTitle") : t("header.panelCollapseTitle")} onClick={onTogglePanel}>
               <Icon name={panelHidden ? "layout-sidebar-reverse" : "layout-sidebar-inset-reverse"} size={16} />
-              <span className="sr-only">{panelHidden ? "展开侧栏" : "收起侧栏"}</span>
+              <span className="sr-only">{panelHidden ? t("header.panelExpandTitle") : t("header.panelCollapseTitle")}</span>
             </button>
           )}
         </>

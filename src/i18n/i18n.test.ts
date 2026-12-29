@@ -7,7 +7,7 @@ import { forwarded } from "../lib/aside";
 import { localizeBackendError, localizePluginError, localizeSkillError, parseBackendError } from "../lib/errorCode";
 import { makeMockSessionItem } from "../test/mockApi";
 import { en } from "./en";
-import { formatMessage, I18nProvider, setCurrentLocale, useI18n } from "./index";
+import { formatMessage, I18nProvider, resolveEffectiveLocale, setCurrentLocale, useI18n } from "./index";
 import { zhCN } from "./zh-CN";
 import { zhPlain } from "./zh-plain";
 
@@ -170,5 +170,16 @@ describe("Compile-time strong i18n dictionaries & decoupling contracts (P2-13)",
     expect(isModelFree(structuredFree)).toBe(true);
     // Explicit `free: false` overrides any display label substring!
     expect(isModelFree(structuredPaid)).toBe(false);
+  });
+
+  it("couples Chinese wording style to ui_style while keeping English independent", () => {
+    expect(resolveEffectiveLocale("zh-CN", "modern")).toBe("zh-plain");
+    expect(resolveEffectiveLocale("zh-plain", "modern")).toBe("zh-plain");
+    expect(resolveEffectiveLocale("zh-plain", "talisman")).toBe("zh-CN");
+    expect(resolveEffectiveLocale("zh-CN", "talisman")).toBe("zh-CN");
+    expect(resolveEffectiveLocale("en", "modern")).toBe("en");
+    expect(resolveEffectiveLocale("en", "talisman")).toBe("en");
+    expect(resolveEffectiveLocale(undefined, "modern")).toBe("zh-plain");
+    expect(resolveEffectiveLocale(undefined, "talisman")).toBe("zh-CN");
   });
 });

@@ -1,5 +1,5 @@
 import { type CSSProperties, createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { useI18n } from "../i18n";
+import { type MessageKey, t as trGlobal, useI18n } from "../i18n";
 import { type Item, type ToolItem, editsFiles, fileSize, mcpTool, shortCount, todosOf } from "../lib/fold";
 import type { Decision, DiffHunk, Image, Mode, SessionItem } from "../lib/types";
 import { Icon } from "./Icon";
@@ -402,7 +402,17 @@ function describe(tool: ToolItem): { verb: string; target: string; outcome: stri
   const meta = result?.meta;
   const declined = tool.approval?.decision === "deny";
   const refusedLabel = meta?.refusal === "read_only" ? "只读子分身，未执行" : meta?.refusal === "subagent" ? "子分身不可用" : "先谋后动，没有改";
-  const waiting = declined ? (tool.approval?.timedOut ? "无人定夺，自动驳回" : "本尊驳回了") : meta?.refused ? refusedLabel : tool.undone ? "本尊已撤回" : result ? "" : "运功中";
+  const waiting = declined
+    ? tool.approval?.timedOut
+      ? trGlobal("tool.statusTimedOut")
+      : trGlobal("tool.statusDenied")
+    : meta?.refused
+      ? refusedLabel
+      : tool.undone
+        ? trGlobal("tool.statusUndone")
+        : result
+          ? ""
+          : trGlobal("tool.statusRunning");
   switch (tool.name) {
     case "read_file": {
       // A picture is looked at, not read: its kind and size instead of a count of lines.
@@ -1013,8 +1023,9 @@ export function ToolCard({ tool }: { tool: ToolItem }) {
       </button>
       {/* Not 本尊's doing: the 护法 let it run, and says why. */}
       {tool.review?.allowed && (
-        <div className="did-note" title={`护法是 ${tool.review.model}`}>
-          护法放行{tool.review.reason ? `：${tool.review.reason}` : ""}
+        <div className="did-note" title={tool.review.model}>
+          {trGlobal("tool.guardianAllowed")}
+          {tool.review.reason ? `：${tool.review.reason}` : ""}
         </div>
       )}
       {body && open && <div className={`did-body${isCommandBody ? " did-body-cmd" : ""}`}>{body}</div>}
@@ -1140,7 +1151,31 @@ export interface SignSheetProps {
   onDecide: (toolUseId: string, decision: Decision) => void;
 }
 
+const ASK_TITLE_KEYS: Record<string, MessageKey> = {
+  command: "sign.askTitleCommand",
+  outside_command: "sign.askTitleOutsideCommand",
+  delegate_provider: "sign.askTitleDelegateProvider",
+  unsandboxed: "sign.askTitleUnsandboxed",
+  search: "sign.askTitleSearch",
+  web: "sign.askTitleWeb",
+  mcp: "sign.askTitleMcp",
+  image: "sign.askTitleImage",
+  install_skill: "sign.askTitleInstallSkill",
+  install_plugin: "sign.askTitleInstallPlugin",
+  install_runtime: "sign.askTitleInstallRuntime",
+  add_mcp_server: "sign.askTitleAddMcp",
+  edit: "sign.askTitleEdit",
+  outside_write: "sign.askTitleOutsideWrite",
+  outside_read: "sign.askTitleOutsideRead",
+  install_lsp: "sign.askTitleInstallLsp",
+  mcp_resource: "sign.askTitleMcpResource",
+  input: "sign.askTitleInput",
+  lsp: "sign.askTitleLsp",
+  git_write: "sign.askTitleGitWrite",
+};
+
 export function SignSheet({ tool, mode, frozen, onDecide }: SignSheetProps) {
+  const { t } = useI18n();
   const approval = tool.approval!;
   const seconds = useSecondsLeft(approval.expiresAt, frozen);
   /** Whether the explanation behind the mark after the title is open. */
@@ -1178,9 +1213,10 @@ export function SignSheet({ tool, mode, frozen, onDecide }: SignSheetProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [frozen, approval.grant, onDecide, tool.id]);
   const asked = ASK[approval.reason] ?? ASK.command;
+  const localizedTitle = t(ASK_TITLE_KEYS[approval.reason] ?? "sign.askTitleCommand");
   // Deleting and moving are asked about as edits are, under their own word.
   const doing = tool.name === "delete_file" ? "删除" : tool.name === "move_file" ? "挪动" : null;
-  const ask = doing ? { ...asked, title: asked.title.replace("要改", `要${doing}`) } : asked;
+  const ask = doing ? { ...asked, title: localizedTitle.replace("要改", `要${doing}`).replace("修改", doing) } : { ...asked, title: localizedTitle };
   const oneByOne = approval.reason === "command" && !approval.grant;
   const change = approval.reason === "edit" || approval.reason === "outside_write" ? proposed(tool) : null;
   const editFilePath = typeof tool.input.path === "string" ? tool.input.path : undefined;
@@ -1203,8 +1239,8 @@ export function SignSheet({ tool, mode, frozen, onDecide }: SignSheetProps) {
         </button>
         {/* In the corner, counting down: with nobody answering in time, the request declines itself. */}
         {seconds !== null && (
-          <span className={`sign-countdown ${seconds <= 10 ? "urgent" : ""}`} role="timer" title="放手施为下不久等：到时无人定夺，就自动驳回，分身绕开它接着做">
-            <strong>{seconds}</strong> 秒后自动驳回
+          <span className={`sign-countdown ${seconds <= 10 ? "urgent" : ""}`} role="timer">
+            {t("sign.countdown", { seconds })}
           </span>
         )}
       </div>
@@ -1218,7 +1254,9 @@ export function SignSheet({ tool, mode, frozen, onDecide }: SignSheetProps) {
       {/* Why it comes to 本尊 at all: the 护法 would not let it pass, or could not be asked. */}
       {tool.review && !tool.review.allowed && (
         <p className="sign-review">
-          {tool.review.failed ? `护法没能审这一条（${tool.review.reason}），所以请本尊定夺。` : `护法没有放行${tool.review.reason ? `：${tool.review.reason}` : "。"}`}
+          {tool.review.failed
+            ? t("tool.guardianFailed", { reason: tool.review.reason ?? "" })
+            : `${t("tool.guardianDenied")}${tool.review.reason ? `：${tool.review.reason}` : ""}`}
         </p>
       )}
       {change && (
@@ -1237,10 +1275,10 @@ export function SignSheet({ tool, mode, frozen, onDecide }: SignSheetProps) {
           <Diff hunk={change} filePath={editFilePath} />
         </div>
       )}
-      {frozen && <p className="muted">当时分身停在这里，候本尊定夺。</p>}
+      {frozen && <p className="muted">{t("sign.frozenNote")}</p>}
       <div className="actions" hidden={frozen}>
         <button type="button" className="button solid" onClick={() => onDecide(tool.id, "allow_once")}>
-          准这一次
+          {t("sign.approveOnce")}
           <kbd className="sign-btn-kbd" aria-hidden="true">
             {isMac ? "⌘↵" : "Ctrl+↵"}
           </kbd>
@@ -1251,12 +1289,12 @@ export function SignSheet({ tool, mode, frozen, onDecide }: SignSheetProps) {
           </button>
         )}
         {(approval.grant === "search" || ["command:", "mcp:", "mcp-resource:", "web:", "lsp:"].some((kind) => approval.grant?.startsWith(kind))) && (
-          <button type="button" className="button outline red" title="发一道通行符：重启应用之后也算数，可以在设置的「禁制」里收回" onClick={() => onDecide(tool.id, "allow_always")}>
-            此府永准
+          <button type="button" className="button outline red" title={t("sign.alwaysWorkspaceTitle")} onClick={() => onDecide(tool.id, "allow_always")}>
+            {t("sign.approveAlwaysWorkspace")}
           </button>
         )}
         <button type="button" className="button text" onClick={() => onDecide(tool.id, "deny")}>
-          驳回
+          {t("sign.deny")}
           <kbd className="sign-btn-kbd subtle" aria-hidden="true">
             {isMac ? "⌘⌫" : "Ctrl+⌫"}
           </kbd>

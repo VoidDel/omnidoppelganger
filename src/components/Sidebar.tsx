@@ -442,11 +442,11 @@ export function Sidebar({
           <Icon name="layout-grid" size={15} />
           <span className="sidebar-overview-label">{t("nav.overview")}</span>
           {totalWaiting > 0 ? (
-            <span className="overview-badge await" title={`${totalWaiting} 个候旨`}>
+            <span className="overview-badge await" title={`${totalWaiting} · ${t("nav.awaiting")}`}>
               {totalWaiting}
             </span>
           ) : totalRunning > 0 ? (
-            <span className="overview-badge busy" title={`${totalRunning} 个运功中`}>
+            <span className="overview-badge busy" title={`${totalRunning} · ${t("nav.running")}`}>
               {totalRunning}
             </span>
           ) : null}
@@ -471,12 +471,12 @@ export function Sidebar({
         </div>
       )}
       {waiting.length > 0 && (
-        <div className="awaiting" role="group" aria-label="候本尊定夺的分身">
+        <div className="awaiting" role="group" aria-label={t("sidebar.awaitGroupAria")}>
           {waiting.map((session) => (
             // A slip of the talisman's own paper: the request it stands for is on that 分身's page.
-            <button type="button" key={session.id} className="await-slip" title={`「${titleOf(session)}」在等本尊定夺，点开去看`} onClick={() => onOpen(session.id)}>
+            <button type="button" key={session.id} className="await-slip" title={`${titleOf(session)} · ${t("sidebar.awaitTip")}`} onClick={() => onOpen(session.id)}>
               <span className="seal small" aria-hidden="true">
-                候
+                {t("sidebar.awaitSeal")}
               </span>
               <span className="await-title">{titleOf(session)}</span>
               <span className="await-where">{baseName(homeOf(session))}</span>
@@ -485,7 +485,7 @@ export function Sidebar({
         </div>
       )}
       <div className={`sidebar-scroll ${compact ? "compact" : ""}`}>
-        {found && shown.length === 0 && <p className="muted">没有哪个分身提过这个。</p>}
+        {found && shown.length === 0 && <p className="muted">{t("sidebar.emptySearch")}</p>}
         {pinnedSessions.length > 0 && (
           <div className="group pinned-group">
             <div className="group-head pinned-head">
@@ -518,12 +518,12 @@ export function Sidebar({
                       {(state === "busy" || state === "opening") && <Light />}
                       {state === "opening"
                         ? session.remote
-                          ? "连"
-                          : "启"
+                          ? t("sidebar.connectingSeal")
+                          : t("sidebar.openingSeal")
                         : state === "await"
-                          ? "候"
+                          ? t("sidebar.awaitSeal")
                           : state === "busy"
-                            ? "运"
+                            ? t("sidebar.busySeal")
                             : ""}
                     </span>
                     <span className="row-text">
@@ -579,14 +579,14 @@ export function Sidebar({
                   <button
                     type="button"
                     className="group-add apart"
-                    title={`在 ${baseName(workspace)} 再化一个分身，给它一份独立的工作树（Git worktree）：它改它的，不碰这里的文件，干完再并回`}
-                    aria-label={`在 ${baseName(workspace)} 化一个用独立工作树的分身`}
+                    title={t("sidebar.newWorktreeInTitle", { name: baseName(workspace) })}
+                    aria-label={t("sidebar.newWorktreeInTitle", { name: baseName(workspace) })}
                     onClick={() => (closed && toggleFolded(groupKey), onNewIn(workspace, true, groupRemote))}
                   >
                     <Icon name="diagram-2" size={14} />
                   </button>
                 )}
-                <button type="button" className="group-add" title={`在 ${baseName(workspace)} 这处洞府里再化一个分身`} aria-label={`在 ${baseName(workspace)} 这处洞府里再化一个分身`} onClick={() => (closed && toggleFolded(groupKey), onNewIn(workspace, false, groupRemote))}>
+                <button type="button" className="group-add" title={t("sidebar.newInTitle", { name: baseName(workspace) })} aria-label={t("sidebar.newInTitle", { name: baseName(workspace) })} onClick={() => (closed && toggleFolded(groupKey), onNewIn(workspace, false, groupRemote))}>
                   <Icon name="plus-lg" size={13} />
                 </button>
               </div>
@@ -656,9 +656,9 @@ export function Sidebar({
                                 ? t("nav.connectingRow")
                                 : t("nav.openingRow")
                               : state === "await"
-                                ? "候旨：在等本尊定夺"
+                                ? t("sidebar.awaitTip")
                                 : state === "busy"
-                                  ? "运功中"
+                                  ? t("sidebar.busyTip")
                                   : undefined
                           }
                           aria-hidden={state ? undefined : "true"}
@@ -666,12 +666,12 @@ export function Sidebar({
                           {(state === "busy" || state === "opening") && <Light />}
                           {state === "opening"
                             ? session.remote
-                              ? "连"
-                              : "启"
+                              ? t("sidebar.connectingSeal")
+                              : t("sidebar.openingSeal")
                             : state === "await"
-                              ? "候"
+                              ? t("sidebar.awaitSeal")
                               : state === "busy"
-                                ? "运"
+                                ? t("sidebar.busySeal")
                                 : ""}
                         </span>
                         <span className="row-text">
@@ -695,9 +695,9 @@ export function Sidebar({
                                   {remoteShortTag(session.remote)}
                                 </span>
                               )}
-                              {session.fork && <span className="chip kin" title="分叉：它的前情抄自另一个分身">分叉</span>}
-                              {session.schedule && <span className="chip kin" title={`功课「${session.schedule}」到时辰化出的分身`}>功课</span>}
-                              {session.worktree && <span className="chip kin" title={`用独立的工作树，分支 ${session.worktree.branch}`}>独立</span>}
+                              {session.fork && <span className="chip kin" title={t("header.forkTitle")}>{t("sidebar.forkChip")}</span>}
+                              {session.schedule && <span className="chip kin" title={session.schedule}>{t("sidebar.scheduleChip")}</span>}
+                              {session.worktree && <span className="chip kin" title={session.worktree.branch}>{t("sidebar.worktreeChip")}</span>}
                               {subStats && visibleChildCount > 0 && (
                                 <span
                                   role="button"
@@ -760,10 +760,10 @@ export function Sidebar({
                         <button
                           type="button"
                           className="session-more"
-                          aria-label={`管理「${titleOf(session)}」`}
+                          aria-label={titleOf(session)}
                           aria-haspopup="menu"
                           aria-expanded={menu?.sessionId === session.id}
-                          title="管理分身（右键也可唤出）"
+                          title={t("sidebar.manageTitle")}
                           onClick={(e) => {
                             e.stopPropagation();
                             if (menu?.sessionId === session.id) {
@@ -899,7 +899,7 @@ export function Sidebar({
                     setMenu(null);
                   }}
                 >
-                  重命名分身
+                  {t("sidebar.renameSession")}
                 </button>
               )}
               {!menuSession.parent && onForkSession && (
@@ -913,7 +913,7 @@ export function Sidebar({
                     onForkSession(id);
                   }}
                 >
-                  从此处分叉会话
+                  {t("sidebar.forkSession")}
                 </button>
               )}
               {onExportSession && (
@@ -927,7 +927,7 @@ export function Sidebar({
                     onExportSession(id, title);
                   }}
                 >
-                  导出为 Markdown…
+                  {t("sidebar.exportSession")}
                 </button>
               )}
               {onRevealWorkspace && (
@@ -941,7 +941,7 @@ export function Sidebar({
                     onRevealWorkspace(id);
                   }}
                 >
-                  在文件夹中显示洞府
+                  {t("sidebar.revealWorkspace")}
                 </button>
               )}
               {onCleanScheduled && menuSession.schedule && idleScheduledIds.length > 1 && (
@@ -951,7 +951,7 @@ export function Sidebar({
                   className="session-menu-item"
                   onClick={() => setMenu({ ...menu, confirm: "clean" })}
                 >
-                  清扫已办功课分身（{idleScheduledIds.length}）
+                  {t("sidebar.cleanScheduled", { count: idleScheduledIds.length })}
                 </button>
               )}
               {!menuSession.parent && onArchiveSubagents && menuIdleUnarchivedCount > 0 && (
@@ -1000,10 +1000,10 @@ export function Sidebar({
                     role="menuitem"
                     className="session-menu-item danger"
                     disabled={menuSession.status !== "idle"}
-                    title={menuSession.status !== "idle" ? "分身正在运功或候旨，请先收回" : undefined}
+                    title={menuSession.status !== "idle" ? t("sidebar.deleteBusyTitle") : undefined}
                     onClick={() => setMenu({ ...menu, confirm: "delete" })}
                   >
-                    删除这个分身…
+                    {t("sidebar.deleteSession")}
                   </button>
                 </>
               )}

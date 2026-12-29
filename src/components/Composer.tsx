@@ -1421,18 +1421,24 @@ export function Composer(props: ComposerProps) {
               </Popup>
             )}
             <Popup
-              name="心法"
+              name={t("picker.model")}
               summon={modelSummon}
               disabled={busy}
               title={
                 busy
-                  ? `心法：${providerName} · ${model === "auto" ? `auto (${t("picker.experimental")})` : model}。分身运功时不能换，等它收功`
-                  : `心法：${providerName} · ${model === "auto" ? `auto (${t("picker.experimental")})` : model}。点开换一门`
+                  ? t("composer.modelBusyTitle", {
+                      provider: providerName,
+                      model: model === "auto" ? `auto (${t("picker.experimental")})` : model,
+                    })
+                  : t("composer.modelPickTitle", {
+                      provider: providerName,
+                      model: model === "auto" ? `auto (${t("picker.experimental")})` : model,
+                    })
               }
               label={
                 <>
                   <Icon name="journal-text" size={15} />
-                  <span className="label sr-only">心法</span>
+                  <span className="label sr-only">{t("picker.model")}</span>
                   <span className="value">{model === "auto" ? `auto (${t("picker.experimental")})` : model}</span>
                   {activeCooldownMs > 0 && (
                     <span className="model-cooldown-pill" title={activeModelStat?.cooldown_reason ?? "冷却中"}>
@@ -1477,7 +1483,7 @@ export function Composer(props: ComposerProps) {
                 <>
                   <div className="mode-menu-head">
                     <span>{t("picker.effort")}</span>
-                    <span>{effortSet ? "这个分身单独定的" : "跟着设置里的默认"}</span>
+                    <span>{effortSet ? t("composer.effortSessionNote") : t("composer.effortDefaultNote")}</span>
                   </div>
                   {efforts.map((level) => (
                     <button
@@ -1498,25 +1504,28 @@ export function Composer(props: ComposerProps) {
                       {level === effort ? CHECK : <span />}
                     </button>
                   ))}
-                  <p className="menu-note">只换这个分身，下一次请求起生效；新分身用设置里的默认。{effortNote(provider)}</p>
+                  <p className="menu-note">
+                    {t("composer.effortMenuNote")}
+                    {effortNote(provider, locale)}
+                  </p>
                 </>
               )}
             </Popup>
             {!aside && <ModePicker mode={mode} onMode={onMode} trustable={trustable} cli={cli} />}
             {!aside && (
               <Popup
-                name="灵石"
+                name={t("picker.stones")}
                 summon={usageSummon}
               title={
                 cli
-                  ? `灵石：前情占了 ${shortCount(usage.context)}。点开看用量详情`
-                  : `灵石：前情占了 ${shortCount(usage.context)}，到 ${shortCount(contextLimit)} 就凝成摘要。点开看累计用量、改上限`
+                  ? t("composer.stonesCliTitle", { used: shortCount(usage.context) })
+                  : t("composer.stonesTitle", { used: shortCount(usage.context), limit: shortCount(contextLimit) })
               }
               label={
                 <>
                   <ContextRing part={contextLimit > 0 ? usage.context / contextLimit : 0} contextTokens={usage.context} cli={!!cli} />
                   <span className="label sr-only">
-                    灵石 {shortCount(usage.context)}
+                    {t("picker.stones")} {shortCount(usage.context)}
                     {!cli ? ` / ${shortCount(contextLimit)}` : ""}
                   </span>
                 </>
@@ -1526,7 +1535,7 @@ export function Composer(props: ComposerProps) {
                 <>
                   <div className="mode-menu-head">
                     <span className="stones-head-title">
-                      <span>灵石</span>
+                      <span>{t("picker.stones")}</span>
                       <span className="stones-head-ratio mono">
                         {shortCount(usage.context)}
                         {!cli ? ` / ${shortCount(contextLimit)}` : ""}
@@ -1568,12 +1577,12 @@ export function Composer(props: ComposerProps) {
                   {(() => {
                     const b = usage.breakdown;
                     const rows = [
-                      { key: "prompt", label: "提示词", value: b.prompt, cls: "seg-prompt" },
-                      { key: "input", label: "输入", value: b.input, cls: "seg-input" },
-                      { key: "output", label: "输出", value: b.output, cls: "seg-output" },
-                      { key: "skill", label: "秘籍", value: b.skill, cls: "seg-skill" },
-                      { key: "mcp", label: "法器", value: b.mcp, cls: "seg-mcp" },
-                      { key: "tools", label: "工具", value: b.tools, cls: "seg-tools" },
+                      { key: "prompt", label: t("composer.breakdownPrompt"), value: b.prompt, cls: "seg-prompt" },
+                      { key: "input", label: t("composer.breakdownInput"), value: b.input, cls: "seg-input" },
+                      { key: "output", label: t("composer.breakdownOutput"), value: b.output, cls: "seg-output" },
+                      { key: "skill", label: t("composer.breakdownSkill"), value: b.skill, cls: "seg-skill" },
+                      { key: "mcp", label: t("composer.breakdownMcp"), value: b.mcp, cls: "seg-mcp" },
+                      { key: "tools", label: t("composer.breakdownTools"), value: b.tools, cls: "seg-tools" },
                     ];
                     const used = rows.reduce((s, r) => s + r.value, 0);
                     if (used === 0) return null;
@@ -1698,17 +1707,17 @@ export function Composer(props: ComposerProps) {
                           <>
                             <div className="mode-menu-head">
                               <span className="limit-head-label">
-                                前情上限
+                                {t("settings.contextLimitLabel")}
                                 <span className="limit-help" tabIndex={0} role="note" aria-label={limitTip} data-tip={limitTip}>
                                   <Icon name="info-circle" size={12} />
                                 </span>
                               </span>
-                              <span>到了就凝成摘要</span>
+                              <span>{t("composer.limitReachedHint")}</span>
                             </div>
                             <div className="limit-select-row">
                               <select
                                 className="limit-select"
-                                aria-label="前情上限"
+                                aria-label={t("settings.contextLimitLabel")}
                                 value={selectValue}
                                 onChange={(e) => {
                                   const v = e.target.value;
@@ -1720,7 +1729,7 @@ export function Composer(props: ComposerProps) {
                                   }
                                 }}
                               >
-                                <option value="auto">自动</option>
+                                <option value="auto">{t("settings.contextAuto")}</option>
                                 {limits.map((limit) => (
                                   <option key={limit} value={String(limit)}>
                                     {shortCount(limit)}
@@ -1734,10 +1743,10 @@ export function Composer(props: ComposerProps) {
                       })()}
                       {(() => {
                         const compactTip = busy
-                          ? "分身运功时不能凝练，等它收功"
+                          ? t("slash.compact.busy")
                           : usage.context === 0
-                            ? "还没有前情可凝"
-                            : "不等到上限：让分身把前情凝成一段摘要，之后的请求省灵石。摘要会丢掉细节";
+                            ? t("slash.compact.empty")
+                            : t("slash.compact.hint");
                         return (
                           <div className="compact-action-row">
                             <button
@@ -1746,16 +1755,16 @@ export function Composer(props: ComposerProps) {
                               className="compact-action-btn"
                               disabled={busy || usage.context === 0}
                               data-tip={compactTip}
-                              aria-label={`凝成摘要：${compactTip}`}
+                              aria-label={`${t("composer.compactBtn")}：${compactTip}`}
                               onClick={() => {
                                 onCompact();
                                 close();
                               }}
                             >
                               <span className="seal small" aria-hidden="true">
-                                凝
+                                {t("composer.compactSeal")}
                               </span>
-                              <span>凝成摘要</span>
+                              <span>{t("composer.compactBtn")}</span>
                             </button>
                           </div>
                         );
@@ -1772,47 +1781,45 @@ export function Composer(props: ComposerProps) {
                 type="button"
                 key={busy ? "word" : "order"}
                 ref={sender}
-                className="token-button"
+                className={`token-button ${locale === "zh-CN" ? "" : "modern"} ${busy ? "word" : ""}`}
                 disabled={empty}
                 title={busy ? t("composer.sendWord") : t("composer.sendOrder")}
                 onClick={submit}
               >
-                <svg className={`token ${busy ? "word" : ""}`} aria-hidden="true" width="26" height="32" viewBox="0 0 32 40">
-                  <path className="plate" d="M7 1.5h18l5.5 5.5v21L16 38.5 1.5 28V7Z" />
-                  <path className="rim" d="M8.2 4.5h15.6l3.7 3.7v18.3L16 34.8 4.5 26.5V8.2Z" />
-                  <circle className="hole" cx="16" cy="8.6" r="1.7" />
-                  {locale === "en" ? (
-                    <path
-                      d="M16 27.5V15.5M11.5 20L16 15.5L20.5 20"
-                      fill="none"
-                      stroke="var(--jade-ink)"
-                      strokeWidth="2.2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  ) : (
+                {locale === "zh-CN" ? (
+                  <svg className={`token ${busy ? "word" : ""}`} aria-hidden="true" width="26" height="32" viewBox="0 0 32 40">
+                    <path className="plate" d="M7 1.5h18l5.5 5.5v21L16 38.5 1.5 28V7Z" />
+                    <path className="rim" d="M8.2 4.5h15.6l3.7 3.7v18.3L16 34.8 4.5 26.5V8.2Z" />
+                    <circle className="hole" cx="16" cy="8.6" r="1.7" />
                     <text x="16" y="26" textAnchor="middle">
                       {busy ? t("composer.tokenWord") : t("composer.tokenOrder")}
                     </text>
-                  )}
-                </svg>
+                  </svg>
+                ) : (
+                  <Icon name="arrow-up" size={16} />
+                )}
                 <span className="sr-only">{busy ? t("composer.sendWord") : t("composer.sendOrder")}</span>
               </button>
             )}
             {busy && (
-              <button type="button" className="token-button stop" title={t("composer.stopAgent")} onClick={onStop}>
-                <svg className="token halt" aria-hidden="true" width="26" height="32" viewBox="0 0 32 40">
-                  <path className="plate" d="M7 1.5h18l5.5 5.5v21L16 38.5 1.5 28V7Z" />
-                  <path className="rim" d="M8.2 4.5h15.6l3.7 3.7v18.3L16 34.8 4.5 26.5V8.2Z" />
-                  <circle className="hole" cx="16" cy="8.6" r="1.7" />
-                  {locale === "en" ? (
-                    <rect x="11.5" y="16.5" width="9" height="9" rx="1.4" fill="var(--cinnabar-on)" />
-                  ) : (
+              <button
+                type="button"
+                className={`token-button stop ${locale === "zh-CN" ? "" : "modern"}`}
+                title={t("composer.stopAgent")}
+                onClick={onStop}
+              >
+                {locale === "zh-CN" ? (
+                  <svg className="token halt" aria-hidden="true" width="26" height="32" viewBox="0 0 32 40">
+                    <path className="plate" d="M7 1.5h18l5.5 5.5v21L16 38.5 1.5 28V7Z" />
+                    <path className="rim" d="M8.2 4.5h15.6l3.7 3.7v18.3L16 34.8 4.5 26.5V8.2Z" />
+                    <circle className="hole" cx="16" cy="8.6" r="1.7" />
                     <text x="16" y="26" textAnchor="middle">
                       {t("composer.tokenStop")}
                     </text>
-                  )}
-                </svg>
+                  </svg>
+                ) : (
+                  <Icon name="stop-fill" size={12} />
+                )}
                 <span className="sr-only">{t("composer.stopAgent")}</span>
               </button>
             )}

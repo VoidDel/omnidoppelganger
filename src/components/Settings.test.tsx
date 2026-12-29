@@ -177,7 +177,7 @@ describe("SettingsPage component (P1-15 & P2-14)", () => {
   it("switches theme in look tab and updates default mode / guardian settings in rules tab", () => {
     const onSave = vi.fn();
     const view = makeMockSettingsView();
-    render(
+    const { rerender } = render(
       <SettingsPage
         view={view}
         listModels={vi.fn().mockResolvedValue([])}
@@ -192,7 +192,38 @@ describe("SettingsPage component (P1-15 & P2-14)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "外观" }));
     fireEvent.click(screen.getByLabelText(/传统符箓/));
-    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ ui_style: "talisman" }));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ ui_style: "talisman", locale: "zh-CN" }));
+
+    // Re-render in talisman style and switch back to modern to verify locale follows to zh-plain
+    rerender(
+      <SettingsPage
+        view={makeMockSettingsView({ settings: { ...view.settings, ui_style: "talisman", locale: "zh-CN" } })}
+        listModels={vi.fn().mockResolvedValue([])}
+        onRefresh={vi.fn()}
+        onRevoke={vi.fn()}
+        onSave={onSave}
+        onSaveKey={vi.fn()}
+        onAddProvider={vi.fn()}
+        onRemoveProvider={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByLabelText(/现代简约/));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ ui_style: "modern", locale: "zh-plain" }));
+
+    // Restore zh-CN for subsequent assertions in this test
+    setCurrentLocale("zh-CN");
+    rerender(
+      <SettingsPage
+        view={view}
+        listModels={vi.fn().mockResolvedValue([])}
+        onRefresh={vi.fn()}
+        onRevoke={vi.fn()}
+        onSave={onSave}
+        onSaveKey={vi.fn()}
+        onAddProvider={vi.fn()}
+        onRemoveProvider={vi.fn()}
+      />,
+    );
     fireEvent.click(screen.getByRole("radio", { name: "暗色" }));
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ theme: "dark" }));
     fireEvent.click(screen.getByLabelText(/墨韵/));

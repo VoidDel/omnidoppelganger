@@ -24,6 +24,18 @@ interface TabDef {
   icon: ReactNode;
 }
 
+const TAB_NAME_KEY: Record<PanelTab, Parameters<ReturnType<typeof useI18n>["t"]>[0]> = {
+  studio: "panel.tabStudio",
+  products: "panel.tabProducts",
+  workspace_files: "panel.tabFiles",
+  git: "panel.tabGit",
+  jobs: "panel.tabJobs",
+  terminal: "panel.tabTerminal",
+  files: "panel.tabChanges",
+  plan: "panel.tabPlan",
+  chat: "panel.tabAside",
+};
+
 const TAB_DEFS: Record<PanelTab, TabDef> = {
   studio: {
     id: "studio",
@@ -707,20 +719,21 @@ export function SidePanel({
         const count = counts[each.id];
         const badge = badgeFor(each.id);
         const activeTab = !narrow && tab === each.id;
+        const tabLabel = t(TAB_NAME_KEY[each.id]);
         const tip = narrow
           ? each.id === "chat" || each.id === "terminal"
-            ? each.title
-            : `${each.name}${count > 0 ? ` (${count})` : ""} · ${each.title}`
+            ? tabLabel
+            : `${tabLabel}${count > 0 ? ` (${count})` : ""}`
           : each.id === "products"
-            ? each.title
-            : `${each.title}\n中键点击可关闭此页面`;
+            ? tabLabel
+            : `${tabLabel}\n中键点击可关闭此页面`;
         return (
           <button
             type="button"
             key={each.id}
             className={["tab", "rail-tab", narrow && "strip-tab", activeTab && "active"].filter(Boolean).join(" ")}
             aria-pressed={narrow ? undefined : activeTab}
-            aria-label={narrow ? each.name : undefined}
+            aria-label={narrow ? tabLabel : undefined}
             title={tip}
             onClick={() => {
               openAndSelect(each.id);
@@ -733,7 +746,7 @@ export function SidePanel({
             }}
           >
             {each.icon}
-            <span className="sr-only">{each.name}</span>
+            <span className="sr-only">{tabLabel}</span>
             {badge && (
               <>
                 <span className="sr-only"> {badge}</span>
@@ -823,7 +836,7 @@ export function SidePanel({
           {activeDef && (
             <span className="panel-bar-title" data-tauri-drag-region>
               {activeDef.icon}
-              <span className="panel-bar-name">{activeDef.name}</span>
+              <span className="panel-bar-name">{t(TAB_NAME_KEY[activeDef.id])}</span>
               {activeBadge && <span className="count">{activeBadge}</span>}
             </span>
           )}
@@ -872,7 +885,7 @@ export function SidePanel({
                 <span className="panel-add-icon">{each.icon}</span>
                 <span className="panel-add-text">
                   <span className="panel-add-name">
-                    {each.name}
+                    {t(TAB_NAME_KEY[each.id])}
                     {badge && <span className="panel-add-badge">{badge}</span>}
                   </span>
                   <span className="panel-add-desc">{each.desc}</span>
@@ -910,7 +923,7 @@ export function SidePanel({
       (tab === "chat" && hasAside) ||
       (tab === "terminal" && terminalPane) ? null : tab === "plan" ? (
         <div className="panel-body">
-          {todos.length === 0 && <p className="muted">分身还没有列计划。事情分好几步时，它会在这里记下每一步，做完一步勾一步。</p>}
+          {todos.length === 0 && <p className="muted">{t("panel.emptyPlan")}</p>}
           {todos.length > 0 && (
             <div className="plan-progress" aria-hidden="true">
               <span style={{ width: `${(done / todos.length) * 100}%` }} />
@@ -935,7 +948,7 @@ export function SidePanel({
         </div>
       ) : tab === "products" ? (
         <div className="panel-body">
-          {products.length === 0 && <p className="muted">分身还没有做出文件。它交付的文档、图片，和每一轮结束时在洞府里找到的新文件，都会列在这里。</p>}
+          {products.length === 0 && <p className="muted">{t("panel.emptyProducts")}</p>}
           <div className="file-list">
             {products.map((product) => (
               <ProductRow
@@ -961,7 +974,7 @@ export function SidePanel({
             </div>
           )}
           {files.length === 0 ? (
-            <p className="muted">这个分身还没有改过文件。此处统计本会话各轮累计编辑；查看与提交 Git 工作区变更请切到「Git」标签页。</p>
+            <p className="muted">{t("panel.emptyChanges")}</p>
           ) : (
             <p className="panel-sub muted">本会话累计编辑记录（Git 暂存与提交见「Git」标签页）</p>
           )}
@@ -979,7 +992,7 @@ export function SidePanel({
             <p className="muted">当前模式不可打开交互式终端。</p>
           ) : (
             <>
-              {runs.length === 0 && <p className="muted">分身还没有运行过命令。</p>}
+              {runs.length === 0 && <p className="muted">{t("panel.emptyRuns")}</p>}
               {runs.map((run) => {
                 const meta = run.result!.meta!;
                 return (

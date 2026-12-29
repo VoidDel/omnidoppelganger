@@ -36,6 +36,7 @@ export function isModelFree(model: ListedModel): boolean {
 
 /** Said before 全权托付 is switched on, and only switched on when 本尊 stamps it. */
 function BypassDialog({ onConfirm, onClose }: { onConfirm: () => void; onClose: () => void }) {
+  const { t } = useI18n();
   const uid = useId();
   const titleId = `${uid}-bypass-title`;
   const dialog = useRef<HTMLDialogElement>(null);
@@ -53,18 +54,15 @@ function BypassDialog({ onConfirm, onClose }: { onConfirm: () => void; onClose: 
           onConfirm();
         }}
       >
-        <h2 id={titleId}>全权托付这个分身？</h2>
-        <p>托付之后，分身做什么都不再请示：跑任何命令、改洞府之外的文件、改 .git、上网、动用身外法器，一概自行放行。</p>
-        <p>
-          <strong>Windows 上没有结界保护。</strong>它能直接改写、删除当前洞府及这台电脑上本尊能动的任何文件，也能把文件内容发到网上。
-        </p>
-        <p className="muted">只对这个分身生效，不会成为新分身的默认，功课也用不了。随时可以在禁制菜单里换回别的。</p>
+        <h2 id={titleId}>{t("picker.bypassTitle")}</h2>
+        <p>{t("picker.bypassBody")}</p>
+        <p className="muted">{t("picker.bypassNote")}</p>
         <div className="actions">
           <button type="submit" className="button solid">
-            确认托付
+            {t("picker.bypassConfirm")}
           </button>
           <button type="button" className="button text" ref={cancel} onClick={onClose}>
-            算了
+            {t("sect.cancelBtn")}
           </button>
         </div>
       </form>
@@ -351,7 +349,7 @@ export function ModelList({
   return (
     <>
       {tabs.length > 1 && (
-        <div className="menu-tabs" role="tablist" aria-label="宗门">
+        <div className="menu-tabs" role="tablist" aria-label={t("picker.providerTabsAria")}>
           {tabs.map((id) => {
             const open = id === providerId || keyed(id);
             return (
@@ -411,7 +409,7 @@ export function ModelList({
       )}
       {tiered.length > 8 && (
         <div className="menu-filter-row">
-          <input className="input menu-filter" type="search" placeholder="筛一筛" aria-label="筛选心法" autoFocus value={filter} onChange={(event) => setFilter(event.target.value)} />
+          <input className="input menu-filter" type="search" placeholder={t("picker.filterPlaceholder")} aria-label={t("picker.filterAria")} autoFocus value={filter} onChange={(event) => setFilter(event.target.value)} />
         </div>
       )}
       <div className="menu-scroll">
@@ -558,7 +556,7 @@ export function ModePicker({
           </button>
           {cli && (
             <p className="menu-note">
-              当前心法由本机 <code className="mono">{CLI_INFO[cli].bin}</code> 无头驱动，禁制直接映射为该 CLI 的权限与沙箱参数。
+              {t("picker.cliModeNote", { bin: CLI_INFO[cli].bin })}
             </p>
           )}
         </div>

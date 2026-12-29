@@ -361,6 +361,39 @@
   cursor: not-allowed;
 }
 
+/* Modern Omni/Kettu circular send & stop button (replaces hexagonal talisman token when not in classic theme). */
+.token-button.modern {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  background: var(--jade);
+  color: var(--jade-ink);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--jade) 28%, transparent);
+  transition: transform 140ms ease, background-color 140ms ease, opacity 140ms ease;
+}
+
+.token-button.modern:hover:not(:disabled) {
+  filter: brightness(0.92);
+  transform: translateY(-1px);
+}
+
+.token-button.modern.word {
+  background: var(--gold);
+  color: var(--jade-ink);
+}
+
+.token-button.modern.stop {
+  background: var(--cinnabar);
+  color: var(--cinnabar-on);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--cinnabar) 28%, transparent);
+}
+
+.token-button.modern.stop:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+
 /* Pictures waiting to be sent, each with a button to take it off again. */
 .attachments {
   display: flex;

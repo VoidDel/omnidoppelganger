@@ -281,9 +281,9 @@ function KeyDialog({ provider, initialKind, view, onSavePatch, onSaveKey, onAdd,
         }}
       >
         <div className="form-dialog-head">
-          <h2 id="key-dialog-title">{provider ? `修改「${provider.name}」` : "新增宗门"}</h2>
+          <h2 id="key-dialog-title">{provider ? t("sect.editTitle", { name: provider.name }) : t("sect.addBtn")}</h2>
           <span className="spacer" />
-          <button type="button" className="icon-button small" aria-label="关闭" onClick={onClose}>
+          <button type="button" className="icon-button small" aria-label={t("remote.closeBtn")} onClick={onClose}>
             <Icon name="x-lg" size={14} />
           </button>
         </div>
@@ -292,7 +292,7 @@ function KeyDialog({ provider, initialKind, view, onSavePatch, onSaveKey, onAdd,
           {!provider && (
             <div className="field">
               <div className="sect-picker-head">
-                <span className="field-label">选择宗门类型</span>
+                <span className="field-label">{t("sect.pickKind")}</span>
                 <div className="cap-seg" role="group">
                   {(
                     [
@@ -508,10 +508,10 @@ function KeyDialog({ provider, initialKind, view, onSavePatch, onSaveKey, onAdd,
 
         <div className="form-dialog-foot">
           <button type="button" className="button text" onClick={onClose}>
-            算了
+            {t("sect.cancelBtn")}
           </button>
           <button type="submit" className="button primary" disabled={busy}>
-            保存
+            {t("sect.saveBtn")}
           </button>
         </div>
       </form>
@@ -640,9 +640,9 @@ export function ProvidersSection({
       <div className="section-head sect-head">
         <div className="sect-head-left">
           <h2>
-            宗门
+            {t("sect.heading")}
             <Info>
-              宗门是模型供应商。密钥存进系统的凭据管理器（Windows 凭据管理器、macOS 钥匙串、Linux 的 Secret Service），只显示开头和结尾；凭据管理器用不了时，才退回 {view.home} 目录里的明文文件。
+              密钥存进系统的凭据管理器（Windows 凭据管理器、macOS 钥匙串、Linux 的 Secret Service），只显示开头和结尾；凭据管理器用不了时，才退回 {view.home} 目录里的明文文件。
             </Info>
           </h2>
           <span className="sect-count-pill mono">
@@ -651,7 +651,7 @@ export function ProvidersSection({
         </div>
         <div className="sect-head-right">
           {availableCategories.size > 1 && (
-            <div className="cap-seg" role="group" aria-label="宗门分类">
+            <div className="cap-seg" role="group" aria-label={t("sect.heading")}>
               {(
                 [
                   ["all", t("sect.catAll")],
@@ -676,11 +676,11 @@ export function ProvidersSection({
           <button
             type="button"
             className="button primary compact"
-            title="添一个宗门（模型供应商），填上它的密钥；同一种可以加好几个"
+            title={t("sect.addBtn")}
             onClick={() => setEditing({ mode: "new" })}
           >
             <Icon name="plus-lg" size={13} />
-            新增宗门
+            {t("sect.addBtn")}
           </button>
         </div>
       </div>
@@ -731,8 +731,8 @@ export function ProvidersSection({
                   <div className="sect-card-title-row">
                     <strong>{provider.name}</strong>
                     {isDefault && (
-                      <span className="chip busy" title="默认分身出自这个宗门，在下面「默认分身」里换">
-                        默认
+                      <span className="chip busy" title={t("settings.defaultAgentHeading")}>
+                        {t("sect.defaultBadge")}
                       </span>
                     )}
                     <span className="sect-proto-tag mono">{protocolTagOf(provider)}</span>
