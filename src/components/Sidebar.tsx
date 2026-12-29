@@ -1,8 +1,9 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import pkg from "../../package.json";
 import { useI18n } from "../i18n";
 import { useMenuFocus } from "../lib/menuFocus";
 import { remoteConnectionKey, remoteShortTag } from "../lib/remote";
+import { buildSessionTree } from "../lib/sessionTree";
 import type { RemoteTarget, SessionItem } from "../lib/types";
 import { ago } from "../lib/when";
 import { Logo } from "./Backdrop";
@@ -49,6 +50,8 @@ export interface SidebarProps {
   onForkSession?: (id: string) => void;
   onExportSession?: (id: string, title: string) => void;
   onDeleteSession?: (id: string) => void;
+  onArchiveSubagents?: (parentId: string, archived: boolean) => void;
+  onCleanSubagents?: (parentId: string) => void;
   onCleanScheduled?: (ids: string[]) => void;
   onRevealWorkspace?: (id: string) => void;
 }
@@ -64,6 +67,29 @@ function useNow(every: number): Date {
 }
 
 const FOLDED_KEY = "odg.folded";
+const SUBTREE_FOLD_KEY = "odg.subtrees.fold";
+
+/** Per-parent manual expand/collapse override (`"open"` or `"closed"`). */
+function useSubtreeFold() {
+  const [overrides, setOverrides] = useState<Record<string, "open" | "closed">>(() => {
+    try {
+      const kept = JSON.parse(localStorage.getItem(SUBTREE_FOLD_KEY) ?? "{}");
+      return kept && typeof kept === "object" && !Array.isArray(kept) ? (kept as Record<string, "open" | "closed">) : {};
+    } catch {
+      return {};
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(SUBTREE_FOLD_KEY, JSON.stringify(overrides));
+    } catch {
+      // ignore storage errors
+    }
+  }, [overrides]);
+  const toggle = (parentId: string, currentlyOpen: boolean) =>
+    setOverrides((prev) => ({ ...prev, [parentId]: currentlyOpen ? "closed" : "open" }));
+  return [overrides, toggle] as const;
+}
 
 /** The 洞府 whose 分身 are put away in the list, as the list was last left. */
 function useFolded() {
@@ -116,16 +142,19 @@ export function Sidebar({
   onForkSession,
   onExportSession,
   onDeleteSession,
+  onArchiveSubagents,
+  onCleanSubagents,
   onCleanScheduled,
   onRevealWorkspace,
 }: SidebarProps) {
   const { locale, t } = useI18n();
   const now = useNow(30_000);
   const [folded, toggleFolded] = useFolded();
+  const [subtreeFold, toggleSubtreeFold] = useSubtreeFold();
   const [query, setQuery] = useState("");
   const [dragging, setDragging] = useState(false);
   const held = useRef(false);
-  const [menu, setMenu] = useState<{ sessionId: string; x: number; y: number; confirm?: "delete" | "clean" } | null>(null);
+  const [menu, setMenu] = useState<{ sessionId: string; x: number; y: number; confirm?: "delete" | "clean" | "cleanSubagents" } | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; draft: string } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   useMenuFocus(!!menu, menuRef, () => setMenu(null));
@@ -178,24 +207,53 @@ export function Sidebar({
     };
     // A session that appears or is renamed while searching is searched too.
   }, [query, sessions.length, onSearch]);
-  const shown = found ? sessions.filter((session) => found.has(session.id)) : sessions;
-  // A 子分身 is listed under the 分身 that set it off: while either is on screen or it is at work,
-  // and always when it is what a search found. One whose 分身 is not listed stands by itself.
-  const listed = new Set(shown.map((session) => session.id));
-  const childOf = (session: SessionItem) => (session.parent && listed.has(session.parent) ? session.parent : null);
-  const family = (id: string) => shown.filter((session) => childOf(session) === id);
-  const descendants = (id: string) => family(id).flatMap((child) => [child, ...family(child.id)]);
-  const open = (parent: string) => !!found || parent === activeId || descendants(parent).some((child) => child.id === activeId || child.status !== "idle");
-  const groups = new Map<string, SessionItem[]>();
+  const shown = useMemo(
+    () => (found ? sessions.filter((session) => found.has(session.id)) : sessions),
+    [found, sessions],
+  );
+  // Build a cycle-safe multi-level tree index (depth 0 = main/orphan, 1 = direct child, 2 = grandchild).
+  const tree = useMemo(() => buildSessionTree(shown), [shown]);
+  const isChild = (session: SessionItem) => (tree.depthOf.get(session.id) ?? 0) > 0;
+  const visibleDescendants = (id: string) =>
+    tree.descendantsOf(id, { includeArchived: !!found, activeId });
+  const isSubtreeOpen = (parentId: string) => {
+    if (found) return true;
+    const kids = visibleDescendants(parentId);
+    if (kids.length === 0) return false;
+    const override = subtreeFold[parentId];
+    if (override === "open") return true;
+    if (override === "closed") {
+      // Always reveal if the active session itself or an approval request lives inside.
+      return kids.some((n) => n.session.id === activeId || n.session.status === "waiting_approval");
+    }
+    return parentId === activeId || kids.some((n) => n.session.id === activeId || n.session.status !== "idle");
+  };
+  const groups = new Map<string, { session: SessionItem; depth: number }[]>();
   // A session in a worktree of its own is listed with the folder it stands for; remote sessions group per connection.
   const homeOf = (session: SessionItem) => session.worktree?.origin ?? session.workspace;
   const groupKeyOf = (session: SessionItem) =>
     session.remote ? `${remoteConnectionKey(session.remote)}::${homeOf(session)}` : homeOf(session);
-  for (const session of shown.filter((session) => !childOf(session))) {
+  for (const session of shown.filter((s) => !isChild(s))) {
     const key = groupKeyOf(session);
-    const rows = [session, ...(open(session.id) ? descendants(session.id) : [])];
+    const expanded = isSubtreeOpen(session.id);
+    const rows: { session: SessionItem; depth: number }[] = [
+      { session, depth: 0 },
+      ...(expanded ? visibleDescendants(session.id).map((n) => ({ session: n.session, depth: n.depth })) : []),
+    ];
     groups.set(key, [...(groups.get(key) ?? []), ...rows]);
   }
+  const menuStats = menuSession ? tree.statsOf(menuSession.id) : null;
+  const menuAllDescendants = menuSession ? tree.descendantsOf(menuSession.id, { includeArchived: true }) : [];
+  const menuIdleUnarchivedCount = menuAllDescendants.filter(
+    (n) => n.session.status === "idle" && !n.session.archived,
+  ).length;
+  const menuCleanableCount = menuSession
+    ? menuAllDescendants.filter((n) => {
+        if (n.session.status !== "idle") return false;
+        const ownWt = n.session.worktree && n.session.worktree.checkout !== menuSession.worktree?.checkout;
+        return !ownWt;
+      }).length
+    : 0;
   const titleOf = (session: SessionItem) =>
     session.title || (session.parent ? t("nav.childDefault") : t("nav.sessionDefault"));
   const waiting = sessions.filter((session) => session.status === "waiting_approval" && !(page === "chat" && session.id === activeId));
@@ -327,13 +385,13 @@ export function Sidebar({
       )}
       <div className="sidebar-scroll">
         {found && shown.length === 0 && <p className="muted">没有哪个分身提过这个。</p>}
-        {[...groups].map(([groupKey, items]) => {
-          const workspace = homeOf(items[0]);
-          const groupRemote = items[0]?.remote ?? null;
+        {[...groups].map(([groupKey, entries]) => {
+          const workspace = homeOf(entries[0].session);
+          const groupRemote = entries[0]?.session.remote ?? null;
           // A search opens every 洞府 it found something in.
           const closed = !found && folded.includes(groupKey);
-          const asking = items.filter((session) => session.status === "waiting_approval").length;
-          const working = items.filter((session) => session.status === "running").length;
+          const asking = entries.filter(({ session }) => session.status === "waiting_approval").length;
+          const working = entries.filter(({ session }) => session.status === "running").length;
           const displayLabel = groupRemote
             ? `[${remoteShortTag(groupRemote)}] ${baseName(workspace)}`
             : baseName(workspace);
@@ -348,12 +406,12 @@ export function Sidebar({
                     <span className="group-count">
                       {asking > 0 && <span className="dot await" title={`${asking} 个候旨`} />}
                       {working > 0 && <span className="dot busy" title={`${working} 个运功中`} />}
-                      {items.length}
+                      {entries.length}
                     </span>
                   )}
                 </button>
                 {/* Offered where Git is: a 分身 with a worktree of its own, to work beside the others without touching their files. */}
-                {items.some((session) => session.branch) && (
+                {entries.some(({ session }) => session.branch) && (
                   <button
                     type="button"
                     className="group-add apart"
@@ -369,16 +427,20 @@ export function Sidebar({
                 </button>
               </div>
               {!closed &&
-                items.map((session) => {
-                  const child = !!childOf(session);
+                entries.map(({ session, depth }) => {
+                  const child = depth > 0;
+                  const depthClass = depth >= 2 ? "depth-2" : depth === 1 ? "depth-1" : "";
                   const state = session.status === "waiting_approval" ? "await" : session.status === "running" ? "busy" : "";
+                  const subStats = !child ? tree.statsOf(session.id) : null;
+                  const subExpanded = !child && isSubtreeOpen(session.id);
+                  const visibleChildCount = !child ? visibleDescendants(session.id).length : 0;
                   if (renaming?.id === session.id) {
                     const commitRename = () => {
                       if (renaming.draft.trim() !== session.title) onRenameSession?.(session.id, renaming.draft);
                       setRenaming(null);
                     };
                     return (
-                      <div className={`session-rename ${child ? "child" : ""}`} key={session.id}>
+                      <div className={`session-rename ${child ? `child ${depthClass}` : ""}`} key={session.id}>
                         <input
                           className="input session-rename-input"
                           aria-label="会话名"
@@ -395,12 +457,12 @@ export function Sidebar({
                       </div>
                     );
                   }
-                  const hasMenu = !!(onRenameSession || onForkSession || onDeleteSession || onRevealWorkspace);
+                  const hasMenu = !!(onRenameSession || onForkSession || onDeleteSession || onRevealWorkspace || onArchiveSubagents || onCleanSubagents);
                   return (
-                    <div className={`session-slot ${child ? "child" : ""} ${menu?.sessionId === session.id ? "menu-open" : ""}`} key={session.id}>
+                    <div className={`session-slot ${child ? `child ${depthClass}` : ""} ${menu?.sessionId === session.id ? "menu-open" : ""}`} key={session.id}>
                       <button
                         type="button"
-                        className={`row-button session ${child ? "child" : ""} ${state}`}
+                        className={`row-button session ${child ? `child ${depthClass}` : ""} ${state}`}
                         aria-current={page === "chat" && session.id === activeId ? "true" : undefined}
                         onClick={() => onOpen(session.id)}
                         onContextMenu={
@@ -433,7 +495,32 @@ export function Sidebar({
                               {session.fork && <span className="chip kin" title="分叉：它的前情抄自另一个分身">分叉</span>}
                               {session.schedule && <span className="chip kin" title={`功课「${session.schedule}」到时辰化出的分身`}>功课</span>}
                               {session.worktree && <span className="chip kin" title={`用独立的工作树，分支 ${session.worktree.branch}`}>独立</span>}
-                              {!open(session.id) && family(session.id).length > 0 && <span className="chip kin" title="它派出过的子分身，点开这个分身就能看到">{family(session.id).length} 子</span>}
+                              {subStats && visibleChildCount > 0 && (
+                                <span
+                                  role="button"
+                                  tabIndex={0}
+                                  className={`chip kin subtree-toggle ${subExpanded ? "expanded" : ""}`}
+                                  title={t("subagent.foldToggle", { count: visibleChildCount })}
+                                  aria-label={t("subagent.foldToggle", { count: visibleChildCount })}
+                                  aria-expanded={subExpanded}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleSubtreeFold(session.id, subExpanded);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" || e.key === " ") {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      toggleSubtreeFold(session.id, subExpanded);
+                                    }
+                                  }}
+                                >
+                                  <Icon name="chevron-right" size={10} className="subtree-caret" />
+                                  {!subExpanded && subStats.waiting > 0 && <span className="dot await" />}
+                                  {!subExpanded && subStats.running > 0 && <span className="dot busy" />}
+                                  {t("subagent.countChip", { count: visibleChildCount })}
+                                </span>
+                              )}
                             </span>
                           )}
                         </span>
@@ -526,6 +613,26 @@ export function Sidebar({
                 </button>
               </div>
             </div>
+          ) : menu.confirm === "cleanSubagents" ? (
+            <div className="session-menu-confirm">
+              <p>{t("subagent.cleanConfirm", { count: menuCleanableCount })}</p>
+              <div className="session-menu-confirm-acts">
+                <button type="button" className="button text small" onClick={() => setMenu({ ...menu, confirm: undefined })}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="button solid small"
+                  onClick={() => {
+                    const id = menuSession.id;
+                    setMenu(null);
+                    onCleanSubagents?.(id);
+                  }}
+                >
+                  确认清理
+                </button>
+              </div>
+            </div>
           ) : (
             <>
               {onRenameSession && (
@@ -591,6 +698,44 @@ export function Sidebar({
                   onClick={() => setMenu({ ...menu, confirm: "clean" })}
                 >
                   清扫已办功课分身（{idleScheduledIds.length}）
+                </button>
+              )}
+              {!menuSession.parent && onArchiveSubagents && menuIdleUnarchivedCount > 0 && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="session-menu-item"
+                  onClick={() => {
+                    const id = menuSession.id;
+                    setMenu(null);
+                    onArchiveSubagents(id, true);
+                  }}
+                >
+                  {t("subagent.archiveMenu", { count: menuIdleUnarchivedCount })}
+                </button>
+              )}
+              {!menuSession.parent && onArchiveSubagents && menuStats && menuStats.archived > 0 && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="session-menu-item"
+                  onClick={() => {
+                    const id = menuSession.id;
+                    setMenu(null);
+                    onArchiveSubagents(id, false);
+                  }}
+                >
+                  {t("subagent.unarchiveMenu", { count: menuStats.archived })}
+                </button>
+              )}
+              {!menuSession.parent && onCleanSubagents && menuCleanableCount > 0 && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="session-menu-item"
+                  onClick={() => setMenu({ ...menu, confirm: "cleanSubagents" })}
+                >
+                  {t("subagent.cleanMenu", { count: menuCleanableCount })}
                 </button>
               )}
               {onDeleteSession && (

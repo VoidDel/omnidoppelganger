@@ -267,6 +267,10 @@
   margin-left: 18px;
 }
 
+.session-rename.child.depth-2 {
+  margin-left: 34px;
+}
+
 .session-rename-input {
   min-height: 30px;
   padding: 2px 8px;
@@ -478,6 +482,11 @@
   position: relative;
 }
 
+.row-button.child.depth-2 {
+  width: calc(100% - 34px);
+  margin-left: 34px;
+}
+
 .row-button.child::before {
   content: "";
   position: absolute;
@@ -487,6 +496,46 @@
   width: 8px;
   border-left: 1px solid var(--line-strong);
   border-bottom: 1px solid var(--line-strong);
+}
+
+.chip.subtree-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color var(--d-quick) ease,
+    border-color var(--d-quick) ease,
+    color var(--d-quick) ease;
+}
+
+.chip.subtree-toggle:hover,
+.chip.subtree-toggle:focus-visible {
+  border-color: var(--jade);
+  color: var(--jade);
+}
+
+.chip.subtree-toggle .subtree-caret {
+  transition: transform var(--d-move) var(--ease-out);
+}
+
+.chip.subtree-toggle.expanded .subtree-caret {
+  transform: rotate(90deg);
+}
+
+.chip.subtree-toggle .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.chip.subtree-toggle .dot.await {
+  background: var(--cinnabar);
+}
+
+.chip.subtree-toggle .dot.busy {
+  background: var(--jade);
 }
 
 /* A 分身 in the list: how it stands as a seal, then its title, and under that when it was last at work. */

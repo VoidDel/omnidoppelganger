@@ -1012,6 +1012,29 @@ export const zhCN = {
   "channels.removeBtn": "移除",
   "channels.enabled": "已启用",
   "channels.disabled": "已停用",
+
+  // Subagent Hierarchy, Lifecycle & Worktree Aggregation
+  "subagent.archiveMenu": "归档空闲子分身（{count}）",
+  "subagent.unarchiveMenu": "恢复已归档子分身（{count}）",
+  "subagent.cleanMenu": "清理空闲子分身（{count}）",
+  "subagent.cleanConfirm": "删除 {count} 个空闲且无独立工作树的子分身及其快照？未并回的独立工作树会自动保留。",
+  "subagent.archivedNote": "已归档 {count} 个空闲子分身。",
+  "subagent.unarchivedNote": "已恢复 {count} 个子分身显示。",
+  "subagent.cleanedNote": "已清理 {count} 个空闲子分身。",
+  "subagent.noneCleanable": "没有可清理的空闲子分身（含独立工作树的子分身已保留）。",
+  "subagent.foldToggle": "展开或收起 {count} 个子分身",
+  "subagent.countChip": "{count} 子",
+  "subagent.openSplit": "分屏看",
+  "subagent.openMain": "进入",
+  "subagent.landOne": "并回",
+  "subagent.landAllBtn": "一键并回全部工作树（{count}）",
+  "subagent.landing": "并回中…",
+  "subagent.landedBatch": "已依次并回 {count} 个子分身工作树（共 {commits} 个提交）。",
+  "subagent.landFailedBatch": "已并回 {landed} 个；「{name}」（{branch}）并回失败并已中止：{error}",
+  "subagent.changedFiles": "改 {count} 文件",
+  "subagent.readonlyBadge": "只读",
+  "board.showSubagents": "含子分身（{count}）",
+  "board.subagentSummary": "{count} 个子分身",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

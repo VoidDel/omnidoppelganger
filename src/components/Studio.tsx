@@ -21,7 +21,7 @@ const drafts = new Map<string, string>();
 interface Props {
   active: SessionItem;
   sessions: SessionItem[];
-  requestedMode?: { id: number; mode: StudioMode } | null;
+  requestedMode?: { id: number; mode: StudioMode; peerId?: string } | null;
   onOpen: (id: string) => void;
   onLand?: (id: string) => void;
   onError: (error: unknown) => void;
@@ -238,6 +238,10 @@ export function Studio({ active, sessions, requestedMode, onOpen, onLand, onErro
     if (!requestedMode) return;
     setMode(requestedMode.mode);
     saveLayout(key, requestedMode.mode);
+    if (requestedMode.peerId) {
+      setPeerId(requestedMode.peerId);
+      saveLayout(key + ".peer", requestedMode.peerId);
+    }
   }, [requestedMode, key]);
 
   const modes: Record<StudioMode, string> = {

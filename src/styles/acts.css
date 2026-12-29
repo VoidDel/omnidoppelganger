@@ -803,31 +803,46 @@
   border-top: 1px solid var(--line);
 }
 
-.did .agent {
-  flex-wrap: wrap;
-  width: 100%;
-  min-height: 40px;
-  padding: 6px var(--s-3);
+.did .agent-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: var(--s-2);
+  transition: background-color var(--d-quick) ease;
+}
+
+.did .agent-row:hover {
+  background: var(--wash);
+}
+
+.did .agent-main {
+  flex: 1;
+  min-width: 0;
+  padding: 7px var(--s-3);
   border: 0;
   background: transparent;
   color: var(--ink);
   text-align: left;
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
 }
 
-.did .agent:hover:not(:disabled) {
-  background: var(--jade-tint);
-  color: var(--jade-tint-ink);
-}
-
-.did .agent:disabled {
+.did .agent-main:disabled {
   opacity: 1;
   cursor: default;
 }
 
-.did .agent .chip.kin {
+.did .agent-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.did .agent-head .chip.kin {
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -837,19 +852,68 @@
   flex: none;
   max-width: 40%;
   font-weight: 700;
+  color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.did .agent-task {
-  flex: 1 1 10em;
-  min-width: 0;
+.did .agent-elapsed {
+  font-size: var(--t-tiny);
+  color: var(--ink-2);
+}
+
+.did .agent-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.did .agent-act {
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--well);
+  color: var(--ink-2);
+  font-size: var(--t-tiny);
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    border-color var(--d-quick) ease,
+    background-color var(--d-quick) ease,
+    color var(--d-quick) ease;
+}
+
+.did .agent-act:hover {
+  border-color: var(--jade);
+  background: var(--jade-tint);
+  color: var(--jade-tint-ink);
+}
+
+.did .agent-act.primary {
+  border-color: var(--jade-line);
+  color: var(--jade-tint-ink);
+}
+
+.did .agent-desc {
   font-size: var(--t-small);
   color: var(--ink-2);
+  line-height: 1.45;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.did .agent-desc.failed {
+  color: var(--cinnabar-ink);
+}
+
+.did .delegate-land-bar {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
 }
 
 /* --- how an act arrives, when it is done while the page is watched --- */
@@ -1591,4 +1655,25 @@
 .main-header .kin-link svg,
 .main-header .kin-link .bi {
   flex: none;
+}
+
+.main-header .kin-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--amber-ink);
+}
+
+.main-header .kin-crumb-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.main-header .kin-crumb-sep {
+  color: var(--ink-2);
+  font-size: var(--t-micro);
+  user-select: none;
 }

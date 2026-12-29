@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useI18n } from "../i18n";
 import { api } from "../lib/api";
+import { buildSessionTree } from "../lib/sessionTree";
 import type { SessionBoardCard, SessionItem, Status } from "../lib/types";
 import { Icon } from "./Icon";
 
@@ -30,6 +31,8 @@ export function SessionBoard({ activeId, sessions, onOpen, onOpenSplit, onLand, 
   const { t } = useI18n();
   const [cards, setCards] = useState<SessionBoardCard[] | null>(null);
   const [filter, setFilter] = useState<BoardFilter>("all");
+  const [showSubagents, setShowSubagents] = useState(false);
+  const [expandedParents, setExpandedParents] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
 
@@ -61,14 +64,23 @@ export function SessionBoard({ activeId, sessions, onOpen, onOpenSplit, onLand, 
     });
   }, [cards, sessions]);
 
+  const tree = useMemo(() => buildSessionTree(mergedCards), [mergedCards]);
+  const cardById = useMemo(() => new Map(mergedCards.map((c) => [c.id, c])), [mergedCards]);
+  const subagentCount = useMemo(
+    () => mergedCards.filter((c) => (tree.depthOf.get(c.id) ?? 0) > 0).length,
+    [mergedCards, tree],
+  );
+
   const counts = useMemo(
     () => ({
-      all: mergedCards.length,
+      all: showSubagents
+        ? mergedCards.length
+        : mergedCards.filter((c) => (tree.depthOf.get(c.id) ?? 0) === 0).length,
       waiting: mergedCards.filter((c) => c.status === "waiting_approval").length,
       running: mergedCards.filter((c) => c.status === "running").length,
       worktree: mergedCards.filter((c) => Boolean(c.worktree)).length,
     }),
-    [mergedCards],
+    [mergedCards, showSubagents, tree],
   );
 
   const visible = useMemo(() => {
@@ -77,6 +89,11 @@ export function SessionBoard({ activeId, sessions, onOpen, onOpenSplit, onLand, 
       if (filter === "waiting" && card.status !== "waiting_approval") return false;
       if (filter === "running" && card.status !== "running") return false;
       if (filter === "worktree" && !card.worktree) return false;
+      // On the default "all" view without a search query, group subagents under their parent card
+      // unless the user explicitly toggles flat subagent display.
+      if (filter === "all" && !q && !showSubagents && (tree.depthOf.get(card.id) ?? 0) > 0) {
+        return false;
+      }
       if (!q) return true;
       const haystack = [
         card.title,
@@ -87,12 +104,13 @@ export function SessionBoard({ activeId, sessions, onOpen, onOpenSplit, onLand, 
         card.worktree?.branch ?? "",
         card.last_step ?? "",
         card.pending_approval ?? "",
+        card.last_summary ?? "",
       ]
         .join(" ")
         .toLowerCase();
       return haystack.includes(q);
     });
-  }, [mergedCards, filter, query]);
+  }, [mergedCards, filter, query, showSubagents, tree]);
 
   const statusText = (status: Status) =>
     status === "waiting_approval"
@@ -139,6 +157,16 @@ export function SessionBoard({ activeId, sessions, onOpen, onOpenSplit, onLand, 
             {label}
           </button>
         ))}
+        {subagentCount > 0 && filter === "all" && !query.trim() && (
+          <button
+            type="button"
+            className={`board-filter-chip ${showSubagents ? "active" : ""}`}
+            aria-pressed={showSubagents}
+            onClick={() => setShowSubagents((prev) => !prev)}
+          >
+            {t("board.showSubagents", { count: subagentCount })}
+          </button>
+        )}
       </div>
 
       {visible.length === 0 ? (
@@ -147,6 +175,16 @@ export function SessionBoard({ activeId, sessions, onOpen, onOpenSplit, onLand, 
         <div className="board-list">
           {visible.map((card) => {
             const isCurrent = card.id === activeId;
+            const childNodes =
+              filter === "all" && !showSubagents && !query.trim()
+                ? tree.descendantsOf(card.id, { includeArchived: false, activeId })
+                : [];
+            const childCards = childNodes
+              .map((n) => cardById.get(n.session.id))
+              .filter((c): c is SessionBoardCard => !!c);
+            const hasActiveChild = childCards.some((c) => c.status !== "idle");
+            const isChildrenExpanded = expandedParents[card.id] ?? hasActiveChild;
+            const shownChildren = isChildrenExpanded ? childCards : childCards.slice(0, 2);
             return (
               <article
                 key={card.id}
@@ -177,7 +215,9 @@ export function SessionBoard({ activeId, sessions, onOpen, onOpenSplit, onLand, 
                 {card.pending_approval && (
                   <p className="board-card-pending">{t("board.pendingApproval", { detail: card.pending_approval })}</p>
                 )}
-                {!card.pending_approval && card.last_step && <p className="board-card-step">{card.last_step}</p>}
+                {!card.pending_approval && (card.last_step || card.last_summary) && (
+                  <p className="board-card-step">{card.last_step ?? card.last_summary}</p>
+                )}
                 <div className="board-card-acts">
                   {!isCurrent && (
                     <>
@@ -194,7 +234,39 @@ export function SessionBoard({ activeId, sessions, onOpen, onOpenSplit, onLand, 
                       {t("board.land")}
                     </button>
                   )}
+                  {childCards.length > 0 && (
+                    <button
+                      type="button"
+                      className="button tiny text board-sub-toggle"
+                      aria-expanded={isChildrenExpanded}
+                      onClick={() => setExpandedParents((prev) => ({ ...prev, [card.id]: !isChildrenExpanded }))}
+                    >
+                      {t("board.subagentSummary", { count: childCards.length })}
+                    </button>
+                  )}
                 </div>
+                {shownChildren.length > 0 && (
+                  <ul className="board-subagents">
+                    {shownChildren.map((sub) => (
+                      <li key={sub.id} className={`board-sub-row ${sub.status}`}>
+                        <span className={`board-status-pill ${sub.status}`}>{statusText(sub.status)}</span>
+                        <button
+                          type="button"
+                          className="board-sub-name"
+                          title={sub.last_summary || sub.title || sub.model}
+                          onClick={() => onOpenSplit(sub.id)}
+                        >
+                          {sub.title || sub.model}
+                        </button>
+                        {sub.worktree && onLand && sub.status === "idle" && (
+                          <button type="button" className="button tiny outline" onClick={() => onLand(sub.id)}>
+                            {t("board.land")}
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </article>
             );
           })}

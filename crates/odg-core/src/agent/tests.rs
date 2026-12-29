@@ -590,9 +590,9 @@ async fn a_session_a_schedule_started_is_told_nobody_may_be_there() {
             .contains("A schedule the user set up started this session")
             && !requests[0].system.contains("You are a subagent")
     );
-    // It is still a session of the user's own, so it may hand work to subagents, ask the user and present a plan;
-    // and on Anthropic it may search the web through it, with no GLM key saved.
-    assert_eq!(requests[0].tools.len(), tools::specs().len() + 4);
+    // It is still a session of the user's own, so it may hand work to subagents (`delegate`, `await_subagents`,
+    // `stop_subagent`), ask the user and present a plan; and on Anthropic it may search the web through it, with no GLM key saved.
+    assert_eq!(requests[0].tools.len(), tools::specs().len() + 6);
     assert_eq!(fixture.session.summary().schedule.as_deref(), Some("nightly"));
 }
 
@@ -630,9 +630,9 @@ async fn runs_allowed_tools_and_feeds_results_back() {
         (requests[0].provider.as_str(), requests[0].session.as_str()),
         ("anthropic", fixture.session.id())
     );
-    // The built-in tools; `delegate`, `ask_user` and `present_plan`, which only a session the user started is
-    // offered; and `web_search`, which Anthropic answers with no GLM key saved.
-    assert_eq!(requests[0].tools.len(), tools::specs().len() + 4);
+    // The built-in tools; `delegate`, `await_subagents`, `stop_subagent`, `ask_user` and `present_plan`, which only
+    // a session the user started is offered; and `web_search`, which Anthropic answers with no GLM key saved.
+    assert_eq!(requests[0].tools.len(), tools::specs().len() + 6);
     assert!(
         requests[0]
             .system
@@ -1331,7 +1331,7 @@ async fn an_mcp_servers_tools_join_the_request_and_ask_before_each_call() {
         names[names.len() - 3..],
         ["web_search", "mcp__echo__echo", "mcp__echo__fail_now"]
     );
-    assert_eq!(names.len(), tools::specs().len() + 6);
+    assert_eq!(names.len(), tools::specs().len() + 8);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1658,7 +1658,7 @@ async fn compacts_the_conversation_once_it_passes_the_limit() {
             vec!["two".into(), SUMMARIZE.into()]
         ]
     );
-    assert_eq!(requests[1].tools.len(), tools::specs().len() + 4);
+    assert_eq!(requests[1].tools.len(), tools::specs().len() + 6);
     // The step then starts over from the summary and the message not yet answered.
     let summary = format!("{}\n\nThe user said one; I answered.", crate::session::COMPACTED);
     assert_eq!(texts(&requests[2]), [vec![summary, "two".to_string()]]);

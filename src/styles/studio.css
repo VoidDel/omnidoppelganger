@@ -223,8 +223,47 @@
 .board-card-acts {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
   margin-top: 2px;
+}
+.board-sub-toggle {
+  margin-left: auto;
+  color: var(--ink-2);
+}
+.board-subagents {
+  margin: 4px 0 0;
+  padding: 6px 0 0;
+  list-style: none;
+  border-top: 1px dashed var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.board-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--t-tiny);
+}
+.board-sub-name {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  padding: 2px 4px;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.board-sub-name:hover {
+  background: var(--jade-tint);
+  color: var(--jade-tint-ink);
 }
 .board-empty {
   color: var(--ink-2);

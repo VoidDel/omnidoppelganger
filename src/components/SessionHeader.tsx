@@ -8,6 +8,9 @@ import { PortForwardPopover } from "./PortForwardPopover";
 
 export interface SessionHeaderProps {
   session: SessionItem;
+  /** Full ancestor chain from root down to direct parent (for multi-level subagent breadcrumbs). */
+  ancestors?: SessionItem[];
+  onOpenAncestor?: (id: string) => void;
   /** For a 子分身: the 分身 that set it off, and the way back to it. */
   parent?: SessionItem;
   onOpenParent: () => void;
@@ -46,6 +49,8 @@ export interface SessionHeaderProps {
 /** The session's title and folder, with renaming and deleting. Deleting asks once more: it cannot be undone. */
 export function SessionHeader({
   session,
+  ancestors,
+  onOpenAncestor,
   parent,
   onOpenParent,
   source,
@@ -145,12 +150,37 @@ export function SessionHeader({
               {session.branch}
             </span>
           )}
-          {session.parent && (
-            <button type="button" className="kin-link" title={`这是一个子分身，出自「${parent?.title || "主分身"}」。点这里回到派它出来的分身`} onClick={onOpenParent}>
-              <Icon name="arrow-90deg-left" size={11} />
-              子分身
-            </button>
-          )}
+          {session.parent && (() => {
+            const chain = ancestors && ancestors.length > 0 ? ancestors : parent ? [parent] : [];
+            if (chain.length > 1 && onOpenAncestor) {
+              return (
+                <span className="kin-breadcrumb" aria-label="上级分身路径">
+                  <Icon name="arrow-90deg-left" size={11} />
+                  {chain.map((anc, idx) => (
+                    <span key={anc.id} className="kin-crumb-seg">
+                      {idx > 0 && <span className="kin-crumb-sep" aria-hidden="true">›</span>}
+                      <button
+                        type="button"
+                        className="kin-link"
+                        title={`回到「${anc.title || "主分身"}」`}
+                        onClick={() => onOpenAncestor(anc.id)}
+                      >
+                        {anc.title || (idx === 0 ? "主分身" : "子分身")}
+                      </button>
+                    </span>
+                  ))}
+                </span>
+              );
+            }
+            return (
+              <button type="button" className="kin-link" title={`这是一个子分身，出自「${parent?.title || "主分身"}」。点这里回到派它出来的分身`} onClick={onOpenParent}>
+                <Icon name="arrow-90deg-left" size={11} />
+                {parent?.title ? `出自 ${parent.title}` : "子分身"}
+              </button>
+            );
+          })()}
+          {session.subagent_persona && <span className="chip kin">@{session.subagent_persona}</span>}
+          {session.read_only && <span className="chip kin">{t("subagent.readonlyBadge")}</span>}
           {session.fork && (
             <button type="button" className="kin-link" disabled={!source} title={source ? `这是一个分叉，出自「${source.title || "新分身"}」：它的前情抄自那个分身。点这里过去` : "这是一个分叉：它的前情抄自另一个分身，那个分身已经删了"} onClick={onOpenSource}>
               <Icon name="signpost-split" size={11} />

@@ -581,4 +581,25 @@ export const zhPlain: Messages = {
 
   // Declarative Multi-Stage Workflows (WS-5)
   "workflow.title": "多阶段工作流（Workflow）",
+
+  // Subagent Hierarchy, Lifecycle & Worktree Aggregation
+  "subagent.archiveMenu": "归档空闲子任务（{count}）",
+  "subagent.unarchiveMenu": "恢复已归档子任务（{count}）",
+  "subagent.cleanMenu": "清理空闲子任务（{count}）",
+  "subagent.cleanConfirm": "删除 {count} 个空闲且无独立工作树的子任务及其快照？未合并的独立工作树会自动保留。",
+  "subagent.archivedNote": "已归档 {count} 个空闲子任务。",
+  "subagent.unarchivedNote": "已恢复 {count} 个子任务显示。",
+  "subagent.cleanedNote": "已清理 {count} 个空闲子任务。",
+  "subagent.noneCleanable": "没有可清理的空闲子任务（含独立工作树的子任务已保留）。",
+  "subagent.foldToggle": "展开或收起 {count} 个子任务",
+  "subagent.countChip": "{count} 子任务",
+  "subagent.openSplit": "分屏看",
+  "subagent.openMain": "打开",
+  "subagent.landOne": "合并",
+  "subagent.landAllBtn": "一键合并全部工作树（{count}）",
+  "subagent.landing": "合并中…",
+  "subagent.landedBatch": "已依次合并 {count} 个子任务工作树（共 {commits} 个提交）。",
+  "subagent.landFailedBatch": "已合并 {landed} 个；「{name}」（{branch}）合并失败并已中止：{error}",
+  "board.showSubagents": "含子任务（{count}）",
+  "board.subagentSummary": "{count} 个子任务",
 };

@@ -649,10 +649,23 @@ function describe(tool: ToolItem): { verb: string; target: string; outcome: stri
   }
 }
 
-/** Where the 子分身 of the session on screen are looked up, and how one is opened. */
+/** Where the 子分身 of the session on screen are looked up, and how one is opened or landed. */
 export interface Family {
   sessions: SessionItem[];
   onOpen: (id: string) => void;
+  onOpenSplit?: (id: string) => void;
+  onLand?: (id: string) => void;
+  onLandBatch?: (ids: string[]) => Promise<void> | void;
+}
+
+function formatElapsedMs(ms?: number): string {
+  if (typeof ms !== "number" || ms <= 0) return "";
+  if (ms < 1000) return "<1s";
+  const secs = Math.round(ms / 1000);
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  return rem ? `${mins}m${rem}s` : `${mins}m`;
 }
 
 /**
@@ -661,6 +674,7 @@ export interface Family {
  * its own page, not this one.
  */
 export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family }) {
+  const { t } = useI18n();
   const fresh = useFresh();
   const tasks = Array.isArray(tool.input.tasks) ? (tool.input.tasks as Record<string, unknown>[]) : [];
   const text = (value: unknown) => (typeof value === "string" ? value : "");
@@ -685,21 +699,38 @@ export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family 
                 ? "failed"
                 : "pending"
               : "done";
+    const branch = record?.branch ?? live?.worktree?.branch ?? (task.worktree === true ? "独立工作树" : "");
+    const hasOwnWorktree = !!live?.worktree && (record?.branch !== undefined || task.worktree === true);
+    const summary = record?.summary || live?.last_summary || "";
     return {
       name: started?.name ?? (text(task.name) || `子分身 ${at + 1}`),
       persona,
       route: [record?.provider ?? live?.provider ?? text(task.provider), record?.model ?? live?.model ?? text(task.model)].filter(Boolean).join(" / "),
-      branch: record?.branch ?? (task.worktree === true ? "独立工作树" : ""),
+      branch,
+      hasOwnWorktree,
       lead: task.allow_delegate === true,
       resumed: record?.resumed === true || !!text(task.resume_session),
       task: record?.error ?? text(task.task),
-      readOnly: task.read_only === true,
+      summary,
+      changedFiles: record?.changed_files ?? 0,
+      elapsed: formatElapsedMs(record?.elapsed_ms),
+      readOnly: task.read_only === true || live?.read_only === true,
       session: started?.session ?? undefined,
+      idle: live ? live.status === "idle" : state === "done",
       state,
     };
   });
   const STATES: Record<string, string> = { await: "候旨", busy: "运功中", done: "已回报", failed: "没办成", pending: "待出发" };
   const count = (state: string) => agents.filter((agent) => agent.state === state).length;
+  const isSettled = !!tool.result && count("busy") === 0 && count("await") === 0;
+  const [chosenOpen, setChosenOpen] = useState<boolean | null>(null);
+  const open = chosenOpen ?? (!isSettled || agents.length <= 3);
+  const [batchLanding, setBatchLanding] = useState(false);
+
+  const landableIds = agents
+    .filter((a) => a.session && a.hasOwnWorktree && a.idle)
+    .map((a) => a.session as string);
+
   const outcome =
     tool.approval?.decision === "deny"
       ? "本尊驳回了"
@@ -716,7 +747,13 @@ export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family 
   const failure = tool.result?.isError && ended.length === 0 ? tool.result.content : undefined;
   return (
     <div className={`did delegate ${weigh(tool)} ${fresh.className}`} style={fresh.style}>
-      <div className="did-head">
+      <button
+        type="button"
+        className="did-head"
+        aria-expanded={agents.length > 0 ? open : undefined}
+        disabled={agents.length === 0}
+        onClick={() => setChosenOpen(!open)}
+      >
         {/* While it is under way its edge is the light going round, as every act's is: the seal has no border of its own then. */}
         <span className="seal" aria-hidden="true">
           {weigh(tool) === "live" && <Light />}遣
@@ -725,30 +762,91 @@ export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family 
         <span className="target">{agents.length} 个，各办一件</span>
         <span className="leader" aria-hidden="true" />
         <span className="outcome">{outcome}</span>
-      </div>
+      </button>
       {failure && (
         <div className="did-body">
           <pre>{failure}</pre>
         </div>
       )}
-      {agents.length > 0 && (
+      {agents.length > 0 && open && (
         <ul className="agents">
-          {agents.map((agent, at) => (
-            <li key={at}>
-              <button type="button" className="agent" disabled={!agent.session} title={agent.session ? "去看这个子分身做了什么" : undefined} onClick={() => agent.session && family.onOpen(agent.session)}>
-                <span className={`chip ${agent.state}`}>{STATES[agent.state]}</span>
-                <span className="agent-name">{agent.name}</span>
-                {agent.persona && <span className="chip kin">@{agent.persona}</span>}
-                {agent.route && <span className="chip kin">{agent.route}</span>}
-                {agent.branch && <span className="chip kin">{agent.branch}</span>}
-                {agent.lead && <span className="chip kin">可再委派</span>}
-                {agent.resumed && <span className="chip kin">续聊</span>}
-                {agent.readOnly && <span className="chip kin">只读</span>}
-                <span className="agent-task">{agent.task}</span>
-              </button>
-            </li>
-          ))}
+          {agents.map((agent, at) => {
+            const detailLine = agent.state === "done" && agent.summary ? agent.summary : agent.task;
+            return (
+              <li key={agent.session ?? at} className="agent-row">
+                <button
+                  type="button"
+                  className="agent-main"
+                  disabled={!agent.session}
+                  title={agent.session ? "去看这个子分身做了什么" : undefined}
+                  onClick={() => agent.session && family.onOpen(agent.session)}
+                >
+                  <span className="agent-head">
+                    <span className={`chip ${agent.state}`}>{STATES[agent.state]}</span>
+                    <span className="agent-name" title={agent.name}>
+                      {agent.name}
+                    </span>
+                    {agent.persona && <span className="chip kin">@{agent.persona}</span>}
+                    {agent.route && <span className="chip kin">{agent.route}</span>}
+                    {agent.branch && <span className="chip kin">{agent.branch}</span>}
+                    {agent.lead && <span className="chip kin">可再委派</span>}
+                    {agent.resumed && <span className="chip kin">续聊</span>}
+                    {agent.readOnly && <span className="chip kin">{t("subagent.readonlyBadge")}</span>}
+                    {agent.changedFiles > 0 && (
+                      <span className="chip kin">{t("subagent.changedFiles", { count: agent.changedFiles })}</span>
+                    )}
+                    {agent.elapsed && <span className="agent-elapsed mono">{agent.elapsed}</span>}
+                  </span>
+                  {detailLine && (
+                    <span className={`agent-desc ${agent.state === "failed" ? "failed" : ""}`} title={detailLine}>
+                      {detailLine}
+                    </span>
+                  )}
+                </button>
+                {agent.session && (family.onOpenSplit || (agent.hasOwnWorktree && agent.idle && family.onLand)) && (
+                  <span className="agent-acts">
+                    {family.onOpenSplit && (
+                      <button
+                        type="button"
+                        className="agent-act"
+                        title={t("subagent.openSplit")}
+                        onClick={() => family.onOpenSplit?.(agent.session!)}
+                      >
+                        {t("subagent.openSplit")}
+                      </button>
+                    )}
+                    {agent.hasOwnWorktree && agent.idle && family.onLand && (
+                      <button
+                        type="button"
+                        className="agent-act primary"
+                        title={t("subagent.landOne")}
+                        onClick={() => family.onLand?.(agent.session!)}
+                      >
+                        {t("subagent.landOne")}
+                      </button>
+                    )}
+                  </span>
+                )}
+              </li>
+            );
+          })}
         </ul>
+      )}
+      {open && landableIds.length >= 2 && family.onLandBatch && (
+        <div className="delegate-land-bar">
+          <button
+            type="button"
+            className="button tiny outline"
+            disabled={batchLanding}
+            onClick={() => {
+              setBatchLanding(true);
+              Promise.resolve(family.onLandBatch?.(landableIds)).finally(() => setBatchLanding(false));
+            }}
+          >
+            <Icon name="git" size={12} />
+            {batchLanding ? t("subagent.landing") : t("subagent.landAllBtn", { count: landableIds.length })}
+          </button>
+        </div>
       )}
     </div>
   );

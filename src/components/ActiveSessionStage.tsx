@@ -14,6 +14,7 @@ import { useI18n } from "../i18n";
 import { api } from "../lib/api";
 import type { Row, Usage } from "../lib/fold";
 import { turnAt } from "../lib/replay";
+import { buildSessionTree } from "../lib/sessionTree";
 import { foldWorkflow } from "../lib/workflowView";
 import type { SlashCommand } from "../lib/slash";
 import type { Envelope, GitStatus, Mode, Provider, QueuedMessage, RemoteConnectionStatus, SessionItem, SettingsView, Status } from "../lib/types";
@@ -73,6 +74,9 @@ export interface ActiveSessionStageProps {
   keyedCheck: (provider: string) => boolean;
   onSaveLimit: (limit: number | "auto") => void;
   onOpenSession: (id: string) => void;
+  onOpenSplitSession?: (id: string) => void;
+  onLandSubagent?: (id: string) => void;
+  onLandSubagentBatch?: (ids: string[]) => Promise<void> | void;
   onForkFrom: (turn?: number, text?: string) => void;
   onOpenHandoff?: () => void;
   onExportSession: (id: string, title: string) => void;
@@ -133,11 +137,15 @@ export function ActiveSessionStage(props: ActiveSessionStageProps) {
     api.deliverQueued(active.id).catch(onError);
   }, [active.id, onError]);
 
+  const ancestors = active.parent ? buildSessionTree(props.sessions).ancestorsOf(active.id) : [];
+
   return (
     <>
       <Guard name={t("guard.header")} className="bar" resetKey={active.id}>
         <SessionHeader
           session={active}
+          ancestors={ancestors}
+          onOpenAncestor={props.onOpenSession}
           parent={props.sessions.find((s) => s.id === active.parent)}
           onOpenParent={() => active.parent && props.onOpenSession(active.parent)}
           source={props.sessions.find((s) => s.id === active.fork?.session)}
@@ -253,6 +261,9 @@ export function ActiveSessionStage(props: ActiveSessionStageProps) {
                 copied={active.fork?.turn ?? 0}
                 frozen={!!replay}
                 onOpen={props.onOpenSession}
+                onOpenSplit={isProjectSession && !replay ? props.onOpenSplitSession : undefined}
+                onLandSubagent={!replay ? props.onLandSubagent : undefined}
+                onLandSubagentBatch={!replay ? props.onLandSubagentBatch : undefined}
                 onDecide={props.onDecide}
                 onAnswer={props.onAnswer}
                 onUndo={handleUndo}
@@ -361,7 +372,7 @@ export interface AppRightPanelProps {
   gitPane?: ComponentProps<typeof SidePanel>["gitPane"];
   gitCount?: number;
   summonTab: { id: number; tab: PanelTab } | null;
-  requestedStudioMode?: { id: number; mode: StudioMode } | null;
+  requestedStudioMode?: { id: number; mode: StudioMode; peerId?: string } | null;
   onLandSession?: (id: string) => void;
   drafts: ComponentProps<typeof Composer>["drafts"];
   providers: Provider[];

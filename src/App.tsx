@@ -73,7 +73,7 @@ export default function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [peek, setPeek] = useState(false);
   const [summonPanelTab, setSummonPanelTab] = useState<{ id: number; tab: PanelTab } | null>(null);
-  const [requestedStudioMode, setRequestedStudioMode] = useState<{ id: number; mode: StudioMode } | null>(null);
+  const [requestedStudioMode, setRequestedStudioMode] = useState<{ id: number; mode: StudioMode; peerId?: string } | null>(null);
   const prevActiveIdRef = useRef(activeId);
   useEffect(() => {
     if (prevActiveIdRef.current !== activeId) {
@@ -137,6 +137,90 @@ export default function App() {
     setRequestedStudioMode({ id, mode: "board" });
     summonPanel("studio");
   }, [summonPanel]);
+  const summonSplitPeer = useCallback(
+    (peerId: string) => {
+      const id = Date.now();
+      setRequestedStudioMode({ id, mode: "split", peerId });
+      summonPanel("studio");
+    },
+    [summonPanel],
+  );
+  const handleLandSession = useCallback(
+    (sid: string) => {
+      void api.landSession(sid).then((landed) => {
+        dispatch({
+          type: "note",
+          note: landed.commits
+            ? `已并回：${landed.commits} 个提交合并进了洞府的 ${landed.into} 分支。`
+            : "这个分身的工作树里没有新的改动，没什么可并回的。",
+        });
+        refresh();
+      }, fail);
+    },
+    [dispatch, refresh, fail],
+  );
+  const handleLandSubagentBatch = useCallback(
+    async (ids: string[]) => {
+      try {
+        const res = await api.landSubagentWorktrees(ids, false);
+        const totalCommits = res.landed.reduce((sum, entry) => sum + entry.commits, 0);
+        if (res.failed) {
+          dispatch({
+            type: "error",
+            error: formatMessage(locale, "subagent.landFailedBatch", {
+              landed: res.landed.length,
+              name: res.failed.name || res.failed.session_id,
+              branch: res.failed.branch,
+              error: res.failed.error,
+            }),
+          });
+        } else {
+          dispatch({
+            type: "note",
+            note: formatMessage(locale, "subagent.landedBatch", {
+              count: res.landed.length,
+              commits: totalCommits,
+            }),
+          });
+        }
+        refresh();
+      } catch (err) {
+        fail(err);
+      }
+    },
+    [dispatch, locale, refresh, fail],
+  );
+  const handleArchiveSubagents = useCallback(
+    (parentId: string, archived: boolean) => {
+      void api.archiveSubagents(parentId, archived).then((changed) => {
+        if (changed.length > 0) {
+          dispatch({
+            type: "note",
+            note: formatMessage(locale, archived ? "subagent.archivedNote" : "subagent.unarchivedNote", {
+              count: changed.length,
+            }),
+          });
+        }
+        refresh();
+      }, fail);
+    },
+    [dispatch, locale, refresh, fail],
+  );
+  const handleCleanSubagents = useCallback(
+    (parentId: string) => {
+      void api.cleanSubagents(parentId).then((deleted) => {
+        dispatch({
+          type: "note",
+          note:
+            deleted.length > 0
+              ? formatMessage(locale, "subagent.cleanedNote", { count: deleted.length })
+              : formatMessage(locale, "subagent.noneCleanable"),
+        });
+        refresh();
+      }, fail);
+    },
+    [dispatch, locale, refresh, fail],
+  );
 
   const quoteIntoMain = useCallback(
     (input: QuotePayload) => {
@@ -366,6 +450,8 @@ export default function App() {
             onNewIn={ctl.createIn}
             onForkSession={ctl.forkSessionById}
             onDeleteSession={(id) => api.deleteSession(id).then(() => ctl.dispatchDeleted(id), fail)}
+            onArchiveSubagents={handleArchiveSubagents}
+            onCleanSubagents={handleCleanSubagents}
             onExportSession={ctl.exportSession}
             onCleanScheduled={(ids) => void ctl.cleanScheduledSessions(ids)}
             onSessionUpdated={(item) => dispatch({ type: "session", item })}
@@ -448,6 +534,9 @@ export default function App() {
                 keyedCheck={keyedCheck}
                 onSaveLimit={(limit) => saveLimit(limit, refresh)}
                 onOpenSession={ctl.open}
+                onOpenSplitSession={summonSplitPeer}
+                onLandSubagent={handleLandSession}
+                onLandSubagentBatch={handleLandSubagentBatch}
                 onForkFrom={ctl.forkFrom}
                 onOpenHandoff={openHandoffModal}
                 onExportSession={ctl.exportSession}
@@ -624,17 +713,7 @@ export default function App() {
               gitCount={git.gitChangeCount}
               summonTab={summonPanelTab}
               requestedStudioMode={requestedStudioMode}
-              onLandSession={(sid) =>
-                api.landSession(sid).then((landed) => {
-                  dispatch({
-                    type: "note",
-                    note: landed.commits
-                      ? `已并回：${landed.commits} 个提交合并进了洞府的 ${landed.into} 分支。`
-                      : "这个分身的工作树里没有新的改动，没什么可并回的。",
-                  });
-                  refresh();
-                }, fail)
-              }
+              onLandSession={handleLandSession}
               drafts={ctl.draftsRef.current}
               providers={providers}
               defaultEffort={state.settings?.settings.effort ?? "high"}

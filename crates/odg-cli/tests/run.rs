@@ -294,12 +294,14 @@ fn runs_a_subagent_and_answers_what_it_asks() {
     );
     assert_eq!(run.requests[1]["messages"][0]["content"][0]["text"], "Run the command.");
     assert!(results(&run.requests[2])[0].0.trim() == "sub-ok");
-    assert_eq!(
-        results(&run.requests[3]),
-        [(
-            "<subagent name=\"runner\">\nIt printed sub-ok.\n</subagent>".to_string(),
-            false
-        )]
+    let report = results(&run.requests[3]);
+    assert_eq!(report.len(), 1);
+    assert!(!report[0].1);
+    assert!(
+        report[0].0.starts_with("<subagent name=\"runner\" session=\"")
+            && report[0].0.ends_with("\">\nIt printed sub-ok.\n</subagent>"),
+        "{}",
+        report[0].0
     );
     assert_eq!(std::fs::read_dir(run.home.path().join("sessions")).unwrap().count(), 2);
 }

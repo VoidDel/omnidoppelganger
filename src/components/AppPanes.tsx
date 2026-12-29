@@ -179,6 +179,8 @@ export interface AppLeftSidebarProps {
   onNewIn: (workspace: string, isolated?: boolean, remote?: import("../lib/types").RemoteTarget | null) => void;
   onForkSession: (id: string) => void;
   onDeleteSession: (id: string) => void;
+  onArchiveSubagents?: (parentId: string, archived: boolean) => void;
+  onCleanSubagents?: (parentId: string) => void;
   onExportSession: (id: string, title: string) => void;
   onCleanScheduled: (ids: string[]) => void;
   onSessionUpdated: (item: SessionItem) => void;
@@ -218,6 +220,8 @@ export function AppLeftSidebar(props: AppLeftSidebarProps) {
         onRenameSession={(id, title) => api.renameSession(id, title).then(props.onSessionUpdated, props.onError)}
         onForkSession={props.onForkSession}
         onDeleteSession={props.onDeleteSession}
+        onArchiveSubagents={props.onArchiveSubagents}
+        onCleanSubagents={props.onCleanSubagents}
         onExportSession={props.onExportSession}
         onCleanScheduled={props.onCleanScheduled}
         onRevealWorkspace={(id) => void api.openWorkspaceEntry(id, "", true).catch(props.onError)}

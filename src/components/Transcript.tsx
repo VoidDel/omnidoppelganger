@@ -430,6 +430,9 @@ export interface Props {
   copied: number;
   frozen: boolean;
   onOpen: (id: string) => void;
+  onOpenSplit?: (id: string) => void;
+  onLandSubagent?: (id: string) => void;
+  onLandSubagentBatch?: (ids: string[]) => Promise<void> | void;
   onDecide: (toolUseId: string, decision: Decision) => void;
   onAnswer: (toolUseId: string, answers: Reply[] | null) => void;
   onUndo: (turn: number) => void;
@@ -1019,6 +1022,9 @@ export function Transcript({
   copied,
   frozen,
   onOpen,
+  onOpenSplit,
+  onLandSubagent,
+  onLandSubagentBatch,
   onDecide,
   onAnswer,
   onUndo,
@@ -1038,7 +1044,16 @@ export function Transcript({
   onAttachImageToMain,
   onAttachImageToAside,
 }: Props) {
-  const family = useMemo<Family>(() => ({ sessions, onOpen }), [sessions, onOpen]);
+  const family = useMemo<Family>(
+    () => ({
+      sessions,
+      onOpen,
+      onOpenSplit,
+      onLand: onLandSubagent,
+      onLandBatch: onLandSubagentBatch,
+    }),
+    [sessions, onOpen, onOpenSplit, onLandSubagent, onLandSubagentBatch],
+  );
   const undoable = useMemo(() => undoableTurns(rows, copied), [rows, copied]);
 
   const live = useRef(false);

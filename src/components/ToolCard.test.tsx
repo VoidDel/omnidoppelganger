@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n";
 import type { ToolItem } from "../lib/fold";
-import { PlanCard, SignSheet, ToolCard, presented, sealOf, voided, weigh } from "./ToolCard";
+import { DelegateCard, PlanCard, SignSheet, ToolCard, presented, sealOf, voided, weigh } from "./ToolCard";
 
 function makeTool(overrides: Partial<ToolItem> = {}): ToolItem {
   return {
@@ -22,6 +22,8 @@ describe("ToolCard, PlanCard, SignSheet, and tool metadata helpers", () => {
     expect(sealOf(makeTool({ name: "run_command" }))).toBe("行");
     expect(sealOf(makeTool({ name: "install_plugin" }))).toBe("宝");
     expect(sealOf(makeTool({ name: "delegate" }))).toBe("遣");
+    expect(sealOf(makeTool({ name: "await_subagents" }))).toBe("汇");
+    expect(sealOf(makeTool({ name: "stop_subagent" }))).toBe("止");
     expect(sealOf(makeTool({ name: "mcp__github__list_issues" }))).toBe("器");
 
     expect(weigh(makeTool({ name: "read_file" }))).toBe("live");
@@ -120,5 +122,72 @@ describe("ToolCard, PlanCard, SignSheet, and tool metadata helpers", () => {
       </I18nProvider>,
     );
     expect(screen.getByText("当时分身停在这里，候本尊定夺。")).toBeTruthy();
+  });
+
+  it("renders DelegateCard with 2-row summary, split action, and batch worktree land button", () => {
+    const onOpen = vi.fn();
+    const onOpenSplit = vi.fn();
+    const onLand = vi.fn();
+    const onLandBatch = vi.fn();
+    const makeChild = (id: string, title: string, branch: string) => ({
+      id,
+      title,
+      worktree: { origin: "/repo", branch, checkout: `/wt/${id}` },
+      parent: "root",
+      schedule: null,
+      fork: null,
+      aside: null,
+      workspace: `/wt/${id}`,
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      effort: null,
+      mode: "auto" as const,
+      context_limit: 100000,
+      context_ceiling: 200000,
+      branch,
+      vision: true,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+      turn_open: false,
+      awaiting_approval: false,
+      status: "idle" as const,
+    });
+    const sessions = [makeChild("s-api", "api", "odg/api"), makeChild("s-ui", "ui", "odg/ui")];
+    const delegateTool = makeTool({
+      name: "delegate",
+      input: {
+        tasks: [
+          { name: "api", task: "Build API", worktree: true },
+          { name: "ui", task: "Build UI", worktree: true, resume_session: "s-ui" },
+        ],
+      },
+      result: {
+        content: "done",
+        isError: false,
+        meta: {
+          agents: [
+            { session: "s-api", name: "api", reason: "completed", branch: "odg/api", summary: "Added /items endpoint", changed_files: 2, elapsed_ms: 4200 },
+            { session: "s-ui", name: "ui", reason: "completed", branch: "odg/ui", summary: "Rendered list view", changed_files: 1, elapsed_ms: 3100, resumed: true },
+          ],
+        },
+      },
+    });
+
+    render(
+      <I18nProvider locale="zh-CN">
+        <DelegateCard tool={delegateTool} family={{ sessions, onOpen, onOpenSplit, onLand, onLandBatch }} />
+      </I18nProvider>,
+    );
+
+    expect(screen.getByText("Added /items endpoint")).toBeTruthy();
+    expect(screen.getByText("Rendered list view")).toBeTruthy();
+    expect(screen.getByText("改 2 文件")).toBeTruthy();
+    expect(screen.getByText("续聊")).toBeTruthy();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "分屏看" })[0]);
+    expect(onOpenSplit).toHaveBeenCalledWith("s-api");
+
+    fireEvent.click(screen.getByRole("button", { name: /一键并回全部工作树/ }));
+    expect(onLandBatch).toHaveBeenCalledWith(["s-api", "s-ui"]);
   });
 });
