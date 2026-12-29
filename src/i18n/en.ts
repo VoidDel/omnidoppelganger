@@ -1385,4 +1385,10 @@ export const en: Messages = {
   "sign.askTitleInput": "Allow sending input to a running command?",
   "sign.askTitleLsp": "Allow starting the language server?",
   "sign.askTitleGitWrite": "Allow modifying files inside .git?",
+  "composer.imageAnimatedTip": "Animated GIF: sent as a file link to preserve all frames",
+  "composer.imageDegradedTip": "{model} does not support vision: sent as a file link so tools can inspect it",
+  "composer.imageScaledTip": "Auto-scaled to {width}×{height}",
+  "composer.imageLinkBadge": "File",
+  "composer.imageAnimatedBadge": "GIF",
+  "composer.imageFallbackFailed": "Could not stage image as a file ({detail})",
 };

@@ -350,4 +350,76 @@ describe("Composer component (P1-15 & P2-12)", () => {
     fireEvent.click(await screen.findByText("暂存一条稍后再发的指令"));
     expect(input.value).toBe("暂存一条稍后再发的指令");
   });
+
+  it("ignores accompanying screenshot when pasting spreadsheet tabular text", () => {
+    renderComposer();
+    const input = screen.getByRole("textbox");
+    const shot = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], "sheet.png", {
+      type: "image/png",
+    });
+
+    fireEvent.paste(input, {
+      clipboardData: {
+        items: [{ kind: "file", type: "image/png", getAsFile: () => shot }],
+        getData: (type: string) => (type === "text/plain" ? "A\tB\n1\t2" : ""),
+      },
+    });
+
+    expect(screen.queryByRole("button", { name: /去掉第 1 张图/ })).toBeNull();
+  });
+
+  it("degrades pasted image on non-vision model and animated GIF to file links, and supports two-step Backspace deletion", async () => {
+    const stagedSpy = vi.spyOn(api, "savePastedBytes").mockResolvedValue({
+      kind: "file",
+      path: "/Users/test/.odg/pastes/staged-1.gif",
+      name: "staged-1.gif",
+      bytes: 35,
+      inline: false,
+    });
+    const animatedGif = new Uint8Array([
+      0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x00, 0, 0,
+      0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0x00, 2, 1, 0x44, 0x00,
+      0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0x00, 2, 1, 0x44, 0x00,
+      0x3b,
+    ]);
+    const gifFile = new File([animatedGif], "demo.gif", { type: "image/gif" });
+    const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], "shot.png", {
+      type: "image/png",
+    });
+
+    const { container, props } = renderComposer({ vision: false });
+    const input = screen.getByRole("textbox");
+
+    // Paste animated GIF + static PNG onto a non-vision model: both attach with `.warn` instead of blocking!
+    fireEvent.paste(input, {
+      clipboardData: {
+        items: [
+          { kind: "file", type: "image/gif", getAsFile: () => gifFile },
+          { kind: "file", type: "image/png", getAsFile: () => pngFile },
+        ],
+        getData: () => "",
+      },
+    });
+
+    await waitFor(() => {
+      expect(container.querySelectorAll(".attachment.shot-tile.warn").length).toBe(2);
+    });
+    expect(container.querySelector(".shot-badge.gif")?.textContent).toBe("GIF");
+
+    // First Backspace in empty composer highlights the last attachment (shot.png), without deleting yet
+    fireEvent.keyDown(input, { key: "Backspace" });
+    expect(container.querySelectorAll(".attachment.shot-tile.selected").length).toBe(1);
+    expect(container.querySelectorAll(".attachment.shot-tile").length).toBe(2);
+
+    // Second Backspace deletes the highlighted last attachment (shot.png), leaving demo.gif
+    fireEvent.keyDown(input, { key: "Backspace" });
+    expect(container.querySelectorAll(".attachment.shot-tile").length).toBe(1);
+
+    // Submitting sends the animated GIF via staged file path (empty `images` array!)
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => {
+      expect(stagedSpy).toHaveBeenCalledTimes(1);
+      expect(props.onSend).toHaveBeenCalledWith("", [], ["/Users/test/.odg/pastes/staged-1.gif"]);
+    });
+  });
 });

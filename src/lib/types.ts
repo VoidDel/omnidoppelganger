@@ -231,7 +231,7 @@ export type DocumentKind = "pdf" | "word" | "excel" | "powerpoint";
  */
 export type Picked =
   | { kind: "file"; path: string; name: string; bytes: number; inline: boolean; document?: DocumentKind; parts?: number; is_dir?: boolean }
-  | { kind: "image"; name: string; image: Image }
+  | { kind: "image"; name: string; path?: string; animated?: boolean; image: Image }
   | {
       kind: "refused";
       name: string;

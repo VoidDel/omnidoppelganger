@@ -140,6 +140,8 @@ export const api = {
   attachFiles: (paths: string[]) => invoke<Picked[]>("attach_files", { paths }),
   /** Save a long pasted text snippet as a typed UTF-8 attachment file (e.g. `.svg`, `.html`, `.txt`). */
   savePastedFile: (name: string, content: string) => invoke<Picked>("save_pasted_file", { name, content }),
+  /** Save pasted binary bytes (e.g. animated GIF or image degraded to file link) as an attachment file. */
+  savePastedBytes: (name: string, dataBase64: string) => invoke<Picked>("save_pasted_bytes", { name, dataBase64 }),
   /** Remove an unsent pasted attachment file from disk, ignoring cleanup errors. */
   removePastedFile: (path: string): Promise<void> =>
     invoke<void>("remove_pasted_file", { path }).then(

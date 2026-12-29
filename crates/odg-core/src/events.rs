@@ -103,6 +103,8 @@ pub const ATTACHED_INLINE_BYTES: u64 = 100_000;
 pub const ATTACHED_BYTES: u64 = crate::tools::READ_FILE_BYTES;
 /// The largest picture read from a file: its base64 text is a third longer, and must fit [`IMAGE_BASE64_BYTES`].
 pub const IMAGE_FILE_BYTES: u64 = (IMAGE_BASE64_BYTES / 4 * 3) as u64;
+/// Raw upper limit for disk images handed to the frontend for automatic scaling / transcoding (20 MiB).
+pub const IMAGE_RAW_MAX_BYTES: u64 = 20 * 1024 * 1024;
 
 /// What a path the user picked turns out to be: a file to attach, a picture
 /// to send as one, or neither, with why in a word the client puts into its
@@ -127,6 +129,10 @@ pub enum Picked {
     },
     Image {
         name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        animated: bool,
         image: Image,
     },
     Refused {
@@ -135,7 +141,7 @@ pub enum Picked {
     },
 }
 
-/// The media type of a picture by its file name's ending; `None` for any other file.
+/// The media type of a picture accepted directly by LLM vision APIs.
 pub(crate) fn image_type(path: &Path) -> Option<&'static str> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "png" => Some("image/png"),
@@ -144,6 +150,140 @@ pub(crate) fn image_type(path: &Path) -> Option<&'static str> {
         "webp" => Some("image/webp"),
         _ => None,
     }
+}
+
+/// Broader image media types the frontend can inspect, thumbnail, and auto-transcode.
+pub(crate) fn pickable_image_type(path: &Path) -> Option<&'static str> {
+    if let Some(known) = image_type(path) {
+        return Some(known);
+    }
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "bmp" => Some("image/bmp"),
+        "avif" => Some("image/avif"),
+        "tif" | "tiff" => Some("image/tiff"),
+        "heic" => Some("image/heic"),
+        _ => None,
+    }
+}
+
+/// Detects multi-frame animated GIFs (`GIF87a` / `GIF89a`) without decoding pixel data.
+pub fn is_animated_gif(bytes: &[u8]) -> bool {
+    if bytes.len() < 14 {
+        return false;
+    }
+    if &bytes[..6] != b"GIF87a" && &bytes[..6] != b"GIF89a" {
+        return false;
+    }
+    let mut pos = 13usize;
+    let packed = bytes[10];
+    if (packed & 0x80) != 0 {
+        let gct_size = 3usize * (1usize << ((packed & 0x07) + 1));
+        pos = pos.saturating_add(gct_size);
+    }
+    let mut frames = 0u32;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            0x3B => break, // GIF trailer
+            0x2C => {
+                // Image Descriptor: 10 bytes header + optional LCT + LZW min code size + sub-blocks
+                frames += 1;
+                if frames >= 2 {
+                    return true;
+                }
+                if pos + 10 > bytes.len() {
+                    break;
+                }
+                let lct_packed = bytes[pos + 9];
+                pos += 10;
+                if (lct_packed & 0x80) != 0 {
+                    let lct_size = 3usize * (1usize << ((lct_packed & 0x07) + 1));
+                    pos = pos.saturating_add(lct_size);
+                }
+                // LZW minimum code size byte
+                if pos >= bytes.len() {
+                    break;
+                }
+                pos += 1;
+                // Skip image data sub-blocks
+                while pos < bytes.len() {
+                    let sub_len = bytes[pos] as usize;
+                    pos += 1;
+                    if sub_len == 0 {
+                        break;
+                    }
+                    pos = pos.saturating_add(sub_len);
+                }
+            }
+            0x21 => {
+                // Extension block: introducer + label + sub-blocks
+                if pos + 2 > bytes.len() {
+                    break;
+                }
+                pos += 2;
+                while pos < bytes.len() {
+                    let sub_len = bytes[pos] as usize;
+                    pos += 1;
+                    if sub_len == 0 {
+                        break;
+                    }
+                    pos = pos.saturating_add(sub_len);
+                }
+            }
+            _ => break,
+        }
+    }
+    false
+}
+
+/// Decode standard padded base64 (ignoring ASCII whitespace).
+pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !clean.len().is_multiple_of(4) {
+        return Err("invalid base64 length".to_string());
+    }
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for (idx, chunk) in clean.chunks_exact(4).enumerate() {
+        let is_last = (idx + 1) * 4 == clean.len();
+        let a = val(chunk[0]).ok_or_else(|| "invalid base64 character".to_string())?;
+        let b = val(chunk[1]).ok_or_else(|| "invalid base64 character".to_string())?;
+        let c_pad = chunk[2] == b'=';
+        let d_pad = chunk[3] == b'=';
+        if (c_pad || d_pad) && !is_last {
+            return Err("unexpected base64 padding".to_string());
+        }
+        if c_pad && !d_pad {
+            return Err("invalid base64 padding".to_string());
+        }
+        let c = if c_pad {
+            0
+        } else {
+            val(chunk[2]).ok_or_else(|| "invalid base64 character".to_string())?
+        };
+        let d = if d_pad {
+            0
+        } else {
+            val(chunk[3]).ok_or_else(|| "invalid base64 character".to_string())?
+        };
+        let triple = (u32::from(a) << 18) | (u32::from(b) << 12) | (u32::from(c) << 6) | u32::from(d);
+        out.push(((triple >> 16) & 0xFF) as u8);
+        if !c_pad {
+            out.push(((triple >> 8) & 0xFF) as u8);
+        }
+        if !d_pad {
+            out.push((triple & 0xFF) as u8);
+        }
+    }
+    Ok(out)
 }
 
 /// Bytes as base64 text, padded.
@@ -265,12 +405,14 @@ pub fn pick(path: &Path) -> Picked {
         || path.to_string_lossy().into_owned(),
         |name| name.to_string_lossy().into_owned(),
     );
-    if let Some(media_type) = image_type(path) {
+    if let Some(media_type) = pickable_image_type(path) {
         match std::fs::metadata(path) {
-            Ok(metadata) if metadata.is_file() && metadata.len() <= IMAGE_FILE_BYTES => {
+            Ok(metadata) if metadata.is_file() && metadata.len() <= IMAGE_RAW_MAX_BYTES => {
                 return match std::fs::read(path) {
                     Ok(bytes) => Picked::Image {
                         name,
+                        path: Some(path.to_string_lossy().into_owned()),
+                        animated: media_type == "image/gif" && is_animated_gif(&bytes),
                         image: Image {
                             media_type: media_type.to_string(),
                             data: base64(&bytes),
@@ -280,7 +422,7 @@ pub fn pick(path: &Path) -> Picked {
                 };
             }
             Ok(_) => {
-                // Oversized image or folder falls through to path-only attachment.
+                // Oversized (>20 MiB) image or folder falls through to path-only attachment.
             }
             Err(_) => return Picked::Refused { name, why: "missing" },
         }
@@ -895,10 +1037,19 @@ mod tests {
         );
         // A picture, whatever the case of its ending, is read as one, though its bytes are not text.
         match pick(&at("shot.PNG")) {
-            Picked::Image { name, image } => assert_eq!(
-                (name.as_str(), image.media_type.as_str(), image.data.as_str()),
-                ("shot.PNG", "image/png", "iVBORwAB")
-            ),
+            Picked::Image {
+                name,
+                path,
+                animated,
+                image,
+            } => {
+                assert_eq!(
+                    (name.as_str(), image.media_type.as_str(), image.data.as_str()),
+                    ("shot.PNG", "image/png", "iVBORwAB")
+                );
+                assert_eq!(path.as_deref(), Some(at("shot.PNG").to_string_lossy().as_ref()));
+                assert!(!animated);
+            }
             other => panic!("{other:?}"),
         }
         assert!(
@@ -908,6 +1059,32 @@ mod tests {
             }])
             .is_ok()
         );
+    }
+
+    #[test]
+    fn detects_animated_gif_and_roundtrips_base64() {
+        // Minimal 1-frame GIF89a
+        let single_frame: &[u8] = &[
+            b'G', b'I', b'F', b'8', b'9', b'a', 1, 0, 1, 0, 0x00, 0, 0, // header + LSD (no GCT)
+            0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0x00, // image descriptor 1
+            2, 1, 0x44, 0x00, // LZW min code size + 1-byte subblock + terminator
+            0x3B, // trailer
+        ];
+        assert!(!is_animated_gif(single_frame));
+
+        // Minimal 2-frame GIF89a
+        let two_frames: &[u8] = &[
+            b'G', b'I', b'F', b'8', b'9', b'a', 1, 0, 1, 0, 0x00, 0, 0, // header + LSD
+            0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0x00, 2, 1, 0x44, 0x00, // frame 1
+            0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0x00, 2, 1, 0x44, 0x00, // frame 2
+            0x3B,
+        ];
+        assert!(is_animated_gif(two_frames));
+
+        for sample in [b"".as_slice(), b"f", b"fo", b"foo", b"foob", two_frames] {
+            assert_eq!(decode_base64(&base64(sample)).unwrap(), sample);
+        }
+        assert!(decode_base64("abc").is_err());
     }
 
     #[test]

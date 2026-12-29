@@ -854,4 +854,10 @@ export const zhPlain: Messages = {
   "sign.askTitleInput": "请求向运行中的命令发送输入",
   "sign.askTitleLsp": "请求启动语言服务分析代码",
   "sign.askTitleGitWrite": "请求修改 .git 目录内的文件",
+  "composer.imageAnimatedTip": "动态 GIF：将以文件路径发送，保留全部帧供工具查看或处理",
+  "composer.imageDegradedTip": "{model} 不支持图像输入：将以文件路径发送，助手可借助工具处理",
+  "composer.imageScaledTip": "已自动缩放至 {width}×{height}",
+  "composer.imageLinkBadge": "文件",
+  "composer.imageAnimatedBadge": "GIF",
+  "composer.imageFallbackFailed": "无法将图片保存为临时文件（{detail}）",
 };

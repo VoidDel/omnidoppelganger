@@ -7,7 +7,13 @@ import { launchFrom } from "../lib/flight";
 import { type Usage, documentLabel, fileSize, shortCount } from "../lib/fold";
 import { allTokens, cooldownRemainingMs, findModelUsage, formatCooldown, formatResetIn, quotaGroupForModel, quotaWindowLabel, todayTokens, useModelUsage, useProviderQuota } from "../lib/modelUsage";
 import { modeHintFor, modesFor, nextMode } from "../lib/modes";
-import { type PasteKind, detectPasteKind, nextPastedFilename, shouldCollapsePaste } from "../lib/paste";
+import {
+  IMAGE_MAX_BYTES,
+  imageExtensionOf,
+  prepareImage,
+  prepareImageFromBase64,
+} from "../lib/imageWork";
+import { type PasteKind, detectPasteKind, nextPastedFilename, pastedClipboardImages, shouldCollapsePaste } from "../lib/paste";
 import { estimateTokensUsd, formatUsd } from "../lib/pricing";
 import { CLI_INFO, cliOf } from "../lib/providers";
 import { type Offer, type SlashChoice, type SlashCommand, completion, offers, parse } from "../lib/slash";
@@ -20,9 +26,18 @@ import { CHECK, LIMITS, ModePicker, ModelList, Popup } from "./Pickers";
 import { Viewer, imageSource } from "./Viewer";
 
 // What a message may carry, as the core checks it: these formats, this many, this large.
-const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const IMAGES_PER_MESSAGE = 8;
 const FILES_PER_MESSAGE = 10;
+
+/** An image waiting in the composer, optionally carrying thumbnail, disk path, scaling info, or animated GIF state. */
+export type PendingImage = Image & {
+  name?: string;
+  path?: string;
+  thumb?: string | null;
+  bytes?: number;
+  scaled?: { width: number; height: number } | null;
+  animated?: boolean;
+};
 
 /** A file waiting to be sent with the message. */
 export type Pending = Extract<Picked, { kind: "file" }> & {
@@ -71,7 +86,7 @@ export interface ComposerSeed {
 
 export interface ComposerDraft {
   text: string;
-  images: Image[];
+  images: PendingImage[];
   files: Pending[];
   quotes?: ComposerQuote[];
 }
@@ -122,17 +137,6 @@ function pasteIcon(kind: PasteKind) {
   if (kind === "html" || kind === "xml" || kind === "json") return <Icon name="code-slash" size={14} />;
   return FILE_ICON;
 }
-// 5 MB of base64 is 3.75 MB of file.
-const IMAGE_BYTES = 3_700_000;
-
-/** A file's bytes in base64, without the `data:` prefix a reader puts in front. */
-const readBase64 = (file: File) =>
-  new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ""));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
 
 export interface ComposerProps {
   status: Status;
@@ -373,7 +377,7 @@ export function Composer(props: ComposerProps) {
     box.style.height = `${height}px`;
     box.style.height = `${Math.min(Math.max(box.scrollHeight, height), tallest())}px`;
   }, [text, height]);
-  const [images, setImages] = useState<Image[]>(() => savedDraft?.images ?? []);
+  const [images, setImages] = useState<PendingImage[]>(() => savedDraft?.images ?? []);
   /** Which of the pictures to go with the message is being looked at full size. */
   const [viewing, setViewing] = useState<number | null>(null);
   /** Path of the pasted text/SVG/HTML block currently opened in the preview modal. */
@@ -382,6 +386,10 @@ export function Composer(props: ComposerProps) {
   const [files, setFiles] = useState<Pending[]>(() => savedDraft?.files ?? []);
   /** Quoted snippets (from conversation, code viewer, diff, or terminal) shown as compact blockquote chips. */
   const [quotes, setQuotes] = useState<ComposerQuote[]>(() => savedDraft?.quotes ?? []);
+  /** Last attachment highlighted by Backspace in an empty composer (second Backspace deletes it). */
+  const [selectedAttachment, setSelectedAttachment] = useState<
+    { kind: "image"; index: number } | { kind: "file"; path: string } | { kind: "quote"; id: string } | null
+  >(null);
   useEffect(() => {
     if (!sessionKey || !drafts) return;
     if (!text && images.length === 0 && files.length === 0 && quotes.length === 0) drafts.delete(sessionKey);
@@ -450,17 +458,60 @@ export function Composer(props: ComposerProps) {
     launchFrom(sender.current);
     const quoteBlock = quotes.map((q) => q.content.trim()).filter(Boolean).join("\n\n");
     const combinedText = quoteBlock ? (text.trim() ? `${quoteBlock}\n\n${text}` : quoteBlock) : text;
-    onSend(
-      combinedText,
-      images,
-      files.map((file) => file.path),
-    );
-    setText("");
-    setImages([]);
-    setFiles([]);
-    setQuotes([]);
-    setViewingPaste(null);
-    setRefused(null);
+
+    const degraded = images.filter((img) => vision === false || img.animated === true);
+    const directImages: Image[] = images
+      .filter((img) => vision !== false && img.animated !== true)
+      .map(({ media_type, data }) => ({ media_type, data }));
+    const baseFilePaths = files.map((file) => file.path);
+    const needsStaging = degraded.some((img) => !img.path);
+
+    const finishSend = (finalImages: Image[], finalFiles: string[]) => {
+      onSend(combinedText, finalImages, finalFiles);
+      setText("");
+      setImages([]);
+      setFiles([]);
+      setQuotes([]);
+      setSelectedAttachment(null);
+      setViewingPaste(null);
+      setRefused(null);
+    };
+
+    if (!needsStaging) {
+      const degradedPaths = degraded.map((img) => img.path!).filter(Boolean);
+      finishSend(directImages, [...baseFilePaths, ...degradedPaths]);
+      return;
+    }
+
+    // Stage clipboard-pasted degraded images (animated GIFs or images on non-vision models) to disk
+    // so the agent can inspect them via file path tools without losing frames or being rejected.
+    void (async () => {
+      const extraPaths: string[] = [];
+      const existingNames = new Set(files.map((f) => f.name));
+      for (let i = 0; i < degraded.length; i++) {
+        const img = degraded[i];
+        if (img.path) {
+          extraPaths.push(img.path);
+          continue;
+        }
+        const ext = imageExtensionOf(img.media_type);
+        const filename = img.name || nextPastedFilename(ext, existingNames);
+        existingNames.add(filename);
+        try {
+          const staged = await api.savePastedBytes(filename, img.data);
+          if (staged.kind === "file") {
+            extraPaths.push(staged.path);
+          } else {
+            setRefused(t("composer.imageFallbackFailed", { detail: filename }));
+            return;
+          }
+        } catch (err) {
+          setRefused(t("composer.imageFallbackFailed", { detail: String(err) }));
+          return;
+        }
+      }
+      finishSend(directImages, [...baseFilePaths, ...extraPaths]);
+    })();
   };
 
   // The "/" commands: the box's own, for what it holds the controls of, and the window's.
@@ -615,17 +666,36 @@ export function Composer(props: ComposerProps) {
     }
     perform(offer.command, typed?.arg ?? "", fromButton);
   };
-  const blind = t("composer.modelBlind", { model });
-  /** Attach the pictures pasted into the box, saying why when one cannot be sent. */
+  /**
+   * Attach pasted images: runs Web Worker auto-scaling (≤2000px, ≤3.7 MB), format conversion,
+   * 2× WebP thumbnailing, and animated GIF preservation. Non-vision models and animated GIFs
+   * still attach with a warning indicator and automatically degrade to file paths on send.
+   */
   const attach = async (pasted: File[]) => {
     setRefused(null);
-    if (vision === false) return setRefused(blind);
-    const taken: Image[] = [];
+    setSelectedAttachment(null);
+    const taken: PendingImage[] = [];
     for (const file of pasted) {
-      if (!IMAGE_TYPES.includes(file.type)) setRefused(t("composer.imageTypeOnly"));
-      else if (file.size > IMAGE_BYTES) setRefused(t("composer.imageMaxSize"));
-      else if (images.length + taken.length >= IMAGES_PER_MESSAGE) setRefused(t("composer.imageLimit", { max: IMAGES_PER_MESSAGE }));
-      else taken.push({ media_type: file.type, data: await readBase64(file) });
+      if (images.length + taken.length >= IMAGES_PER_MESSAGE) {
+        setRefused(t("composer.imageLimit", { max: IMAGES_PER_MESSAGE }));
+        break;
+      }
+      try {
+        const prepared = await prepareImage(file, file.type);
+        taken.push({
+          ...prepared.image,
+          name: file.name || undefined,
+          thumb: prepared.thumb,
+          bytes: prepared.bytes,
+          scaled: prepared.scaled,
+          animated: prepared.animated || undefined,
+        });
+      } catch (err) {
+        const code = err instanceof Error ? err.message : "";
+        if (code === "unsupported_type") setRefused(t("composer.imageTypeOnly"));
+        else if (code === "image_too_large") setRefused(t("composer.imageMaxSize"));
+        else setRefused(t("composer.attachFailed", { detail: String(err) }));
+      }
     }
     if (taken.length) setImages((current) => [...current, ...taken].slice(0, IMAGES_PER_MESSAGE));
   };
@@ -668,27 +738,57 @@ export function Composer(props: ComposerProps) {
     );
   };
   const activePaste = viewingPaste ? files.find((file) => file.path === viewingPaste && file.pasted) : undefined;
-  // What the last render knew, for what comes in between renders: files dropped on the window.
-  const known = useRef({ vision, blind });
-  known.current = { vision, blind };
   /** Take what was picked or dropped: files by their paths, pictures as pictures; say why of whatever is not taken. */
   const take = (paths: string[]) => {
     if (paths.length === 0) return;
     setRefused(null);
+    setSelectedAttachment(null);
     api.attachFiles(paths).then(
-      (picked) => {
+      async (picked) => {
         const whys: string[] = [];
         const pictures = picked.filter((one) => one.kind === "image");
-        const papers = picked.filter((one) => one.kind === "file");
+        const papers: Pending[] = [...picked.filter((one) => one.kind === "file")];
         for (const one of picked) if (one.kind === "refused") whys.push(refusalMessage(one.why, one.name));
-        if (pictures.length > 0 && known.current.vision === false) whys.push(known.current.blind);
-        else if (pictures.length > 0)
-          setImages((current) => {
-            if (current.length + pictures.length > IMAGES_PER_MESSAGE) {
-              setRefused(t("composer.imageLimitExtra", { max: IMAGES_PER_MESSAGE }));
+
+        if (pictures.length > 0) {
+          const readyImages: PendingImage[] = [];
+          for (const pic of pictures) {
+            try {
+              const prepared = await prepareImageFromBase64(pic.image, { animated: pic.animated });
+              readyImages.push({
+                ...prepared.image,
+                name: pic.name,
+                path: pic.path,
+                thumb: prepared.thumb,
+                bytes: prepared.bytes,
+                scaled: prepared.scaled,
+                animated: prepared.animated || undefined,
+              });
+            } catch {
+              // If an exotic image format or huge image cannot be transcoded in the WebView,
+              // degrade gracefully to a path-only file attachment instead of blocking the user.
+              if (pic.path) {
+                papers.push({
+                  kind: "file",
+                  path: pic.path,
+                  name: pic.name,
+                  bytes: Math.floor((pic.image.data.length * 3) / 4),
+                  inline: false,
+                });
+              } else {
+                whys.push(t("composer.imageMaxSize"));
+              }
             }
-            return [...current, ...pictures.map((one) => one.image)].slice(0, IMAGES_PER_MESSAGE);
-          });
+          }
+          if (readyImages.length > 0) {
+            setImages((current) => {
+              if (current.length + readyImages.length > IMAGES_PER_MESSAGE) {
+                setRefused(t("composer.imageLimitExtra", { max: IMAGES_PER_MESSAGE }));
+              }
+              return [...current, ...readyImages].slice(0, IMAGES_PER_MESSAGE);
+            });
+          }
+        }
         if (papers.length > 0)
           setFiles((current) => {
             // The same file picked twice is attached once.
@@ -713,17 +813,13 @@ export function Composer(props: ComposerProps) {
       taking.current(seed.attachPaths);
     }
     if (seed.attachImages && seed.attachImages.length > 0) {
-      if (known.current.vision === false) {
-        setRefused(known.current.blind);
-      } else {
-        const incoming = seed.attachImages;
-        setImages((current) => {
-          if (current.length + incoming.length > IMAGES_PER_MESSAGE) {
-            setRefused(t("composer.imageLimitExtra", { max: IMAGES_PER_MESSAGE }));
-          }
-          return [...current, ...incoming].slice(0, IMAGES_PER_MESSAGE);
-        });
-      }
+      const incoming = seed.attachImages;
+      setImages((current) => {
+        if (current.length + incoming.length > IMAGES_PER_MESSAGE) {
+          setRefused(t("composer.imageLimitExtra", { max: IMAGES_PER_MESSAGE }));
+        }
+        return [...current, ...incoming].slice(0, IMAGES_PER_MESSAGE);
+      });
     }
     if (seed.quote) {
       const incoming = seed.quote;
@@ -919,39 +1015,75 @@ export function Composer(props: ComposerProps) {
             />
           )}
           {quotes.length > 0 && (
-            <div className="composer-quotes" aria-label="已引用的内容">
-              {quotes.map((quote) => (
-                <span className="quote-chip" key={quote.id} title={quote.content.trim()}>
-                  <Icon name="quote" size={13} />
-                  <span className="quote-chip-label mono">{quote.label}</span>
-                  {quote.meta && <span className="quote-chip-meta">{quote.meta}</span>}
-                  <button
-                    type="button"
-                    className="quote-chip-remove"
-                    aria-label={`移除引用 ${quote.label}`}
-                    onClick={() => setQuotes((prev) => prev.filter((item) => item.id !== quote.id))}
-                  >
-                    <Icon name="x-lg" size={11} />
-                  </button>
-                </span>
-              ))}
+            <div className="composer-quotes" aria-label={t("composer.quotesAria")}>
+              {quotes.map((quote) => {
+                const isSelected = selectedAttachment?.kind === "quote" && selectedAttachment.id === quote.id;
+                return (
+                  <span className={`quote-chip${isSelected ? " selected" : ""}`} key={quote.id} title={quote.content.trim()}>
+                    <Icon name="quote" size={13} />
+                    <span className="quote-chip-label mono">{quote.label}</span>
+                    {quote.meta && <span className="quote-chip-meta">{quote.meta}</span>}
+                    <button
+                      type="button"
+                      className="quote-chip-remove"
+                      aria-label={`移除引用 ${quote.label}`}
+                      onClick={() => {
+                        setSelectedAttachment(null);
+                        setQuotes((prev) => prev.filter((item) => item.id !== quote.id));
+                      }}
+                    >
+                      <Icon name="x-lg" size={11} />
+                    </button>
+                  </span>
+                );
+              })}
             </div>
           )}
           {(images.length > 0 || files.length > 0 || refused) && (
             <div className="attachments">
-              {images.map((image, index) => (
-                <span className="attachment" key={index}>
-                  <button type="button" className="shot" title="点开看大图" onClick={() => setViewing(index)}>
-                    <img src={imageSource(image)} alt={`要附的第 ${index + 1} 张图`} />
-                  </button>
-                  <button type="button" aria-label={`去掉第 ${index + 1} 张图`} onClick={() => setImages(images.filter((_, at) => at !== index))}>
-                    <Icon name="x-lg" size={11} />
-                  </button>
-                </span>
-              ))}
-              {files.map((file) =>
-                file.pasted ? (
-                  <span className={`attachment file pasted kind-${file.pasted.kind}`} key={file.path}>
+              {images.map((image, index) => {
+                const isAnimated = image.animated === true;
+                const degradedToLink = vision === false || isAnimated;
+                const isSelected = selectedAttachment?.kind === "image" && selectedAttachment.index === index;
+                const tipParts = [
+                  image.name || `Image ${index + 1}`,
+                  image.bytes ? fileSize(image.bytes) : null,
+                  image.scaled ? t("composer.imageScaledTip", { width: image.scaled.width, height: image.scaled.height }) : null,
+                  isAnimated ? t("composer.imageAnimatedTip") : vision === false ? t("composer.imageDegradedTip", { model }) : null,
+                ].filter(Boolean);
+                const overLimit = !degradedToLink && (image.bytes ?? 0) > IMAGE_MAX_BYTES;
+                return (
+                  <span
+                    className={`attachment shot-tile${degradedToLink || overLimit ? " warn" : ""}${isSelected ? " selected" : ""}`}
+                    key={index}
+                    title={tipParts.join("\n")}
+                  >
+                    <button type="button" className="shot" title={tipParts.join("\n")} onClick={() => setViewing(index)}>
+                      <img src={image.thumb || imageSource(image)} alt={image.name || `要附的第 ${index + 1} 张图`} />
+                      {isAnimated ? (
+                        <span className="shot-badge gif mono">{t("composer.imageAnimatedBadge")}</span>
+                      ) : degradedToLink ? (
+                        <span className="shot-badge warn">{t("composer.imageLinkBadge")}</span>
+                      ) : null}
+                    </button>
+                    <button
+                      type="button"
+                      className="shot-remove"
+                      aria-label={`去掉第 ${index + 1} 张图`}
+                      onClick={() => {
+                        setSelectedAttachment(null);
+                        setImages(images.filter((_, at) => at !== index));
+                      }}
+                    >
+                      <Icon name="x-lg" size={11} />
+                    </button>
+                  </span>
+                );
+              })}
+              {files.map((file) => {
+                const isSelected = selectedAttachment?.kind === "file" && selectedAttachment.path === file.path;
+                return file.pasted ? (
+                  <span className={`attachment file pasted kind-${file.pasted.kind}${isSelected ? " selected" : ""}`} key={file.path}>
                     <button
                       type="button"
                       className="file-chip-preview"
@@ -972,6 +1104,7 @@ export function Composer(props: ComposerProps) {
                       className="file-chip-remove"
                       aria-label={`去掉 ${file.name}`}
                       onClick={() => {
+                        setSelectedAttachment(null);
                         if (viewingPaste === file.path) setViewingPaste(null);
                         setFiles(files.filter((had) => had.path !== file.path));
                         void api.removePastedFile(file.path);
@@ -982,7 +1115,7 @@ export function Composer(props: ComposerProps) {
                   </span>
                 ) : (
                   <span
-                    className={`attachment file${file.is_dir ? " folder" : ""}`}
+                    className={`attachment file${file.is_dir ? " folder" : ""}${isSelected ? " selected" : ""}`}
                     key={file.path}
                     title={`${file.path}\n${
                       file.is_dir
@@ -1006,12 +1139,19 @@ export function Composer(props: ComposerProps) {
                         </>
                       )}
                     </span>
-                    <button type="button" aria-label={`去掉 ${file.name}`} onClick={() => setFiles(files.filter((had) => had.path !== file.path))}>
+                    <button
+                      type="button"
+                      aria-label={`去掉 ${file.name}`}
+                      onClick={() => {
+                        setSelectedAttachment(null);
+                        setFiles(files.filter((had) => had.path !== file.path));
+                      }}
+                    >
                       <Icon name="x-lg" size={11} />
                     </button>
                   </span>
-                ),
-              )}
+                );
+              })}
               {refused && (
                 <span className="refused" role="alert">
                   {refused}
@@ -1148,6 +1288,7 @@ export function Composer(props: ComposerProps) {
                       setText(event.target.value);
                       setCaret(event.target.selectionStart ?? event.target.value.length);
                       setAtDismissed(null);
+                      if (selectedAttachment) setSelectedAttachment(null);
                     }}
                     onClick={(event) => setCaret(event.currentTarget.selectionStart ?? text.length)}
                     onCompositionStart={() => {
@@ -1181,10 +1322,9 @@ export function Composer(props: ComposerProps) {
                       if (atKey) setAtDismissed(atKey);
                     }}
                     onPaste={(event) => {
-                      // A pasted screenshot is attached; oversized text or SVG/HTML snippets collapse into clickable chips.
-                      const pastedImages = [...event.clipboardData.items]
-                        .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
-                        .flatMap((item) => item.getAsFile() ?? []);
+                      // A pasted screenshot is attached (unless spreadsheet/multi-line plain text accompanies it);
+                      // oversized text or SVG/HTML snippets collapse into clickable chips.
+                      const pastedImages = pastedClipboardImages(event.clipboardData);
                       if (pastedImages.length > 0) {
                         event.preventDefault();
                         void attach(pastedImages);
@@ -1198,6 +1338,55 @@ export function Composer(props: ComposerProps) {
                     }}
                     onKeyDown={(event) => {
                       const composing = imeComposing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+                      // Two-step Backspace in an empty composer: first highlights the last attachment, second removes it.
+                      if (
+                        event.key === "Backspace" &&
+                        !composing &&
+                        !event.metaKey &&
+                        !event.ctrlKey &&
+                        !event.altKey &&
+                        text.length === 0 &&
+                        menu.length === 0 &&
+                        !atActive &&
+                        (files.length > 0 || images.length > 0 || quotes.length > 0)
+                      ) {
+                        event.preventDefault();
+                        const target =
+                          files.length > 0
+                            ? ({ kind: "file", path: files[files.length - 1].path } as const)
+                            : images.length > 0
+                              ? ({ kind: "image", index: images.length - 1 } as const)
+                              : ({ kind: "quote", id: quotes[quotes.length - 1].id } as const);
+                        const matches =
+                          selectedAttachment &&
+                          selectedAttachment.kind === target.kind &&
+                          ((target.kind === "file" && selectedAttachment.kind === "file" && selectedAttachment.path === target.path) ||
+                            (target.kind === "image" && selectedAttachment.kind === "image" && selectedAttachment.index === target.index) ||
+                            (target.kind === "quote" && selectedAttachment.kind === "quote" && selectedAttachment.id === target.id));
+                        if (!matches) {
+                          setSelectedAttachment(target);
+                        } else {
+                          setSelectedAttachment(null);
+                          if (target.kind === "file") {
+                            const removed = files.find((f) => f.path === target.path);
+                            if (viewingPaste === target.path) setViewingPaste(null);
+                            setFiles((cur) => cur.filter((f) => f.path !== target.path));
+                            if (removed?.pasted) void api.removePastedFile(target.path);
+                          } else if (target.kind === "image") {
+                            setImages((cur) => cur.filter((_, at) => at !== target.index));
+                          } else {
+                            setQuotes((cur) => cur.filter((q) => q.id !== target.id));
+                          }
+                        }
+                        return;
+                      }
+                      if (selectedAttachment && event.key !== "Backspace") {
+                        setSelectedAttachment(null);
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          return;
+                        }
+                      }
                       // While the "/" menu is up, the arrows go through it, Tab completes, Enter takes, Escape puts it away.
                       if (menu.length > 0 && !composing) {
                         if (event.key === "ArrowDown" || event.key === "ArrowUp") {

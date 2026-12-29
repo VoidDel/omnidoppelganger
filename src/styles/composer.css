@@ -394,7 +394,7 @@
   filter: brightness(0.92);
 }
 
-/* Pictures waiting to be sent, each with a button to take it off again. */
+/* Pictures waiting to be sent: Kettu-style adaptive rounded tiles with hover-only remove button. */
 .attachments {
   display: flex;
   flex-wrap: wrap;
@@ -407,28 +407,97 @@
   display: inline-flex;
 }
 
-.attachment img {
-  display: block;
-  width: 64px;
-  height: 64px;
-  object-fit: cover;
+.attachment.shot-tile {
+  border-radius: 10px;
+  overflow: hidden;
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-paper);
+  background: var(--bg);
+  transition: border-color var(--d-quick) ease, box-shadow var(--d-quick) ease;
 }
 
-.attachment > button:not(.shot) {
+.attachment.shot-tile.warn {
+  border-color: var(--gold);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--gold) 35%, transparent);
+}
+
+.attachment.shot-tile .shot {
+  position: relative;
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  line-height: 0;
+  cursor: pointer;
+}
+
+.attachment img {
+  display: block;
+  width: auto;
+  height: auto;
+  min-width: 48px;
+  min-height: 48px;
+  max-width: 224px;
+  max-height: 112px;
+  object-fit: cover;
+  border: 0;
+  border-radius: 0;
+}
+
+.shot-badge {
   position: absolute;
-  top: -6px;
-  right: -6px;
+  left: 6px;
+  bottom: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  background: rgb(15 23 26 / 0.74);
+  color: #ffffff;
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+}
+
+.shot-badge.warn {
+  background: color-mix(in srgb, var(--gold) 92%, black);
+  color: var(--jade-ink);
+}
+
+.attachment > button.shot-remove {
+  position: absolute;
+  top: 5px;
+  right: 5px;
   width: 20px;
   height: 20px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid rgb(255 255 255 / 0.22);
   border-radius: 50%;
-  background: var(--sheet);
+  background: rgb(15 23 26 / 0.72);
+  color: #ffffff;
   display: inline-grid;
   place-items: center;
   line-height: 1;
   padding: 0;
+  opacity: 0;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+.attachment.shot-tile:hover > button.shot-remove,
+.attachment.shot-tile:focus-within > button.shot-remove,
+.attachment.shot-tile.selected > button.shot-remove {
+  opacity: 1;
+}
+
+.attachment > button.shot-remove:hover {
+  background: var(--cinnabar);
+  border-color: var(--cinnabar);
+}
+
+.attachment.selected,
+.attachment.file.selected,
+.quote-chip.selected {
+  border-color: var(--cinnabar);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--cinnabar) 28%, transparent);
 }
 
 /* A file to go with the message: a slip with its name and size, where a picture has its thumbnail. */

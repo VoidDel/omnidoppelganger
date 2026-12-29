@@ -1384,6 +1384,12 @@ export const zhCN = {
   "sign.askTitleInput": "分身要给正在运行的命令输入，请本尊定夺",
   "sign.askTitleLsp": "分身要启动语言服务来察看代码，请本尊定夺",
   "sign.askTitleGitWrite": "分身要改 .git 里的文件，请本尊定夺",
+  "composer.imageAnimatedTip": "动态 GIF：将以文件路径发给分身，保留全部帧供工具查看或处理",
+  "composer.imageDegradedTip": "{model} 这门心法不支持识图：将以文件路径发送，分身可借助工具读取或处理",
+  "composer.imageScaledTip": "已自动缩放至 {width}×{height}",
+  "composer.imageLinkBadge": "文件",
+  "composer.imageAnimatedBadge": "GIF",
+  "composer.imageFallbackFailed": "无法将图片保存为临时文件（{detail}）",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

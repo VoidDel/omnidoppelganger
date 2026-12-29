@@ -22,7 +22,7 @@ use crate::commands::sessions::{
 };
 use crate::commands::workbench::{
     materialize_snapshot_in, open_attachment_blocking, picture_blocking, prune_stale_pastes_in, remove_pasted_file_in,
-    safe_to_open_directly, save_pasted_file_in,
+    safe_to_open_directly, save_pasted_bytes_in, save_pasted_file_in,
 };
 use crate::error::{
     ERR_SKILL_EXISTS, ERR_SKILL_SUBFOLDERS, ERR_WORKTREE_BUSY, IpcError, coded, coded_with_params, parse_coded,
@@ -432,8 +432,8 @@ fn invoke_handler_registers_all_102_frontend_api_commands() {
 
     assert_eq!(
         frontend_cmds.len(),
-        175,
-        "expected 175 invoke commands in api.ts, got: {frontend_cmds:?}"
+        176,
+        "expected 176 invoke commands in api.ts, got: {frontend_cmds:?}"
     );
     assert!(frontend_cmds.contains("archive_subagents"));
     assert!(frontend_cmds.contains("clean_subagents"));
@@ -502,6 +502,7 @@ fn invoke_handler_registers_all_102_frontend_api_commands() {
     assert!(frontend_cmds.contains("delete_custom_price"));
     assert!(frontend_cmds.contains("reset_price_overrides"));
     assert!(frontend_cmds.contains("get_session_item"));
+    assert!(frontend_cmds.contains("save_pasted_bytes"));
     assert!(frontend_cmds.contains("remove_pasted_file"));
     assert!(frontend_cmds.contains("install_app_update"));
     assert!(frontend_cmds.contains("install_cli_link"));
@@ -1037,6 +1038,29 @@ fn save_pasted_file_sanitizes_names_and_enforces_10mb_limit() {
 
     let too_big = "a".repeat(10 * 1024 * 1024 + 1);
     assert!(save_pasted_file_in(&pastes, "huge.txt", &too_big).is_err());
+
+    let raw = [0x47u8, 0x49, 0x46, 0x38, 0x39, 0x61];
+    let bin_picked = save_pasted_bytes_in(&pastes, "../clip?.gif", &odg_core::events::base64(&raw)).unwrap();
+    let bin_path = match bin_picked {
+        odg_core::events::Picked::File {
+            path,
+            name,
+            bytes,
+            inline,
+            ..
+        } => {
+            assert_eq!(name, "_clip_.gif");
+            assert_eq!(bytes, raw.len() as u64);
+            assert!(!inline);
+            PathBuf::from(path)
+        }
+        other => panic!("expected Picked::File, got {other:?}"),
+    };
+    assert!(bin_path.starts_with(&pastes));
+    assert_eq!(std::fs::read(&bin_path).unwrap(), raw);
+    assert!(save_pasted_bytes_in(&pastes, "bad.png", "not-base64!").is_err());
+    remove_pasted_file_in(&pastes, &bin_path.display().to_string()).unwrap();
+    assert!(!bin_path.exists());
 }
 
 #[test]

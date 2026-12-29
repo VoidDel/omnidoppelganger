@@ -297,6 +297,48 @@ pub fn picture_blocking<L: Llm + 'static>(
     })
 }
 
+pub fn save_pasted_bytes_in(pastes_root: &Path, name: &str, data_base64: &str) -> Result<Picked, String> {
+    static PASTE_BIN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let bytes = odg_core::events::decode_base64(data_base64)?;
+    if bytes.len() as u64 > odg_core::events::IMAGE_RAW_MAX_BYTES {
+        return Err("粘贴的二进制文件超过 20 MB，请先保存为文件后再附给分身。".to_string());
+    }
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe_name = cleaned.trim_matches('.').to_string();
+    let safe_name = if safe_name.is_empty() || safe_name.len() > 80 {
+        "pasted.bin".to_string()
+    } else {
+        safe_name
+    };
+    let millis = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let seq = PASTE_BIN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = pastes_root.join(format!("{millis}-b{seq}"));
+    std::fs::create_dir_all(&dir).map_err(|error| format!("无法创建粘贴缓存目录：{error}"))?;
+    let path = dir.join(&safe_name);
+    std::fs::write(&path, &bytes).map_err(|error| format!("无法写入粘贴文件：{error}"))?;
+    Ok(Picked::File {
+        path: path.to_string_lossy().into_owned(),
+        name: safe_name,
+        bytes: bytes.len() as u64,
+        inline: false,
+        document: None,
+        parts: None,
+        is_dir: false,
+    })
+}
+
 pub fn save_pasted_file_in(pastes_root: &Path, name: &str, content: &str) -> Result<Picked, String> {
     static PASTE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     if content.len() > MAX_PASTE_BYTES {
@@ -456,6 +498,14 @@ pub async fn attach_files(paths: Vec<String>) -> Result<Vec<Picked>, String> {
 pub async fn save_pasted_file(app: State<'_, App>, name: String, content: String) -> Result<Picked, String> {
     let pastes_root = app.pastes_dir();
     tokio::task::spawn_blocking(move || save_pasted_file_in(&pastes_root, &name, &content))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn save_pasted_bytes(app: State<'_, App>, name: String, data_base64: String) -> Result<Picked, String> {
+    let pastes_root = app.pastes_dir();
+    tokio::task::spawn_blocking(move || save_pasted_bytes_in(&pastes_root, &name, &data_base64))
         .await
         .map_err(|error| error.to_string())?
 }

@@ -52,6 +52,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         // Workbench, attachments, pictures & paste lifecycle
         workbench::attach_files,
         workbench::save_pasted_file,
+        workbench::save_pasted_bytes,
         workbench::remove_pasted_file,
         workbench::open_attachment,
         workbench::restore_artifact,

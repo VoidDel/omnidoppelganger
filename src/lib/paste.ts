@@ -95,3 +95,33 @@ export function nextPastedFilename(ext: string, existingNames: Iterable<string>)
     if (!taken.has(candidate)) return candidate;
   }
 }
+
+/**
+ * Extract clipboard image files from a paste event while guarding against spreadsheet/HTML table copies.
+ * Spreadsheet apps (Excel, Sheets, Numbers) place both tabular `text/plain` (with `\t` or `\n`) AND a
+ * rendered screenshot image on the clipboard; when multi-line or tab-delimited text is present, prefer text.
+ */
+export function pastedClipboardImages(
+  data: Pick<DataTransfer, "getData"> & {
+    items?: ArrayLike<{ kind: string; type: string; getAsFile(): File | null }> | null;
+    files?: ArrayLike<File> | null;
+  },
+): File[] {
+  const fromItems = data.items
+    ? Array.from(data.items)
+        .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+        .flatMap((item) => {
+          const file = item.getAsFile();
+          return file ? [file] : [];
+        })
+    : [];
+  const images =
+    fromItems.length > 0
+      ? fromItems
+      : data.files
+        ? Array.from(data.files).filter((file) => file.type.startsWith("image/"))
+        : [];
+  if (images.length === 0) return [];
+  const plainText = data.getData("text/plain") ?? "";
+  return /[\t\n]/.test(plainText) ? [] : images;
+}
