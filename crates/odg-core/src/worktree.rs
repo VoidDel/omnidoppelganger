@@ -176,6 +176,62 @@ pub struct Landed {
     pub into: String,
 }
 
+/// Snapshot of a worktree's unmerged state relative to the origin repository's current `HEAD`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct WorktreeInspect {
+    /// Commits on the worktree branch not yet merged into the origin repository's `HEAD`.
+    pub ahead_commits: usize,
+    /// Uncommitted modified/staged/untracked files inside the worktree checkout.
+    pub dirty_files: usize,
+    /// Deduplicated list of changed file paths (committed ahead of `HEAD` plus dirty files), capped at 50.
+    pub changed_files: Vec<String>,
+}
+
+/// Inspect a worktree's ahead commits and dirty working tree files without mutating anything.
+pub fn inspect(worktree: &Worktree) -> Result<WorktreeInspect, String> {
+    let checkout = Path::new(&worktree.checkout);
+    let top = repository(Path::new(&worktree.origin))
+        .ok_or_else(|| format!("{} is no longer a Git repository", worktree.origin))?;
+    let ahead_commits: usize = git(
+        &top,
+        &[],
+        &["rev-list", "--count", &format!("HEAD..{}", worktree.branch)],
+    )
+    .ok()
+    .and_then(|s| s.parse().ok())
+    .unwrap_or(0);
+    let mut files = std::collections::BTreeSet::new();
+    if ahead_commits > 0
+        && let Ok(diff_names) = git(
+            &top,
+            &[],
+            &["diff", "--name-only", &format!("HEAD...{}", worktree.branch)],
+        )
+    {
+        for line in diff_names.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            files.insert(line.to_string());
+        }
+    }
+    let mut dirty_files = 0usize;
+    if checkout.exists()
+        && let Ok(porcelain) = git(checkout, &[], &["status", "--porcelain"])
+    {
+        for line in porcelain.lines().filter(|l| l.len() >= 4) {
+            dirty_files += 1;
+            let raw_path = line[3..].trim();
+            let clean = raw_path.rsplit(" -> ").next().unwrap_or(raw_path).trim_matches('"');
+            if !clean.is_empty() {
+                files.insert(clean.to_string());
+            }
+        }
+    }
+    Ok(WorktreeInspect {
+        ahead_commits,
+        dirty_files,
+        changed_files: files.into_iter().take(50).collect(),
+    })
+}
+
 /// Bring a worktree's work back: commit whatever it holds uncommitted, under
 /// `message`, and merge its branch into what the repository has checked out.
 /// A merge that conflicts is undone, and the conflicts reported; the
@@ -272,6 +328,10 @@ mod tests {
         // Work in the worktree leaves the repository's own files alone until it is brought back.
         std::fs::write(workspace.join("src").join("a.txt"), "one\ntwo\n").unwrap();
         std::fs::write(workspace.join("new.txt"), "new\n").unwrap();
+        let before_land = inspect(&worktree).unwrap();
+        assert_eq!(before_land.ahead_commits, 0);
+        assert_eq!(before_land.dirty_files, 2);
+        assert!(before_land.changed_files.contains(&"new.txt".to_string()));
         assert_eq!(read(top.join("src").join("a.txt")), "one\n");
         assert_eq!(
             land(&worktree, "odg: add two").unwrap(),
@@ -280,6 +340,10 @@ mod tests {
                 into: "main".to_string()
             }
         );
+        let after_land = inspect(&worktree).unwrap();
+        assert_eq!(after_land.ahead_commits, 0);
+        assert_eq!(after_land.dirty_files, 0);
+        assert!(after_land.changed_files.is_empty());
         assert_eq!(read(top.join("src").join("a.txt")), "one\ntwo\n");
         assert_eq!(read(top.join("new.txt")), "new\n");
         // With nothing new there is nothing to bring back.

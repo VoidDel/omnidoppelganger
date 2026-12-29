@@ -432,11 +432,13 @@ fn invoke_handler_registers_all_102_frontend_api_commands() {
 
     assert_eq!(
         frontend_cmds.len(),
-        173,
-        "expected 173 invoke commands in api.ts, got: {frontend_cmds:?}"
+        175,
+        "expected 175 invoke commands in api.ts, got: {frontend_cmds:?}"
     );
     assert!(frontend_cmds.contains("archive_subagents"));
     assert!(frontend_cmds.contains("clean_subagents"));
+    assert!(frontend_cmds.contains("list_subagent_worktrees"));
+    assert!(frontend_cmds.contains("land_subagent_worktrees"));
     assert!(frontend_cmds.contains("list_channels"));
     assert!(frontend_cmds.contains("save_channel"));
     assert!(frontend_cmds.contains("remove_channel"));
@@ -2277,4 +2279,89 @@ async fn channels_core_enforces_secret_isolation_and_desktop_vs_remote_approval_
     let after_rm = crate::commands::channels::remove_channel_core(&core, "tg-main").unwrap();
     assert!(after_rm.is_empty());
     assert!(core.settings.named_secret("channel:tg-main").is_none());
+}
+
+#[tokio::test]
+async fn subagent_worktree_aggregation_and_batch_land_stops_safely_on_conflict() {
+    let (_tmp, ws, llm, core, _rx) = setup_core();
+    init_git_repo(&ws);
+    let parent = core.start(ws.clone(), false, None).unwrap();
+    parent.set_mode(Mode::Auto).unwrap();
+
+    // Spawn two independent-worktree subagents directly via delegate tool.
+    llm.push_tool(
+        "d-wt",
+        "delegate",
+        json!({
+            "tasks": [
+                { "name": "feat-a", "task": "Add file A", "worktree": true },
+                { "name": "feat-b", "task": "Edit README", "worktree": true }
+            ]
+        }),
+    );
+    llm.push_text("A done");
+    llm.push_text("B done");
+    llm.push_text("Both ready");
+    parent.send("delegate two worktrees".into());
+    tokio::time::timeout(Duration::from_secs(10), parent.wait_idle())
+        .await
+        .unwrap();
+
+    let children = parent.children();
+    assert_eq!(children.len(), 2);
+    let child_a = children.iter().find(|c| c.summary().title == "feat-a").unwrap();
+    let child_b = children.iter().find(|c| c.summary().title == "feat-b").unwrap();
+
+    // Child A adds a clean new file; Child B conflicts with a commit on main's README.md.
+    let wt_a = PathBuf::from(&child_a.summary().workspace);
+    let wt_b = PathBuf::from(&child_b.summary().workspace);
+    std::fs::write(wt_a.join("feature_a.txt"), "hello from A\n").unwrap();
+    std::fs::write(wt_b.join("README.md"), "# Conflict from B\n").unwrap();
+
+    // Advance main's README.md so B will conflict when merged.
+    std::fs::write(ws.join("README.md"), "# Mainline change\n").unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(&ws)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@localhost",
+                "commit",
+                "--quiet",
+                "-am",
+                "main readme edit"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let statuses = crate::commands::sessions::list_subagent_worktrees_blocking(&core, parent.id()).unwrap();
+    assert_eq!(statuses.len(), 2);
+    let st_a = statuses.iter().find(|s| s.session_id == child_a.id()).unwrap();
+    let st_b = statuses.iter().find(|s| s.session_id == child_b.id()).unwrap();
+    assert_eq!(st_a.dirty_files, 1);
+    assert!(st_a.changed_files.contains(&"feature_a.txt".to_string()));
+    assert_eq!(st_b.dirty_files, 1);
+
+    // Batch land [A, B] with archive_after = true: A lands & archives, B stops with conflict.
+    let batch = crate::commands::sessions::land_subagent_worktrees_core(
+        &core,
+        vec![child_a.id().to_string(), child_b.id().to_string()],
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(batch.landed.len(), 1);
+    assert_eq!(batch.landed[0].session_id, child_a.id());
+    assert_eq!(batch.landed[0].commits, 1);
+    assert!(ws.join("feature_a.txt").exists());
+    assert!(child_a.summary().archived, "landed child A should be archived");
+
+    let fail = batch.failed.expect("child B should report merge conflict");
+    assert_eq!(fail.session_id, child_b.id());
+    assert!(fail.error.contains("README.md"), "{}", fail.error);
+    assert!(!child_b.summary().archived, "conflicted child B must NOT be archived");
 }

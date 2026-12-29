@@ -8,6 +8,7 @@ import type {
   AcpAgentConfig,
   AcpAgentStatus,
   AntigravityQuota,
+  BatchLandResult,
   ContainerInfo,
   ContainerRuntime,
   DaemonStatus,
@@ -69,6 +70,7 @@ import type {
   Settings,
   SettingsView,
   SkillsView,
+  SubagentWorktreeStatus,
   TreeEntry,
   UiEvent,
   UpdateStatus,
@@ -95,6 +97,12 @@ export const api = {
     invoke<SessionView>("create_session", remote ? { workspace, isolated, remote } : { workspace, isolated }),
   /** Commit what a worktree session's checkout holds and merge it into the folder's branch. Rejects on a conflict, changing nothing. */
   landSession: (id: string) => invoke<{ commits: number; into: string }>("land_session", { id }),
+  /** Inspect independent Git worktrees owned by descendant subagents of `parentId`. */
+  listSubagentWorktrees: (parentId: string) =>
+    invoke<SubagentWorktreeStatus[]>("list_subagent_worktrees", { parentId }),
+  /** Sequentially land multiple subagent worktrees into the origin repository, stopping on the first conflict. */
+  landSubagentWorktrees: (sessionIds: string[], archiveAfter = false) =>
+    invoke<BatchLandResult>("land_subagent_worktrees", { sessionIds, archiveAfter }),
   /**
    * Start a session that goes on from a point in another's conversation: its log begins as a copy of that one's up to
    * where turn `before` starts, or of all of it without `before`. The files are not copied: it works on the same ones.

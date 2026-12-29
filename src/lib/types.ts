@@ -672,6 +672,38 @@ export type SessionBoardCard = SessionItem & {
   worktree_dirty?: number | null;
 };
 
+/** Snapshot of one descendant subagent's independent Git worktree. */
+export interface SubagentWorktreeStatus {
+  session_id: string;
+  name: string;
+  branch: string;
+  status: Status;
+  ahead_commits: number;
+  dirty_files: number;
+  changed_files: string[];
+  archived: boolean;
+}
+
+export interface LandedSubagentEntry {
+  session_id: string;
+  name: string;
+  branch: string;
+  commits: number;
+  into: string;
+}
+
+export interface BatchLandFailure {
+  session_id: string;
+  name: string;
+  branch: string;
+  error: string;
+}
+
+export interface BatchLandResult {
+  landed: LandedSubagentEntry[];
+  failed?: BatchLandFailure | null;
+}
+
 export type StreamDelta =
   | { type: "text_delta"; index: number; text: string }
   | { type: "thinking_delta"; index: number; text: string }

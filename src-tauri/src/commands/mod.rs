@@ -30,6 +30,8 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         sessions::open_session,
         sessions::peek_session,
         sessions::land_session,
+        sessions::list_subagent_worktrees,
+        sessions::land_subagent_worktrees,
         sessions::rename_session,
         sessions::delete_session,
         sessions::archive_subagents,

@@ -968,6 +968,170 @@ pub async fn land_session(app: State<'_, App>, id: String) -> Result<Landed, Str
     land_session_core(&app.0, &id).await
 }
 
+/// Summary of one descendant subagent's independent Git worktree.
+#[derive(Debug, Clone, Serialize)]
+pub struct SubagentWorktreeStatus {
+    pub session_id: String,
+    pub name: String,
+    pub branch: String,
+    pub status: Status,
+    pub ahead_commits: usize,
+    pub dirty_files: usize,
+    pub changed_files: Vec<String>,
+    pub archived: bool,
+}
+
+/// One subagent worktree that was merged cleanly during a batch land.
+#[derive(Debug, Clone, Serialize)]
+pub struct LandedSubagentEntry {
+    pub session_id: String,
+    pub name: String,
+    pub branch: String,
+    pub commits: usize,
+    pub into: String,
+}
+
+/// First failure/conflict encountered during a batch land (landing stops here).
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchLandFailure {
+    pub session_id: String,
+    pub name: String,
+    pub branch: String,
+    pub error: String,
+}
+
+/// Outcome of sequentially landing multiple subagent worktrees into the origin repository.
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchLandResult {
+    pub landed: Vec<LandedSubagentEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<BatchLandFailure>,
+}
+
+pub fn list_subagent_worktrees_blocking<L: Llm + 'static>(
+    core: &AppCore<L>,
+    parent_id: &str,
+) -> Result<Vec<SubagentWorktreeStatus>, String> {
+    let live = core.all_live();
+    let parent_wt_checkout = match live.get(parent_id) {
+        Some(session) => session.worktree().map(|wt| wt.checkout.clone()),
+        None => core
+            .store
+            .peek_idle(parent_id)
+            .ok()
+            .and_then(|s| s.worktree.map(|wt| wt.checkout)),
+    };
+    let descendants = core.descendant_subagents_blocking(parent_id);
+    let mut out = Vec::new();
+    for sid in descendants {
+        let (summary, status) = match live.get(&sid) {
+            Some(session) => (session.summary(), session.status()),
+            None => match core.store.peek_idle(&sid) {
+                Ok(summary) => (summary, Status::Idle),
+                Err(_) => continue,
+            },
+        };
+        if summary.remote.is_some() {
+            continue;
+        }
+        let Some(wt) = summary.worktree else {
+            continue;
+        };
+        if parent_wt_checkout.as_deref() == Some(wt.checkout.as_str()) {
+            continue;
+        }
+        let inspected = worktree::inspect(&wt).unwrap_or_default();
+        out.push(SubagentWorktreeStatus {
+            session_id: sid,
+            name: summary.title,
+            branch: wt.branch,
+            status,
+            ahead_commits: inspected.ahead_commits,
+            dirty_files: inspected.dirty_files,
+            changed_files: inspected.changed_files,
+            archived: summary.archived,
+        });
+    }
+    Ok(out)
+}
+
+pub async fn land_subagent_worktrees_core<L: Llm + 'static>(
+    core: &Arc<AppCore<L>>,
+    session_ids: Vec<String>,
+    archive_after: bool,
+) -> Result<BatchLandResult, String> {
+    let mut landed = Vec::new();
+    let mut failed = None;
+    for sid in session_ids {
+        let (name, branch) = {
+            let live = core.all_live();
+            match live.get(&sid) {
+                Some(s) => {
+                    let sum = s.summary();
+                    (sum.title, sum.worktree.map(|w| w.branch).unwrap_or_default())
+                }
+                None => match core.store.peek_idle(&sid) {
+                    Ok(sum) => (sum.title, sum.worktree.map(|w| w.branch).unwrap_or_default()),
+                    Err(_) => (String::new(), String::new()),
+                },
+            }
+        };
+        match land_session_core(core, &sid).await {
+            Ok(done) => {
+                if archive_after {
+                    let core_arc = core.clone();
+                    let sid_arc = sid.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Some(session) = core_arc.all_live().get(&sid_arc) {
+                            let _ = session.set_archived(true);
+                        } else {
+                            let _ = core_arc.store.set_archived(&sid_arc, true);
+                        }
+                    })
+                    .await;
+                }
+                landed.push(LandedSubagentEntry {
+                    session_id: sid,
+                    name,
+                    branch,
+                    commits: done.commits,
+                    into: done.into,
+                });
+            }
+            Err(error) => {
+                failed = Some(BatchLandFailure {
+                    session_id: sid,
+                    name,
+                    branch,
+                    error,
+                });
+                break;
+            }
+        }
+    }
+    Ok(BatchLandResult { landed, failed })
+}
+
+#[tauri::command]
+pub async fn list_subagent_worktrees(
+    app: State<'_, App>,
+    parent_id: String,
+) -> Result<Vec<SubagentWorktreeStatus>, String> {
+    let core = app.0.clone();
+    tokio::task::spawn_blocking(move || list_subagent_worktrees_blocking(&core, &parent_id))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn land_subagent_worktrees(
+    app: State<'_, App>,
+    session_ids: Vec<String>,
+    archive_after: bool,
+) -> Result<BatchLandResult, String> {
+    land_subagent_worktrees_core(&app.0, session_ids, archive_after).await
+}
+
 #[tauri::command]
 pub async fn delete_session(app: State<'_, App>, id: String) -> Result<(), String> {
     delete_session_core(&app.0, &id).await
