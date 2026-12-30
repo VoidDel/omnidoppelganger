@@ -484,6 +484,100 @@ impl<L: Llm> Inner<L> {
         Ok(child)
     }
 
+    /// Build a bounded, provider-agnostic context digest from this peer's session log so a newly
+    /// recruited teammate with `inherit_context: true` starts with the recruiter's discoveries
+    /// without ever copying an in-flight/dangling `tool_use`.
+    pub(super) fn build_inherited_context(&self, recruiter_name: &str) -> String {
+        const MAX_CHARS: usize = 6000;
+        let events = {
+            let log = self.log.lock_unpoisoned();
+            log.events().to_vec()
+        };
+        let mut lines = Vec::new();
+        for env in &events {
+            match &env.event {
+                Event::UserMessage { text, .. } => {
+                    let short: String = text
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .chars()
+                        .take(400)
+                        .collect();
+                    if !short.is_empty() {
+                        lines.push(format!("[Task] {short}"));
+                    }
+                }
+                Event::AssistantMessage { content, .. } => {
+                    let prose: String = content
+                        .iter()
+                        .filter(|b| b["type"] == "text")
+                        .filter_map(|b| b["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let compact: String = prose
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .chars()
+                        .take(500)
+                        .collect();
+                    if !compact.is_empty() {
+                        lines.push(format!("[{recruiter_name}] {compact}"));
+                    }
+                }
+                Event::ToolResult {
+                    tool,
+                    is_error,
+                    meta,
+                    content,
+                    ..
+                } if matches!(
+                    tool.as_str(),
+                    "edit_file" | "write_file" | "delete_file" | "move_file" | "run_command" | "team_board"
+                ) =>
+                {
+                    let detail = meta
+                        .get("file")
+                        .and_then(Value::as_str)
+                        .map(|f| format!("{tool}({f})"))
+                        .unwrap_or_else(|| {
+                            let snippet: String = content
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                                .chars()
+                                .take(160)
+                                .collect();
+                            format!("{tool}: {snippet}")
+                        });
+                    lines.push(format!("[Tool{}] {detail}", if *is_error { " error" } else { "" }));
+                }
+                _ => {}
+            }
+        }
+        // Keep the most recent entries within the character budget.
+        let mut kept = Vec::new();
+        let mut total = 0usize;
+        for line in lines.into_iter().rev() {
+            let len = line.chars().count() + 1;
+            if total + len > MAX_CHARS && !kept.is_empty() {
+                break;
+            }
+            total += len;
+            kept.push(line);
+        }
+        kept.reverse();
+        if kept.is_empty() {
+            return String::new();
+        }
+        format!(
+            "<inherited_context from=\"{recruiter_name}\">\n{}\n</inherited_context>",
+            kept.join("\n")
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn collect_subagent_report(
         &self,
         tool_use_id: &str,
@@ -492,6 +586,7 @@ impl<L: Llm> Inner<L> {
         resumed: bool,
         elapsed_ms: u64,
         child: &Session<L>,
+        retire_summary: Option<String>,
     ) -> (bool, Vec<String>, Value) {
         if let Some(member) = child.inner.team.lock_unpoisoned().take() {
             member.depart();
@@ -508,7 +603,9 @@ impl<L: Llm> Inner<L> {
             ),
         };
         let said = if said.trim().is_empty() {
-            "(it said nothing)".to_string()
+            retire_summary
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "(it said nothing)".to_string())
         } else {
             said
         };
@@ -752,13 +849,17 @@ impl<L: Llm> Inner<L> {
             Err(message) => return Ok(ToolOutput::error(message)),
         };
         let background = input["background"] == true;
+        let self_managing = input["self_managing"] == true;
+        let max_agents = input.get("max_agents").and_then(Value::as_u64).map(|n| n as usize);
         let tasks_len = tasks.len();
         let parent_team = self.team.lock_unpoisoned().clone();
         let remaining = parent_team.as_ref().and_then(|member| member.budget.as_deref());
-        let members = match super::team::batch(&tasks, remaining) {
-            Ok(members) => members,
+        let launch = match super::team::batch_with_options(&tasks, remaining, self_managing, max_agents) {
+            Ok(launch) => launch,
             Err(e) => return Ok(ToolOutput::error(e)),
         };
+        let team_hub = launch.hub;
+        let members = launch.members;
         let available_personas = crate::plugins::active_subagents(&self.discovered_plugins());
         struct StartedDelegate<L: crate::llm::Llm> {
             name: String,
@@ -767,6 +868,7 @@ impl<L: Llm> Inner<L> {
             resumed: bool,
             sent: bool,
             child: Result<Session<L>, String>,
+            recruited_by: Option<String>,
         }
         // Each task with its subagent, or why it could not be started.
         let mut started: Vec<StartedDelegate<L>> = Vec::new();
@@ -816,6 +918,11 @@ impl<L: Llm> Inner<L> {
                 }
             };
             if let Ok(child) = &child {
+                let own_branch = child
+                    .worktree()
+                    .filter(|wt| Some(*wt) != self.worktree.as_ref())
+                    .map(|wt| wt.branch.clone());
+                team_hub.set_member_meta(&task.name, child.id().to_string(), own_branch);
                 self.append(Event::SubagentStarted {
                     tool_use_id: tool_use_id.to_string(),
                     session: child.id().to_string(),
@@ -830,10 +937,102 @@ impl<L: Llm> Inner<L> {
                 resumed,
                 sent: false,
                 child,
+                recruited_by: None,
             });
         }
         // Prepare every checkout before any agent can modify the source or contact its peers.
         let batch_started_at = std::time::Instant::now();
+        let recruited_entries: std::sync::Arc<std::sync::Mutex<Vec<StartedDelegate<L>>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        if self_managing {
+            let root_weak = std::sync::Arc::downgrade(self);
+            let tid = tool_use_id.to_string();
+            let personas_for_hook = available_personas.clone();
+            let recruited_store = recruited_entries.clone();
+            let hub_for_bg = team_hub.clone();
+            let is_bg = background;
+            let hook: super::team::RecruiterFn = std::sync::Arc::new(move |req| {
+                let root_weak = root_weak.clone();
+                let tid = tid.clone();
+                let personas = personas_for_hook.clone();
+                let recruited_store = recruited_store.clone();
+                let hub_for_bg = hub_for_bg.clone();
+                Box::pin(async move {
+                    let Some(root) = root_weak.upgrade() else {
+                        return Err("Root session is no longer active.".into());
+                    };
+                    let persona = match &req.agent {
+                        Some(wanted) => match personas.iter().find(|p| p.name.eq_ignore_ascii_case(wanted)).cloned() {
+                            Some(p) => Some(p),
+                            None => return Err(format!("Unknown subagent persona `{wanted}`.")),
+                        },
+                        None => None,
+                    };
+                    let agent_tag = persona.as_ref().map(|p| p.name.clone()).or(req.agent.clone());
+                    let task_spec = tools::DelegateTask {
+                        provider: None,
+                        model: None,
+                        worktree: req.worktree,
+                        allow_delegate: false,
+                        name: req.name.clone(),
+                        task: req.task.clone(),
+                        agent: agent_tag.clone(),
+                        read_only: req.read_only,
+                        resume_session: None,
+                    };
+                    let owner = root.clone();
+                    let member = req.member;
+                    let child = tokio::task::spawn_blocking(move || owner.spawn(&task_spec, persona, member))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r)?;
+                    let own_branch = child
+                        .worktree()
+                        .filter(|wt| Some(*wt) != root.worktree.as_ref())
+                        .map(|wt| wt.branch.clone());
+                    let sid = child.id().to_string();
+                    let _ = root.append(Event::SubagentStarted {
+                        tool_use_id: tid.clone(),
+                        session: sid.clone(),
+                        name: req.name.clone(),
+                        agent: agent_tag.clone(),
+                    });
+                    let prompt_text = match req.inherited_context.filter(|c| !c.is_empty()) {
+                        Some(ctx) => format!("{ctx}\n\n[Recruited by {}]\n{}", req.recruiter_name, req.task),
+                        None => format!("[Recruited by {}]\n{}", req.recruiter_name, req.task),
+                    };
+                    child.send(prompt_text);
+                    if is_bg {
+                        root.bg_subagents.lock_unpoisoned().push(super::BgSubagent {
+                            tool_use_id: tid,
+                            name: req.name.clone(),
+                            agent: agent_tag,
+                            resumed: false,
+                            started_at: std::time::Instant::now(),
+                            child,
+                            team_hub: Some(hub_for_bg),
+                        });
+                    } else {
+                        recruited_store.lock_unpoisoned().push(StartedDelegate {
+                            name: req.name.clone(),
+                            agent: agent_tag,
+                            task: String::new(),
+                            resumed: false,
+                            sent: true,
+                            child: Ok(child),
+                            recruited_by: Some(req.recruiter_name),
+                        });
+                    }
+                    Ok(super::team::RecruitedPeer {
+                        session_id: sid,
+                        branch: own_branch,
+                    })
+                })
+            });
+            team_hub.set_recruiter(hook);
+        }
+
         for item in &mut started {
             if let Ok(child) = &item.child {
                 if !cancel.is_cancelled() {
@@ -904,6 +1103,7 @@ impl<L: Llm> Inner<L> {
                             resumed: item.resumed,
                             started_at: batch_started_at,
                             child,
+                            team_hub: Some(team_hub.clone()),
                         });
                     }
                     Ok(_) => {
@@ -924,38 +1124,70 @@ impl<L: Llm> Inner<L> {
             drop(bg);
             return Ok(ToolOutput {
                 content: format!(
-                    "Started {sent_count} background subagent(s). Call `await_subagents` to collect their reports or `stop_subagent` to cancel one:\n{}",
+                    "Started {sent_count} background subagent(s){}. Call `await_subagents` to collect their reports or `stop_subagent` to cancel one:\n{}",
+                    if self_managing {
+                        " in self-managing team mode"
+                    } else {
+                        ""
+                    },
                     launched_lines.join("\n")
                 ),
                 is_error: sent_count == 0,
-                meta: json!({ "background": true, "agents": agents }),
+                meta: json!({ "background": true, "self_managing": self_managing, "agents": agents }),
                 images: Vec::new(),
             });
         }
-        let children: Vec<&Session<L>> = started
-            .iter()
-            .filter(|item| item.sent)
-            .filter_map(|item| item.child.as_ref().ok())
-            .collect();
+
+        // Wait until all initial AND dynamically recruited peers are idle, or cancel them all together.
+        let snapshot_children = |initial: &[StartedDelegate<L>]| -> Vec<Session<L>> {
+            let mut list: Vec<Session<L>> = initial
+                .iter()
+                .filter(|item| item.sent)
+                .filter_map(|item| item.child.as_ref().ok().cloned())
+                .collect();
+            let extra = recruited_entries.lock_unpoisoned();
+            for item in extra.iter() {
+                if item.sent
+                    && let Ok(c) = &item.child
+                {
+                    list.push(c.clone());
+                }
+            }
+            list
+        };
         let all_idle = async {
-            for child in &children {
-                child.wait_idle().await;
+            loop {
+                let live = snapshot_children(&started);
+                let busy: Vec<Session<L>> = live.into_iter().filter(|c| c.status() != Status::Idle).collect();
+                if busy.is_empty() {
+                    break;
+                }
+                for child in &busy {
+                    child.wait_idle().await;
+                }
             }
         };
         tokio::select! {
             () = all_idle => {}
             () = cancel.cancelled() => {
-                for child in &children {
+                team_hub.clear_recruiter();
+                let live = snapshot_children(&started);
+                for child in &live {
                     child.cancel();
                 }
                 // Each stops once what it is doing returns; one that will not is left to finish on its own.
                 let stopped = async {
-                    for child in &children {
+                    for child in &live {
                         child.wait_idle().await;
                     }
                 };
                 let _ = tokio::time::timeout(SUBAGENT_STOP, stopped).await;
             }
+        }
+        team_hub.clear_recruiter();
+        {
+            let mut extra = recruited_entries.lock_unpoisoned();
+            started.append(&mut *extra);
         }
 
         let mut parts = Vec::new();
@@ -968,19 +1200,24 @@ impl<L: Llm> Inner<L> {
             resumed,
             sent,
             child,
+            recruited_by,
             ..
         } in &started
         {
             match child {
                 Ok(child) if *sent => {
-                    let (completed, mut item_parts, entry) = self.collect_subagent_report(
+                    let (completed, mut item_parts, mut entry) = self.collect_subagent_report(
                         tool_use_id,
                         name,
                         agent_tag.as_deref(),
                         *resumed,
                         elapsed_ms,
                         child,
+                        team_hub.retire_summary(name),
                     );
+                    if let Some(by) = recruited_by {
+                        entry["recruited_by"] = json!(by);
+                    }
                     if completed {
                         finished += 1;
                     }
@@ -1005,11 +1242,14 @@ impl<L: Llm> Inner<L> {
                 }
             }
         }
+        if let Some(board_digest) = team_hub.board_summary() {
+            parts.push(board_digest);
+        }
         self.prune_idle_children();
         Ok(ToolOutput {
             content: parts.join("\n\n"),
             is_error: finished == 0,
-            meta: json!({ "agents": agents }),
+            meta: json!({ "self_managing": self_managing, "agents": agents }),
             images: Vec::new(),
         })
     }
@@ -1050,33 +1290,63 @@ impl<L: Llm> Inner<L> {
             ));
         }
 
-        async fn wait_all<L: Llm>(list: &[Session<L>]) {
-            for child in list {
-                child.wait_idle().await;
+        let wait_bg = async {
+            loop {
+                let busy: Vec<Session<L>> = {
+                    let bg = self.bg_subagents.lock_unpoisoned();
+                    bg.iter()
+                        .filter(|item| wanted.as_ref().is_none_or(|w| w.contains(item.child.id())))
+                        .filter(|item| item.child.status() != Status::Idle)
+                        .map(|item| item.child.clone())
+                        .collect()
+                };
+                if busy.is_empty() {
+                    break;
+                }
+                for child in &busy {
+                    child.wait_idle().await;
+                }
             }
-        }
+        };
+        let cancel_bg = async {
+            let live: Vec<Session<L>> = {
+                let bg = self.bg_subagents.lock_unpoisoned();
+                bg.iter()
+                    .filter(|item| wanted.as_ref().is_none_or(|w| w.contains(item.child.id())))
+                    .map(|item| {
+                        if let Some(hub) = &item.team_hub {
+                            hub.clear_recruiter();
+                        }
+                        item.child.clone()
+                    })
+                    .collect()
+            };
+            for child in &live {
+                child.cancel();
+            }
+            let _ = tokio::time::timeout(SUBAGENT_STOP, async {
+                for child in &live {
+                    child.wait_idle().await;
+                }
+            })
+            .await;
+        };
         let timed_out = match timeout_secs {
             Some(secs) => {
                 tokio::select! {
-                    () = wait_all(&targets) => false,
+                    () = wait_bg => false,
                     () = tokio::time::sleep(std::time::Duration::from_secs(secs)) => true,
                     () = cancel.cancelled() => {
-                        for child in &targets {
-                            child.cancel();
-                        }
-                        let _ = tokio::time::timeout(SUBAGENT_STOP, wait_all(&targets)).await;
+                        cancel_bg.await;
                         false
                     }
                 }
             }
             None => {
                 tokio::select! {
-                    () = wait_all(&targets) => false,
+                    () = wait_bg => false,
                     () = cancel.cancelled() => {
-                        for child in &targets {
-                            child.cancel();
-                        }
-                        let _ = tokio::time::timeout(SUBAGENT_STOP, wait_all(&targets)).await;
+                        cancel_bg.await;
                         false
                     }
                 }
@@ -1105,8 +1375,15 @@ impl<L: Llm> Inner<L> {
         let mut parts = Vec::new();
         let mut agents = Vec::new();
         let mut finished = 0usize;
+        let mut seen_hubs: Vec<std::sync::Arc<super::team::TeamHub>> = Vec::new();
         for item in completed_items {
             let elapsed_ms = item.started_at.elapsed().as_millis() as u64;
+            let retire_summary = item.team_hub.as_ref().and_then(|h| h.retire_summary(&item.name));
+            if let Some(h) = &item.team_hub
+                && !seen_hubs.iter().any(|existing| std::sync::Arc::ptr_eq(existing, h))
+            {
+                seen_hubs.push(h.clone());
+            }
             let (ok, mut item_parts, entry) = self.collect_subagent_report(
                 &item.tool_use_id,
                 &item.name,
@@ -1114,6 +1391,7 @@ impl<L: Llm> Inner<L> {
                 item.resumed,
                 elapsed_ms,
                 &item.child,
+                retire_summary,
             );
             if ok {
                 finished += 1;
@@ -1126,6 +1404,14 @@ impl<L: Llm> Inner<L> {
                 "<subagent name=\"{name}\" session=\"{sid}\">\n[Still running after timeout; call `await_subagents` again or `stop_subagent`.]\n</subagent>"
             ));
             agents.push(json!({ "session": sid, "name": name, "reason": "running" }));
+        }
+        if still_running.is_empty() {
+            for hub in &seen_hubs {
+                hub.clear_recruiter();
+                if let Some(board_digest) = hub.board_summary() {
+                    parts.push(board_digest);
+                }
+            }
         }
         self.prune_idle_children();
         Ok(ToolOutput {
@@ -1159,6 +1445,7 @@ impl<L: Llm> Inner<L> {
         };
         if let Some(item) = removed_bg {
             let elapsed_ms = item.started_at.elapsed().as_millis() as u64;
+            let retire_summary = item.team_hub.as_ref().and_then(|h| h.retire_summary(&item.name));
             let (_, parts, entry) = self.collect_subagent_report(
                 &item.tool_use_id,
                 &item.name,
@@ -1166,6 +1453,7 @@ impl<L: Llm> Inner<L> {
                 item.resumed,
                 elapsed_ms,
                 &item.child,
+                retire_summary,
             );
             self.prune_idle_children();
             return ToolOutput::ok(
@@ -1190,6 +1478,11 @@ impl<L: Llm> Inner<L> {
         if pending.is_empty() {
             return;
         }
+        for item in &pending {
+            if let Some(hub) = &item.team_hub {
+                hub.clear_recruiter();
+            }
+        }
         if cancelled {
             for item in &pending {
                 item.child.cancel();
@@ -1206,6 +1499,7 @@ impl<L: Llm> Inner<L> {
                 item.child.cancel();
             }
             let elapsed_ms = item.started_at.elapsed().as_millis() as u64;
+            let retire_summary = item.team_hub.as_ref().and_then(|h| h.retire_summary(&item.name));
             let _ = self.collect_subagent_report(
                 &item.tool_use_id,
                 &item.name,
@@ -1213,6 +1507,7 @@ impl<L: Llm> Inner<L> {
                 item.resumed,
                 elapsed_ms,
                 &item.child,
+                retire_summary,
             );
         }
         self.prune_idle_children();

@@ -218,4 +218,73 @@ describe("ToolCard, PlanCard, SignSheet, and tool metadata helpers", () => {
     expect(screen.getByText("−1")).toBeTruthy();
     expect(container.querySelector(".diff .hljs")).toBeTruthy();
   });
+
+  it("renders SMAT team_board, team_manage, and self-managing DelegateCard with dynamically recruited peers", () => {
+    expect(sealOf(makeTool({ name: "team_board" }))).toBe("板");
+    expect(sealOf(makeTool({ name: "team_manage" }))).toBe("阵");
+
+    const boardPost = makeTool({
+      name: "team_board",
+      input: { action: "post", kind: "finding", title: "API schema" },
+      result: { content: "Posted note #2", isError: false, meta: { action: "post", id: 2, count: 2 } },
+    });
+    const { rerender } = render(
+      <I18nProvider locale="zh-CN">
+        <ToolCard tool={boardPost} />
+      </I18nProvider>,
+    );
+    expect(screen.getByText("看板发布")).toBeTruthy();
+    expect(screen.getByText(/API schema/)).toBeTruthy();
+    expect(screen.getByText("#2")).toBeTruthy();
+
+    const manageRecruit = makeTool({
+      name: "team_manage",
+      input: { action: "recruit", name: "beta", inherit_context: true },
+      result: { content: "Recruited beta", isError: false, meta: { action: "recruit", name: "beta", remaining: 10 } },
+    });
+    rerender(
+      <I18nProvider locale="zh-CN">
+        <ToolCard tool={manageRecruit} />
+      </I18nProvider>,
+    );
+    expect(screen.getByText("招募同伴")).toBeTruthy();
+    expect(screen.getByText("beta")).toBeTruthy();
+    expect(screen.getByText("已入队")).toBeTruthy();
+
+    const smatDelegate = makeTool({
+      name: "delegate",
+      input: {
+        self_managing: true,
+        max_agents: 8,
+        tasks: [{ name: "alpha", task: "Coordinate team" }],
+      },
+      result: {
+        content: "all done",
+        isError: false,
+        meta: {
+          self_managing: true,
+          agents: [
+            { session: "s-alpha", name: "alpha", reason: "completed", summary: "Handed off to beta", elapsed_ms: 1200 },
+            {
+              session: "s-beta",
+              name: "beta",
+              reason: "completed",
+              summary: "Implemented core",
+              elapsed_ms: 2100,
+              recruited_by: "alpha",
+            },
+          ],
+        },
+      },
+    });
+    rerender(
+      <I18nProvider locale="zh-CN">
+        <DelegateCard tool={smatDelegate} family={{ sessions: [], onOpen: vi.fn() }} />
+      </I18nProvider>,
+    );
+    expect(screen.getByText(/自组织阵营/)).toBeTruthy();
+    expect(screen.getByText("beta")).toBeTruthy();
+    expect(screen.getByText("由 alpha 招募")).toBeTruthy();
+    expect(screen.getByText("Implemented core")).toBeTruthy();
+  });
 });

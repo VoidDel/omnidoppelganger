@@ -364,6 +364,18 @@ export interface ToolMeta {
   bytes?: number;
   width?: number | null;
   height?: number | null;
+  /** For `delegate`: whether SMAT self-managing team mode was enabled. */
+  self_managing?: boolean;
+  /** For `team_board` / `team_manage`: action metadata. */
+  action?: string;
+  name?: string;
+  branch?: string;
+  id?: number;
+  count?: number;
+  remaining?: number;
+  woke_by?: string;
+  target?: string;
+  released_claims?: number;
   /** The subagents a `delegate` call set off, and why each one's turn ended; `session` is null for one that could not start. */
   agents?: {
     session: string | null;
@@ -377,6 +389,7 @@ export interface ToolMeta {
     changed_files?: number;
     elapsed_ms?: number;
     resumed?: boolean;
+    recruited_by?: string;
     error?: string;
   }[];
 }

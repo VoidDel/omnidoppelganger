@@ -322,6 +322,10 @@ export function sealOf(tool: ToolItem): string {
       return "谋";
     case "team_message":
       return "信";
+    case "team_board":
+      return "板";
+    case "team_manage":
+      return "阵";
     case "await_subagents":
       return "汇";
     case "stop_subagent":
@@ -598,6 +602,78 @@ function describe(tool: ToolItem): { verb: string; target: string; outcome: stri
       };
     case "team_message":
       return { verb: text("to") ? "传信给" : "查收同伴来信", target: text("to"), outcome: waiting || (result!.isError ? "未送达" : text("to") ? "已投递" : "已查收") };
+    case "team_board": {
+      const action = text("action");
+      const verb =
+        action === "post"
+          ? trGlobal("team.boardPost")
+          : action === "search"
+            ? trGlobal("team.boardSearch")
+            : action === "edit"
+              ? trGlobal("team.boardEdit")
+              : action === "delete"
+                ? trGlobal("team.boardDelete")
+                : trGlobal("team.boardSearch");
+      const target =
+        action === "post"
+          ? text("title") || text("kind")
+          : action === "search"
+            ? text("query") || text("kind")
+            : typeof tool.input.id === "number"
+              ? `#${tool.input.id}`
+              : "";
+      const outcome =
+        waiting ||
+        (result!.isError
+          ? "失败"
+          : action === "post" && typeof meta?.id === "number"
+            ? `#${meta.id}`
+            : action === "search" && typeof meta?.count === "number"
+              ? `${meta.count} 条`
+              : "已更新");
+      return { verb, target, outcome };
+    }
+    case "team_manage": {
+      const action = text("action");
+      const verb =
+        action === "recruit"
+          ? trGlobal("team.manageRecruit")
+          : action === "wait"
+            ? trGlobal("team.manageWait")
+            : action === "wake"
+              ? trGlobal("team.manageWake")
+              : action === "retire"
+                ? trGlobal("team.manageRetire")
+                : trGlobal("team.manageRoster");
+      const target =
+        action === "recruit"
+          ? text("name")
+          : action === "wake"
+            ? text("target")
+            : action === "wait"
+              ? text("reason")
+              : "";
+      const outcome =
+        waiting ||
+        (result!.isError
+          ? "未成"
+          : action === "recruit"
+            ? meta?.branch
+              ? `${meta.branch}`
+              : "已入队"
+            : action === "wait"
+              ? meta?.woke_by === "wake" || meta?.woke_by === "message"
+                ? "已唤醒"
+                : meta?.woke_by === "all_peers_retired"
+                  ? "同伴已散"
+                  : "已醒"
+              : action === "retire"
+                ? "已退役"
+                : action === "roster" && typeof meta?.count === "number"
+                  ? `${meta.count} 员`
+                  : "完成");
+      return { verb, target, outcome };
+    }
     case "await_subagents": {
       const sessions = Array.isArray(tool.input.sessions) ? (tool.input.sessions as unknown[]).filter((s): s is string => typeof s === "string") : [];
       const agents = Array.isArray(meta?.agents) ? meta.agents : [];
@@ -690,8 +766,9 @@ export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family 
   const text = (value: unknown) => (typeof value === "string" ? value : "");
   const ended = tool.result?.meta?.agents ?? [];
   const isBackground = tool.input.background === true || tool.result?.meta?.background === true;
+  const isSelfManaging = tool.input.self_managing === true || tool.result?.meta?.self_managing === true;
   // A task gets its 子分身 as each one starts; until then, and if it never does, the task stands alone.
-  const agents = tasks.map((task, at) => {
+  const initialAgents = tasks.map((task, at) => {
     const record = ended[at];
     const started = record ? (record.session ? record : undefined) : tool.agents?.find((a) => a.name === text(task.name)) ?? (!task.name ? tool.agents?.[at] : undefined);
     const live = started && family.sessions.find((session) => session.id === started.session);
@@ -720,6 +797,7 @@ export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family 
       hasOwnWorktree,
       lead: task.allow_delegate === true,
       resumed: record?.resumed === true || !!text(task.resume_session),
+      recruitedBy: record?.recruited_by || "",
       task: record?.error ?? text(task.task),
       summary,
       changedFiles: record?.changed_files ?? 0,
@@ -730,6 +808,73 @@ export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family 
       state,
     };
   });
+  const seenSessions = new Set(initialAgents.map((a) => a.session).filter((s): s is string => !!s));
+  const seenNames = new Set(initialAgents.map((a) => a.name));
+  // Dynamically recruited peers (SMAT) appear either in `ended` past `tasks.length` or live in `tool.agents`.
+  const recruitedFromEnded = ended.slice(tasks.length).map((record) => {
+    const live = record.session ? family.sessions.find((s) => s.id === record.session) : undefined;
+    const state =
+      live?.status === "waiting_approval"
+        ? "await"
+        : live?.status === "running"
+          ? "busy"
+          : record.reason === "completed" || (record.reason === "running" && live?.status === "idle")
+            ? "done"
+            : "failed";
+    const branch = record.branch ?? live?.worktree?.branch ?? "";
+    return {
+      name: record.name,
+      persona: record.agent || "",
+      route: [record.provider ?? live?.provider, record.model ?? live?.model].filter(Boolean).join(" / "),
+      branch,
+      hasOwnWorktree: !!live?.worktree && !!record.branch,
+      lead: false,
+      resumed: record.resumed === true,
+      recruitedBy: record.recruited_by || "",
+      task: record.error ?? "",
+      summary: record.summary || live?.last_summary || "",
+      changedFiles: record.changed_files ?? 0,
+      elapsed: formatElapsedMs(record.elapsed_ms),
+      readOnly: live?.read_only === true,
+      session: record.session ?? undefined,
+      idle: live ? live.status === "idle" : state === "done",
+      state,
+    };
+  });
+  for (const r of recruitedFromEnded) {
+    if (r.session) seenSessions.add(r.session);
+    seenNames.add(r.name);
+  }
+  const recruitedLive = (tool.agents ?? [])
+    .filter((a) => !seenSessions.has(a.session) && !seenNames.has(a.name))
+    .map((started) => {
+      const live = family.sessions.find((s) => s.id === started.session);
+      const state =
+        live?.status === "waiting_approval"
+          ? "await"
+          : live?.status === "idle"
+            ? "done"
+            : "busy";
+      return {
+        name: started.name,
+        persona: started.agent || "",
+        route: [live?.provider, live?.model].filter(Boolean).join(" / "),
+        branch: live?.worktree?.branch ?? "",
+        hasOwnWorktree: !!live?.worktree,
+        lead: false,
+        resumed: false,
+        recruitedBy: "",
+        task: "",
+        summary: live?.last_summary || "",
+        changedFiles: 0,
+        elapsed: "",
+        readOnly: live?.read_only === true,
+        session: started.session,
+        idle: live ? live.status === "idle" : false,
+        state,
+      };
+    });
+  const agents = [...initialAgents, ...recruitedFromEnded, ...recruitedLive];
   const STATES: Record<string, string> = { await: "候旨", busy: "运功中", done: "已回报", failed: "没办成", pending: "待出发" };
   const count = (state: string) => agents.filter((agent) => agent.state === state).length;
   const isSettled = !!tool.result && count("busy") === 0 && count("await") === 0;
@@ -769,7 +914,9 @@ export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family 
           {weigh(tool) === "live" && <Light />}遣
         </span>
         <span className="verb">派出子分身</span>
-        <span className="target">{agents.length} 个，各办一件</span>
+        <span className="target">
+          {agents.length} 个{isSelfManaging ? ` · ${t("team.selfManagingBadge")}` : "，各办一件"}
+        </span>
         <span className="leader" aria-hidden="true" />
         <span className="outcome">{outcome}</span>
       </button>
@@ -801,6 +948,7 @@ export function DelegateCard({ tool, family }: { tool: ToolItem; family: Family 
                     {agent.branch && <span className="chip kin">{agent.branch}</span>}
                     {agent.lead && <span className="chip kin">可再委派</span>}
                     {agent.resumed && <span className="chip kin">续聊</span>}
+                    {agent.recruitedBy && <span className="chip kin">{t("team.recruitedBy", { by: agent.recruitedBy })}</span>}
                     {agent.readOnly && <span className="chip kin">{t("subagent.readonlyBadge")}</span>}
                     {agent.changedFiles > 0 && (
                       <span className="chip kin">{t("subagent.changedFiles", { count: agent.changedFiles })}</span>

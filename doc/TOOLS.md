@@ -18,7 +18,7 @@
 | 联网搜索 | 有：GLM 密钥走智谱；没有时 Anthropic、OpenAI 用自家的搜索（v0.4.5 起） | 内置 | 内置 |
 | 取网页 | 有（`fetch_url`） | 有 | 无单独工具 |
 | 计划清单 | 有（`update_todos`） | 有 | 有 |
-| 子分身 | 有：`delegate` 一次最多并行派 8 个子分身，支持 `read_only: true` 只读探查型子分身、`agent: "<名称>"` 调用灵宝（插件包）内置专属角色子分身、`resume_session` 复用既有空闲子分身续聊，以及 `background: true` 后台异步派发配 `await_subagents` / `stop_subagent` 汇合与单点中止 | 有，分类型，可在后台跑、可续聊 | 新版有 |
+| 子分身 | 有：`delegate` 一次最多并行派 8 个初始子分身，支持 `read_only: true` 只读探查型子分身、`agent: "<名称>"` 调用灵宝（插件包）内置专属角色子分身、`resume_session` 复用既有空闲子分身续聊、`background: true` 后台异步派发配 `await_subagents` / `stop_subagent`，以及 `self_managing: true`（SMAT 自组织团队模式，配 `team_board` 可修订共享看板与 `team_manage` 平权动态 `recruit/wait/wake/retire/roster`） | 有，分类型，可在后台跑、可续聊 | 新版有 |
 | 问用户问题 | 有（`ask_user`，v0.4.3 起） | 有 | 有 |
 | 呈上计划后切换禁制 | 有：`present_plan`，计划单独成卡，这一轮随之结束（v0.4.8 起） | 有专门工具 | 无 |
 | 代码导航（跳到定义、查引用、看诊断） | 有：`code_nav`，接本机或按需下载的语言服务（v0.4.6 起） | 有 LSP 工具 | 无 |
@@ -72,4 +72,14 @@
 ]}
 ```
 
-`team_message` 仅在多成员批次内可用。发送用 `{"to":"ui","message":"GET /items"}`，查收用 `{}`，或用 `{"wait":true}` 等待最多五秒（若其余同伴均已结束会立即唤醒返回，不再空等 5 秒）。接收一次取出当前队列中的消息，每条带有系统设置的发件人。每条最多 2000 字符，每个收件箱最多 16 条。禁止发给自己或其他批次，队列满或目标同伴已结束会立即返回错误。收发走普通工具调用与结果日志，消息不能授予新权限。详见[多分身协作](user-guide.md#多分身协作)。
+`team_message` 在多成员批次或自组织团队内可用。发送用 `{"to":"ui","message":"GET /items"}`（若对方正处于 `wait` 休眠会立即唤醒），查收用 `{}`，或用 `{"wait":true}` 等待最多五秒（若其余同伴均已结束会立即唤醒返回，不再空等 5 秒）。接收一次取出当前队列中的消息，每条带有系统设置的发件人。每条最多 2000 字符，每个收件箱最多 32 条。禁止发给自己或其他批次，队列满或目标同伴已结束会立即返回错误。收发走普通工具调用与结果日志，消息不能授予新权限。
+
+`team_board`（共享可修订看板）在多成员批次与自组织团队内自动可用，支持 `post`（发布 `claim` / `finding` / `decision` / `result` / `issue`）、`search`（按关键词与类别检索最新有效条目）、`edit`（任意成员可原地更新标题、正文或状态 `open`/`done`）与 `delete`（移除过时或重复条目，即使原作者已退出）。看板更新不改写私有对话历史，保持 KV Cache 复用友好；成员退出时自动关闭本人未完成的 `claim` 而保留 `finding` / `result` / `decision`。
+
+`team_manage`（SMAT 自组织生命周期）在 `delegate` 指定 `self_managing: true` 时提供给全员（`max_agents` 可配置累计成员上限，默认 12、最高 24，含已退役成员）。每个非只读成员都享有平等的组织权：
+- `recruit`：按需动态招募平等新队友（可设 `inherit_context: true` 继承招募者进展摘要，或 `false` 干净起步；支持 `worktree`、`read_only`、`agent`），新成员可继续招募并在招募者退役后独立推进；
+- `wait` / `wake`：被依赖阻塞时零 LLM 消耗挂起（最多 120 秒，保留私有上下文），被队友 `wake`、收到 `team_message` 或其余同伴全部退役时立即唤醒（含全员互等防死锁）；
+- `retire`：完成本职后主动永久退出并附交接摘要，自动释放未关闭的 `claim` 认领；
+- `roster`：查看实时全员状态（`active`/`waiting`/`retired`）、剩余招募额度与开放认领数。
+
+根会话 `delegate`（及后台模式下的 `await_subagents`）会自动等待初始成员与全部运行期招募成员收功，汇总全员报告与共享看板终态摘要。详见[多分身协作](user-guide.md#多分身协作)。

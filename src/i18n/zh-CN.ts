@@ -1390,6 +1390,17 @@ export const zhCN = {
   "composer.imageLinkBadge": "文件",
   "composer.imageAnimatedBadge": "GIF",
   "composer.imageFallbackFailed": "无法将图片保存为临时文件（{detail}）",
+  "team.selfManagingBadge": "自组织阵营",
+  "team.recruitedBy": "由 {by} 招募",
+  "team.boardPost": "看板发布",
+  "team.boardSearch": "检索看板",
+  "team.boardEdit": "修订看板",
+  "team.boardDelete": "清除看板",
+  "team.manageRecruit": "招募同伴",
+  "team.manageWait": "休眠候讯",
+  "team.manageWake": "唤醒同伴",
+  "team.manageRetire": "收功退役",
+  "team.manageRoster": "查阵图",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

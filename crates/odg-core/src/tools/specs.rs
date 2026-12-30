@@ -409,13 +409,21 @@ pub fn memory_specs() -> Vec<Value> {
 pub fn delegate_spec() -> Value {
     json!({
         "name": "delegate",
-        "description": format!("Hand parts of the work to subagents. Each task goes to its own subagent, which shares your workspace unless worktree is true; they all work at the same time. By default this call waits until every subagent finishes and returns what each reported. Set `background: true` to launch them without blocking and collect results later via `await_subagents` (or cancel one via `stop_subagent`). Pass `resume_session` with an existing idle child session id to send a follow-up task to that subagent while keeping its prior context and worktree. A freshly spawned subagent knows nothing of this conversation, so each new task must stand on its own. Set `read_only` true on tasks that only read, search, or analyze. Use unique names. Prefer worktree=true for parallel Git edits unless tasks need uncommitted files. Review and land each branch separately. For coordination, tell teammates who should send and who should receive via team_message. External CLI agents may not support these tools. At most {SUBAGENTS} tasks a call."),
+        "description": format!("Hand parts of the work to subagents. Each task goes to its own subagent, which shares your workspace unless worktree is true; they all work at the same time. By default this call waits until every subagent finishes and returns what each reported. Set `background: true` to launch them without blocking and collect results later via `await_subagents` (or cancel one via `stop_subagent`). Set `self_managing: true` to launch a Self-Managing Agent Team (SMAT): every peer gets equal organizational authority via `team_manage` (`recruit`, `wait`, `wake`, `retire`, `roster`) and `team_board` (`post`, `search`, `edit`, `delete`) within the cumulative `max_agents` cap (default 12, max 24). Any multi-agent batch also shares `team_board` and `team_message`. Pass `resume_session` with an existing idle child session id to send a follow-up task to that subagent while keeping its prior context and worktree. A freshly spawned subagent knows nothing of this conversation, so each new task must stand on its own. Set `read_only` true on tasks that only read, search, or analyze. Use unique names. Prefer worktree=true for parallel Git edits unless tasks need uncommitted files. Review and land each branch separately. External CLI agents may not support these tools. At most {SUBAGENTS} initial tasks per call."),
         "input_schema": {
             "type": "object",
             "properties": {
                 "background": {
                     "type": "boolean",
                     "description": "When true, return immediately after starting the subagents instead of waiting. Collect their reports later with `await_subagents`. Default false."
+                },
+                "self_managing": {
+                    "type": "boolean",
+                    "description": "When true, enable SMAT self-managing team mode: all initial and recruited peers hold equal authority to dynamically `recruit` teammates (fresh or inheriting context), `wait`/`wake` with zero LLM polling cost, `retire` when done, and curate a shared `team_board`. Default false."
+                },
+                "max_agents": {
+                    "type": "integer",
+                    "description": "Cumulative agent cap (including retired members) when `self_managing` is true. Default 12, maximum 24."
                 },
                 "tasks": {
                     "type": "array",

@@ -4001,6 +4001,324 @@ async fn team_message_tool_delivers_to_peer_model_and_expires_after_the_turn() {
 }
 
 #[tokio::test]
+async fn smat_self_managing_team_recruits_curates_board_retires_and_collects_all_reports() {
+    /// Routes scripted LLM turns by the peer's prompt / role so concurrent SMAT teammates
+    /// behave deterministically regardless of Tokio scheduling order.
+    struct RoutedLlm {
+        scripts: Mutex<std::collections::HashMap<String, VecDeque<Result<AssistantTurn, LlmError>>>>,
+        requests: Mutex<Vec<LlmRequest>>,
+    }
+
+    impl RoutedLlm {
+        fn route_key(request: &LlmRequest) -> &'static str {
+            let first = request.messages.first().map(|m| m.to_string()).unwrap_or_default();
+            if first.contains("implement core") {
+                "beta"
+            } else if first.contains("verify core") {
+                "gamma"
+            } else if first.contains("audit core") {
+                "scout"
+            } else if first.contains("alpha bootstrap") {
+                "alpha"
+            } else if first.contains("solve with smat") {
+                "root"
+            } else {
+                "unknown"
+            }
+        }
+    }
+
+    impl Llm for RoutedLlm {
+        async fn stream(
+            &self,
+            request: LlmRequest,
+            deltas: UnboundedSender<StreamDelta>,
+            _cancel: CancellationToken,
+        ) -> Result<AssistantTurn, LlmError> {
+            let key = Self::route_key(&request).to_string();
+            self.requests.lock().unwrap().push(request);
+            let _ = deltas.send(StreamDelta::TextDelta {
+                index: 0,
+                text: "…".into(),
+            });
+            self.scripts
+                .lock()
+                .unwrap()
+                .get_mut(&key)
+                .and_then(|q| q.pop_front())
+                .unwrap_or_else(|| panic!("no scripted turn left for `{key}`"))
+        }
+    }
+
+    let mut map = std::collections::HashMap::new();
+    map.insert(
+        "root".to_string(),
+        VecDeque::from(vec![
+            calls(&[(
+                "del1",
+                "delegate",
+                json!({
+                    "self_managing": true,
+                    "max_agents": 4,
+                    "tasks": [{ "name": "alpha", "task": "alpha bootstrap" }]
+                }),
+            )]),
+            says("team complete"),
+        ]),
+    );
+    map.insert(
+        "alpha".to_string(),
+        VecDeque::from(vec![
+            calls(&[
+                (
+                    "b1",
+                    "team_board",
+                    json!({ "action": "post", "kind": "claim", "title": "coord", "body": "owning bootstrap" }),
+                ),
+                (
+                    "b2",
+                    "team_board",
+                    json!({ "action": "post", "kind": "finding", "title": "api-shape", "body": "v1 draft" }),
+                ),
+            ]),
+            calls(&[(
+                "r1",
+                "team_manage",
+                json!({
+                    "action": "recruit",
+                    "name": "beta",
+                    "task": "implement core",
+                    "inherit_context": true
+                }),
+            )]),
+            calls(&[(
+                "ret1",
+                "team_manage",
+                json!({ "action": "retire", "summary": "alpha handed off to beta" }),
+            )]),
+        ]),
+    );
+    map.insert(
+        "beta".to_string(),
+        VecDeque::from(vec![
+            calls(&[
+                (
+                    "be1",
+                    "team_board",
+                    json!({ "action": "edit", "id": 2, "body": "v2 finalized by beta" }),
+                ),
+                (
+                    "r2",
+                    "team_manage",
+                    json!({ "action": "recruit", "name": "gamma", "task": "verify core" }),
+                ),
+                (
+                    "r3",
+                    "team_manage",
+                    json!({ "action": "recruit", "name": "scout", "task": "audit core", "read_only": true }),
+                ),
+            ]),
+            calls(&[(
+                "r4",
+                "team_manage",
+                json!({ "action": "recruit", "name": "delta", "task": "overflow beyond cap" }),
+            )]),
+            says("beta finished"),
+        ]),
+    );
+    map.insert(
+        "gamma".to_string(),
+        VecDeque::from(vec![
+            calls(&[("ros1", "team_manage", json!({ "action": "roster" }))]),
+            says("gamma verified"),
+        ]),
+    );
+    map.insert(
+        "scout".to_string(),
+        VecDeque::from(vec![
+            calls(&[(
+                "sr1",
+                "team_manage",
+                json!({ "action": "recruit", "name": "rogue", "task": "escalate" }),
+            )]),
+            says("scout audited"),
+        ]),
+    );
+
+    let llm = Arc::new(RoutedLlm {
+        scripts: Mutex::new(map),
+        requests: Mutex::new(Vec::new()),
+    });
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let worktree = Some(crate::events::Worktree {
+        origin: workspace.path().to_string_lossy().into_owned(),
+        checkout: workspace.path().to_string_lossy().into_owned(),
+        branch: "odg/smat-test".into(),
+    });
+    let log = SessionStore::new(home.path())
+        .create_with(NewSession {
+            workspace: workspace.path(),
+            provider: "anthropic",
+            model: "scripted",
+            parent: None,
+            worktree,
+            schedule: None,
+            aside: None,
+        })
+        .unwrap();
+    let (sender, _events) = unbounded_channel();
+    let tuning = Arc::new(|_: &str, _: &str| Tuning {
+        effort: "high".to_string(),
+        context_limit: u64::MAX,
+        context_window: u64::MAX,
+        guardian: None,
+        approval_wait: None,
+    });
+    let services = Services {
+        grants: Arc::new(GrantStore::new(home.path().join("grants.json"))),
+        mcp: None,
+        skills: None,
+        search: None,
+        sandbox: None,
+        chat: None,
+        runtime: None,
+        painter: None,
+        lsp: None,
+        model_usage: None,
+    };
+    let session = Session::new(
+        log,
+        llm.clone(),
+        tuning,
+        services,
+        sender,
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    session.set_mode(Mode::Bypass).unwrap();
+    session.send("solve with smat".into());
+    session.wait_idle().await;
+
+    assert!(session.is_idle_tree());
+    let children = session.children();
+    assert_eq!(children.len(), 4, "initial alpha + recruited beta, gamma, scout");
+
+    // Verify root's delegate ToolResult contains all 4 peers, retire summary, curated board, and metadata.
+    let root_events = session.snapshot();
+    let delegate_res = root_events
+        .iter()
+        .find_map(|env| match &env.event {
+            Event::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+                meta,
+                ..
+            } if tool_use_id == "del1" => Some((content.clone(), *is_error, meta.clone())),
+            _ => None,
+        })
+        .expect("delegate tool result");
+    assert!(!delegate_res.1, "delegate should succeed: {}", delegate_res.0);
+    assert!(
+        delegate_res.0.contains("alpha handed off to beta"),
+        "{}",
+        delegate_res.0
+    );
+    assert!(delegate_res.0.contains("beta finished"), "{}", delegate_res.0);
+    assert!(delegate_res.0.contains("gamma verified"), "{}", delegate_res.0);
+    assert!(delegate_res.0.contains("scout audited"), "{}", delegate_res.0);
+    assert!(delegate_res.0.contains("<team_board>"), "{}", delegate_res.0);
+    assert!(delegate_res.0.contains("v2 finalized by beta"), "{}", delegate_res.0);
+    assert!(
+        delegate_res.0.contains("#1 [claim|done]") && !delegate_res.0.contains("#1 [claim|open]"),
+        "released claim from retired alpha should be marked done: {}",
+        delegate_res.0
+    );
+
+    let meta = &delegate_res.2;
+    assert_eq!(meta["self_managing"], json!(true));
+    let agents = meta["agents"].as_array().expect("agents array");
+    assert_eq!(agents.len(), 4);
+    let beta_meta = agents.iter().find(|a| a["name"] == "beta").unwrap();
+    assert_eq!(beta_meta["recruited_by"], json!("alpha"));
+    let gamma_meta = agents.iter().find(|a| a["name"] == "gamma").unwrap();
+    assert_eq!(gamma_meta["recruited_by"], json!("beta"));
+
+    // Verify requests seen by peers:
+    // - alpha got SMAT system prompt + team_board + team_manage (and no delegate)
+    // - beta received <inherited_context from="alpha">
+    // - beta's 5th recruit attempt failed due to max_agents cap
+    // - read_only scout's recruit attempt was refused
+    let requests = llm.requests.lock().unwrap();
+    let alpha_req = requests.iter().find(|r| RoutedLlm::route_key(r) == "alpha").unwrap();
+    assert!(alpha_req.system.contains("Self-Managing Agent Team (SMAT)"));
+    assert!(alpha_req.tools.iter().any(|t| t["name"] == "team_board"));
+    assert!(alpha_req.tools.iter().any(|t| t["name"] == "team_manage"));
+    assert!(!alpha_req.tools.iter().any(|t| t["name"] == "delegate"));
+
+    let beta_req = requests.iter().find(|r| RoutedLlm::route_key(r) == "beta").unwrap();
+    let beta_first_text = beta_req.messages[0]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(
+        beta_first_text.contains("<inherited_context from=\"alpha\">")
+            && beta_first_text.contains("[Recruited by alpha]"),
+        "beta should receive inherited context from alpha: {beta_first_text}"
+    );
+
+    let beta_child = children.iter().find(|c| c.summary().title == "beta").unwrap();
+    let overflow_res = beta_child
+        .snapshot()
+        .into_iter()
+        .find_map(|env| match env.event {
+            Event::ToolResult {
+                tool_use_id,
+                is_error,
+                content,
+                ..
+            } if tool_use_id == "r4" => Some((is_error, content)),
+            _ => None,
+        })
+        .expect("beta overflow recruit result");
+    assert!(overflow_res.0 && overflow_res.1.contains("cap"), "{overflow_res:?}");
+
+    let scout_child = children.iter().find(|c| c.summary().title == "scout").unwrap();
+    let scout_res = scout_child
+        .snapshot()
+        .into_iter()
+        .find_map(|env| match env.event {
+            Event::ToolResult {
+                tool_use_id,
+                is_error,
+                content,
+                ..
+            } if tool_use_id == "sr1" => Some((is_error, content)),
+            _ => None,
+        })
+        .expect("scout recruit result");
+    assert!(
+        scout_res.0,
+        "read_only scout must not be able to recruit: {scout_res:?}"
+    );
+
+    // Ensure zero dangling tool_use in root and every child session.
+    for s in std::iter::once(&session).chain(children.iter()) {
+        let evs = s.snapshot();
+        let mut uses = 0usize;
+        let mut results = 0usize;
+        for env in &evs {
+            match &env.event {
+                Event::AssistantMessage { content, .. } => {
+                    uses += content.iter().filter(|b| b["type"] == "tool_use").count();
+                }
+                Event::ToolResult { .. } => results += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(uses, results, "dangling tool_use in session {}", s.id());
+    }
+}
+
+#[tokio::test]
 async fn read_only_subagent_aside_and_plan_mode_cannot_modify_cross_session_memory() {
     let tmp = tempfile::tempdir().unwrap();
     let mem_dir = tmp.path().join("memory");

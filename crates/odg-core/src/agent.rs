@@ -136,13 +136,14 @@ pub type BriefSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 pub(super) type RootUserMessages = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
 /// A background subagent launched via `delegate(background: true)` awaiting explicit collection.
-pub(super) struct BgSubagent<L: Llm> {
-    pub(super) tool_use_id: String,
-    pub(super) name: String,
-    pub(super) agent: Option<String>,
-    pub(super) resumed: bool,
-    pub(super) started_at: std::time::Instant,
-    pub(super) child: Session<L>,
+struct BgSubagent<L: Llm> {
+    tool_use_id: String,
+    name: String,
+    agent: Option<String>,
+    resumed: bool,
+    started_at: std::time::Instant,
+    child: Session<L>,
+    team_hub: Option<Arc<team::TeamHub>>,
 }
 
 struct Inner<L: Llm> {
@@ -1244,6 +1245,11 @@ impl<L: Llm> Inner<L> {
         };
         let memory_prompt = self.cached_memory_prompt.lock_unpoisoned().clone();
         let plugins_prompt = self.cached_plugins_prompt.lock_unpoisoned().clone();
+        let self_managing = self
+            .team
+            .lock_unpoisoned()
+            .as_ref()
+            .is_some_and(|member| member.is_self_managing());
         prompts::build_system_prompt(
             &self.workspace,
             instructions(log.events()),
@@ -1251,6 +1257,7 @@ impl<L: Llm> Inner<L> {
             origin,
             self.chatting,
             self.read_only,
+            self_managing,
             memory_prompt.as_deref(),
             plugins_prompt.as_deref(),
             self.persona.as_ref(),
@@ -1558,6 +1565,9 @@ impl<L: Llm> Inner<L> {
 
     fn persona_tool_refusal(&self, name: &str) -> Option<String> {
         let persona = self.persona.as_ref()?;
+        if matches!(name, "team_message" | "team_board" | "team_manage") && self.team.lock_unpoisoned().is_some() {
+            return None;
+        }
         if persona.allows_tool(name) {
             None
         } else {
@@ -1591,6 +1601,12 @@ impl<L: Llm> Inner<L> {
         }
         if let Some(member) = self.team.lock_unpoisoned().as_ref().filter(|m| m.has_peers()) {
             specs.push(member.spec());
+            if member.has_board() {
+                specs.push(member.board_spec());
+            }
+            if member.is_self_managing() {
+                specs.push(member.manage_spec());
+            }
         }
         // Only the root can interact with the user.
         if self.parent.is_none() {
@@ -2245,8 +2261,9 @@ impl<L: Llm> Inner<L> {
             // immediately decline remaining approval-requiring calls in this same step instead
             // of stalling N × approval_timeout seconds sequentially.
             let mut step_approval_timed_out: Option<u64> = None;
-            // A plan presented in plan mode ends the turn once this message's calls are done.
+            // A plan presented in plan mode or a SMAT peer retiring ends the turn once this message's calls are done.
             let mut presented = false;
+            let mut retired = false;
             for (index, (id, name, input)) in calls.iter().enumerate() {
                 let (id, name, mut input) = (id.clone(), name.clone(), input.clone());
                 if ran_early.contains(&id) {
@@ -2558,6 +2575,37 @@ impl<L: Llm> Inner<L> {
                             _ => ToolOutput::error("No active teammates in this batch."),
                         }
                     }
+                    "team_board" => {
+                        let member = self.team.lock_unpoisoned().clone();
+                        match member {
+                            Some(member) if member.has_board() => member.board(&input),
+                            _ => ToolOutput::error("No shared team board is active for this session."),
+                        }
+                    }
+                    "team_manage" => {
+                        let member = self.team.lock_unpoisoned().clone();
+                        match member {
+                            Some(member) if member.is_self_managing() => {
+                                let can_recruit =
+                                    !self.read_only && self.persona.as_ref().is_none_or(|p| p.tools.is_empty());
+                                let inherited = if input["action"].as_str() == Some("recruit")
+                                    && input["inherit_context"] == true
+                                {
+                                    Some(self.build_inherited_context(member.name()))
+                                } else {
+                                    None
+                                };
+                                let (out, did_retire) = member.manage(&input, can_recruit, inherited, cancel).await;
+                                if did_retire {
+                                    retired = true;
+                                }
+                                out
+                            }
+                            _ => ToolOutput::error(
+                                "`team_manage` is only available inside a self-managing team (`delegate(self_managing: true)`).",
+                            ),
+                        }
+                    }
                     "delegate" => self.delegate(&id, &input, cancel).await?,
                     "await_subagents" => self.await_subagents(&input, cancel).await?,
                     "stop_subagent" => self.stop_subagent(&input).await,
@@ -2705,8 +2753,8 @@ impl<L: Llm> Inner<L> {
                 };
                 self.tool_output(&id, &name, output)?;
             }
-            // The plan is the turn's answer: nothing more is asked of the model, unless the user said something meanwhile.
-            if presented && self.state.lock_unpoisoned().inbox.is_empty() {
+            // The plan or retirement summary is the turn's answer: nothing more is asked of the model, unless the user said something meanwhile.
+            if (presented || retired) && self.state.lock_unpoisoned().inbox.is_empty() {
                 return Ok("completed");
             }
         }

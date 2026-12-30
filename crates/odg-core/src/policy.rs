@@ -248,7 +248,7 @@ pub fn check(mode: Mode, tool: &str, input: &Value, workspace: &Path) -> Verdict
                 grant: None,
             }
         }
-        "team_message" => Verdict::Allow,
+        "team_message" | "team_board" | "team_manage" => Verdict::Allow,
         "run_command" => {
             let command = input["command"].as_str().unwrap_or_default();
             if command.trim().is_empty() {
@@ -1468,6 +1468,8 @@ mod tests {
             "delete_memory",
             "delegate",
             "team_message",
+            "team_board",
+            "team_manage",
             "list_mcp_resources",
             "read_mcp_resource",
             crate::tools::PRESENT_PLAN,
